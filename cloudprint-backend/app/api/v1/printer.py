@@ -1,0 +1,319 @@
+"""
+CloudPrint Backend — 列印機遙測 API
+
+GET /api/v1/printer/telemetry        → 單次查詢（JSON）
+GET /api/v1/printer/telemetry/stream → SSE 串流（每 5 秒推送一次）
+GET /api/v1/printer/snapshot         → 即時攝影機快照代理（JPEG）
+GET /api/v1/printer/stream-url       → 取得前端直連的 MJPEG 串流 URL
+"""
+
+import asyncio
+import json
+import logging
+from datetime import datetime
+
+from fastapi import APIRouter, Response
+from fastapi.responses import StreamingResponse
+
+from app.services.moonraker import moonraker, PrinterState
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+# ── 遙測狀態映射（Moonraker state → 前端 timeline status）──
+
+
+_STATE_MAP = {
+    PrinterState.STANDBY:   "queued",
+    PrinterState.PRINTING:  "printing",
+    PrinterState.PAUSED:    "printing",   # 暫停仍顯示列印中
+    PrinterState.COMPLETE:  "completed",
+    PrinterState.CANCELLED: "queued",
+    PrinterState.ERROR:     "queued",
+    PrinterState.UNKNOWN:   "queued",
+}
+
+
+def _telemetry_to_dict(t) -> dict:
+    """將 PrinterTelemetry 轉為前端用的 JSON dict。"""
+    return {
+        # 溫度
+        "nozzle_temp": t.nozzle_temp,
+        "nozzle_target": t.nozzle_target,
+        "bed_temp": t.bed_temp,
+        "bed_target": t.bed_target,
+        # 列印狀態
+        "state": t.state.value,
+        "timeline_status": _STATE_MAP.get(t.state, "queued"),
+        "filename": t.filename,
+        "progress": round(t.progress * 100, 1),   # 轉為 0-100
+        "print_duration_sec": int(t.print_duration),
+        # 連線
+        "is_connected": t.is_connected,
+        "error_message": t.error_message,
+        # 攝影機
+        "stream_url": settings.webcam_stream_url,
+        "snapshot_url": settings.webcam_snapshot_url,
+        # 時間戳
+        "timestamp": datetime.utcnow().isoformat() + "Z",
+    }
+
+
+# ── 單次查詢 ──────────────────────────────────────────
+
+
+@router.get(
+    "/telemetry",
+    summary="列印機即時遙測（單次）",
+    tags=["列印機"],
+)
+async def get_telemetry():
+    """
+    查詢列印機當前狀態、溫度與列印進度。
+
+    前端可每隔數秒 polling 此端點，
+    或改用 `/telemetry/stream` SSE 串流版本。
+    """
+    telemetry = await moonraker.get_telemetry()
+    return _telemetry_to_dict(telemetry)
+
+
+# ── SSE 串流（推薦） ──────────────────────────────────
+
+
+@router.get(
+    "/telemetry/stream",
+    summary="列印機即時遙測 SSE 串流",
+    tags=["列印機"],
+    response_class=StreamingResponse,
+)
+async def stream_telemetry():
+    """
+    使用 Server-Sent Events（SSE）推送列印機遙測數據。
+
+    前端連接方式：
+        const es = new EventSource('/api/v1/printer/telemetry/stream')
+        es.addEventListener('telemetry', e => {
+            const data = JSON.parse(e.data)
+            // data.nozzle_temp, data.progress, data.timeline_status ...
+        })
+
+    - 每 5 秒推送一次 telemetry event
+    - 連線中斷時前端的 EventSource 會自動重連
+    """
+    async def event_generator():
+        logger.info("📡 SSE 客戶端連線（遙測串流）")
+        try:
+            while True:
+                telemetry = await moonraker.get_telemetry()
+                data = _telemetry_to_dict(telemetry)
+                # SSE 格式：event: telemetry\ndata: {...}\n\n
+                yield f"event: telemetry\ndata: {json.dumps(data)}\n\n"
+                await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            logger.info("📡 SSE 客戶端斷線")
+            raise
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",   # 關閉 Nginx 緩衝（部署時需要）
+            "Connection": "keep-alive",
+        },
+    )
+
+
+# ── 攝影機快照代理 ────────────────────────────────────
+
+
+@router.get(
+    "/snapshot",
+    summary="攝影機即時快照",
+    tags=["列印機"],
+    responses={200: {"content": {"image/jpeg": {}}}},
+)
+async def get_snapshot():
+    """
+    代理取得攝影機即時 JPEG 快照。
+
+    前端直接用 <img :src="'/api/v1/printer/snapshot?t=' + Date.now()">
+    即可顯示即時截圖。
+    """
+    img_bytes = await moonraker.get_snapshot_bytes()
+    if img_bytes is None:
+        return Response(status_code=503, content="攝影機無回應")
+    return Response(content=img_bytes, media_type="image/jpeg")
+
+
+# ── 串流 URL 查詢 ─────────────────────────────────────
+
+
+@router.get(
+    "/stream-info",
+    summary="取得攝影機串流資訊",
+    tags=["列印機"],
+)
+async def get_stream_info():
+    """
+    回傳攝影機串流 URL，讓前端直連 MJPEG stream。
+    前端將此 URL 設定為 <img src="..."> 即可顯示即時影像。
+    """
+    return {
+        "mjpeg_url": settings.webcam_stream_url,
+        "snapshot_url": settings.webcam_snapshot_url,
+        "type": "mjpeg",
+    }
+
+
+# ── 本地直印 API（階段一核心閉環）───────────────────────
+
+
+from pydantic import BaseModel, Field
+from pathlib import Path
+from app.services.orders import order_store
+
+
+class PrintLocalRequest(BaseModel):
+    gcode_filename: str | None = Field(default=None, description="要列印的 gcode 檔名（留空則使用最新切片檔）")
+    order_id: str | None = Field(default=None, description="訂單代號")
+    customer_name: str | None = Field(default="本地測試用戶")
+    customer_phone: str | None = Field(default="")
+    customer_email: str | None = Field(default="")
+    shipping_store_name: str | None = Field(default="7-ELEVEN 藝文門市")
+    shipping_store_id: str | None = Field(default="981245")
+    total_price: int | None = Field(default=None)
+    force: bool = Field(default=False, description="若機台處於列印中是否強制覆蓋啟動")
+
+
+@router.post(
+    "/print-local",
+    summary="本地直印測試（免金流發送至機台）",
+    tags=["列印機"],
+)
+async def print_local(req: PrintLocalRequest):
+    """
+    階段一核心端點：
+    將本地切片生成的 G-code 檔案上傳至 Ender 3 V3 KE (Moonraker) 並啟動列印。
+
+    流程：
+    1. 尋找指定的 G-code 檔案（或目錄中最新的一筆）
+    2. 檢查機台連線與當前狀態（防重複列印衝突）
+    3. 呼叫 Moonraker API 上傳並啟動列印
+    4. 登記本地簡易訂單記錄
+    """
+    from fastapi import HTTPException, status
+
+    gcode_dir = settings.gcode_path
+    target_path: Path | None = None
+
+    # 1. 尋找 G-code 檔案
+    if req.gcode_filename:
+        safe_name = Path(req.gcode_filename).name
+        candidate = gcode_dir / safe_name
+        if candidate.exists():
+            target_path = candidate
+        else:
+            # 嘗試模糊搜尋包含該名稱的檔案
+            matches = list(gcode_dir.glob(f"*{Path(safe_name).stem}*.gcode"))
+            if matches:
+                target_path = max(matches, key=lambda p: p.stat().st_mtime)
+
+    # 若未指定或未找到，自動採用最新的一筆 gcode
+    if not target_path:
+        all_gcodes = [p for p in gcode_dir.glob("*.gcode") if p.is_file()]
+        if all_gcodes:
+            target_path = max(all_gcodes, key=lambda p: p.stat().st_mtime)
+
+    if not target_path or not target_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="找不到可列印的 G-code 檔案，請先上傳 STL 模型進行切片試算。",
+        )
+
+    logger.info(f"🚀 準備本地直印: {target_path.name}")
+
+    # 2. 檢查機台連線與狀態
+    telemetry = await moonraker.get_telemetry()
+    if not telemetry.is_connected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"無法連線到列印機 ({settings.moonraker_host})，請確認 Ender 3 V3 KE 已開機並連上區域網路。",
+        )
+
+    if telemetry.state == PrinterState.PRINTING and not req.force:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"機台目前正在列印中（檔名: {telemetry.filename or '未知'}，進度: {round(telemetry.progress * 100, 1)}%）。"
+                "請等待當前工作完成，或確認安全後勾選強制執行。"
+            ),
+        )
+
+    # 3. 上傳檔案並啟動列印
+    upload_success = await moonraker.upload_gcode(str(target_path), print_immediately=True)
+    if not upload_success:
+        # 若 print_immediately 未觸發，嘗試備用方案：一般上傳 + start_print
+        logger.warning("直接列印上傳失敗，嘗試分步啟動...")
+        step1 = await moonraker.upload_gcode(str(target_path), print_immediately=False)
+        step2 = await moonraker.start_print(target_path.name) if step1 else False
+        if not (step1 and step2):
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台日誌或檔案狀態。",
+            )
+
+    # 4. 登記本地訂單
+    now = datetime.now()
+    order_id = req.order_id or f"CP{now.strftime('%Y%m%d')}{now.strftime('%H%M%S')[-3:]}"
+    order_record = {
+        "id": order_id,
+        "orderId": order_id,
+        "status": "printing",
+        "progress": 0,
+        "filename": target_path.name,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+        "customer": {
+            "name": req.customer_name or "本地測試用戶",
+            "phone": req.customer_phone or "0912-345-678",
+            "email": req.customer_email or "tester@cloudprint.local",
+        },
+        "shipping": {
+            "method": "7-ELEVEN 門市取貨 (本地跑通模式)",
+            "storeName": req.shipping_store_name or "7-ELEVEN 藝文門市",
+            "storeId": req.shipping_store_id or "981245",
+        },
+        "pricing": {
+            "total": req.total_price or 140,
+        },
+    }
+    order_store.create(order_record)
+
+    return {
+        "success": True,
+        "order_id": order_id,
+        "filename": target_path.name,
+        "message": f"檔案 {target_path.name} 已成功發送至 Ender-3 V3 KE，機台已開始運作！",
+        "printer_state": "printing",
+    }
+
+
+# ── 緊急停止 API ───────────────────────────────────────
+
+
+@router.post(
+    "/emergency-stop",
+    summary="列印機緊急停止 (M112)",
+    tags=["列印機"],
+)
+async def emergency_stop():
+    """觸發列印機緊急中斷停止。"""
+    success = await moonraker.emergency_stop()
+    if not success:
+        return {"success": False, "message": "緊急停止訊號發送失敗"}
+    return {"success": True, "message": "已觸發緊急停止！機台加熱與運動已中止。"}
+

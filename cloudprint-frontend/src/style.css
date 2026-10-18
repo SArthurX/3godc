@@ -1,0 +1,110 @@
+/*
+ * CloudPrint — Design System
+ * Japanese Atelier & Ceramic Craft (日系溫潤選物工藝風)
+ *
+ * 靈感來源：POPEYE 雜誌、日本生活選物店、手作陶瓷工房
+ * 強調溫暖質感、手感工藝與生活美學
+ */
+
+@import "tailwindcss";
+
+/* ── Theme Tokens ─────────────────────────────── */
+@theme {
+  /* Background & Surface */
+  --color-cream: #FDFBF7;
+  --color-oatmeal: #F5F0EB;
+  --color-linen: #EDE8E1;
+
+  /* Borders & Subtle */
+  --color-clay: #E0D5C8;
+  --color-stone: #C4B8A9;
+
+  /* Text */
+  --color-charcoal: #2C2825;
+  --color-warm-gray: #7A7267;
+  --color-light-gray: #A39B90;
+
+  /* Accent */
+  --color-terracotta: #C4956A;
+  --color-copper: #B8845F;
+
+  /* Status */
+  --color-sage: #8BA888;
+  --color-rose: #C17B7B;
+
+  /* Typography */
+  --font-heading: 'Cormorant Garamond', 'Noto Serif JP', Georgia, serif;
+  --font-body: 'Inter', 'Noto Sans JP', system-ui, sans-serif;
+}
+
+/* ── Base Styles ──────────────────────────────── */
+
+::selection {
+  background-color: var(--color-terracotta);
+  color: var(--color-cream);
+}
+
+/* Scrollbar — subtle warm style */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--color-oatmeal);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-clay);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-stone);
+}
+
+/* ── Utility Extensions ───────────────────────── */
+
+/* Fade-in animation for page transitions */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in-slow {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 0.5s ease-out both;
+}
+
+.animate-fade-in-slow {
+  animation: fade-in-slow 0.8s ease-out both;
+}
+
+.animate-slide-up {
+  animation: slide-up 0.6s ease-out both;
+}
+
+/* Stagger children animations */
+.stagger-children > *:nth-child(1) { animation-delay: 0ms; }
+.stagger-children > *:nth-child(2) { animation-delay: 80ms; }
+.stagger-children > *:nth-child(3) { animation-delay: 160ms; }
+.stagger-children > *:nth-child(4) { animation-delay: 240ms; }
+.stagger-children > *:nth-child(5) { animation-delay: 320ms; }
+.stagger-children > *:nth-child(6) { animation-delay: 400ms; }

@@ -1,0 +1,111 @@
+<script setup>
+import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { useStlViewer } from '../composables/useStlViewer.js'
+
+const props = defineProps({
+  file: {
+    type: Object,
+    default: null,
+  },
+})
+
+const canvasContainer = ref(null)
+const isLoading = ref(false)
+
+const { initViewer, loadStl, dimensions, isOversize, cleanup } = useStlViewer()
+
+async function loadFileContent(file) {
+  if (!file) return
+
+  isLoading.value = true
+  try {
+    const buffer = await file.arrayBuffer()
+    loadStl(buffer)
+  } catch (error) {
+    console.error('Failed to load STL file into viewer:', error)
+  } finally {
+    isLoading.value = false
+  }
+}
+
+onMounted(() => {
+  if (canvasContainer.value) {
+    initViewer(canvasContainer.value)
+    if (props.file) {
+      loadFileContent(props.file)
+    }
+  }
+})
+
+watch(
+  () => props.file,
+  (newFile) => {
+    if (newFile) {
+      loadFileContent(newFile)
+    }
+  }
+)
+
+onUnmounted(() => {
+  cleanup()
+})
+</script>
+
+<template>
+  <div
+    class="relative w-full rounded-lg border border-clay bg-linen/30 overflow-hidden min-h-[300px] md:min-h-[400px] flex items-center justify-center select-none shadow-xs"
+  >
+    <!-- Three.js Canvas Container -->
+    <div ref="canvasContainer" class="w-full h-full min-h-[300px] md:min-h-[400px]"></div>
+
+    <!-- Dimensions Badge & Oversize Warning (Bottom-Left) -->
+    <div
+      v-if="dimensions.x > 0"
+      class="absolute bottom-4 left-4 z-10 flex flex-col gap-2 max-w-[calc(100%-2rem)]"
+    >
+      <!-- Dimensions Badge -->
+      <div
+        class="bg-cream/90 backdrop-blur-xs border border-clay rounded px-3.5 py-2 text-xs shadow-xs"
+      >
+        <div class="text-[10px] tracking-[0.15em] uppercase text-warm-gray font-body mb-0.5">
+          模型尺寸 DIMENSIONS
+        </div>
+        <div class="font-body text-charcoal font-medium">
+          {{ dimensions.x }} × {{ dimensions.y }} × {{ dimensions.z }} mm
+        </div>
+      </div>
+
+      <!-- Oversize Warning -->
+      <div
+        v-if="isOversize"
+        class="bg-rose/15 backdrop-blur-xs border border-rose/30 text-rose rounded px-3 py-2 text-xs flex items-center gap-2 shadow-xs animate-fade-in"
+      >
+        <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
+          <path
+            fill-rule="evenodd"
+            d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495ZM10 6a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 10 6Zm0 9a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
+            clip-rule="evenodd"
+          />
+        </svg>
+        <span class="font-medium">尺寸超出成型範圍 (最大 220 × 220 × 240 mm)</span>
+      </div>
+    </div>
+
+    <!-- Viewer Interaction Hint (Top-Right) -->
+    <div
+      class="absolute top-4 right-4 z-10 hidden sm:flex items-center gap-2 text-[11px] text-warm-gray bg-cream/80 backdrop-blur-xs border border-clay/60 px-3 py-1.5 rounded shadow-xs pointer-events-none"
+    >
+      <span class="w-1.5 h-1.5 rounded-full bg-sage"></span>
+      <span class="tracking-wider">左鍵旋轉 · 右鍵平移 · 滾輪縮放</span>
+    </div>
+
+    <!-- Loading Spinner Overlay -->
+    <div
+      v-if="isLoading"
+      class="absolute inset-0 z-20 bg-cream/80 backdrop-blur-xs flex flex-col items-center justify-center gap-3 transition-opacity duration-300"
+    >
+      <div class="w-8 h-8 rounded-full border-2 border-clay border-t-terracotta animate-spin"></div>
+      <p class="font-heading text-sm text-charcoal tracking-wide">3D 模型解析中...</p>
+    </div>
+  </div>
+</template>

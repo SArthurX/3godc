@@ -1,0 +1,44 @@
+{
+  "CP20261018136": {
+    "id": "CP20261018136",
+    "orderId": "CP20261018136",
+    "status": "printing",
+    "progress": 0,
+    "filename": "e40015bde4f0.gcode",
+    "created_at": "2026-10-18T15:15:33.945141Z",
+    "customer": {
+      "name": "test",
+      "phone": "0912341312",
+      "email": "sa052@c.com"
+    },
+    "shipping": {
+      "method": "7-ELEVEN 門市取貨 (本地跑通模式)",
+      "storeName": "統一超商 信義門市",
+      "storeId": "991182"
+    },
+    "pricing": {
+      "total": 140
+    }
+  },
+  "CP20261019584": {
+    "id": "CP20261019584",
+    "orderId": "CP20261019584",
+    "status": "printing",
+    "progress": 0,
+    "filename": "83c570af6d9a.gcode",
+    "created_at": "2026-10-18T17:00:36.299101Z",
+    "customer": {
+      "name": "xxx",
+      "phone": "0984243942",
+      "email": "test@g.com"
+    },
+    "shipping": {
+      "method": "7-ELEVEN 門市取貨 (本地跑通模式)",
+      "storeName": "統一超商 信義門市",
+      "storeId": "991182"
+    },
+    "pricing": {
+      "total": 144
+    }
+  }
+}

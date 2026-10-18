@@ -1,0 +1,290 @@
+"""
+CloudPrint Backend — Moonraker API 硬體控制服務
+
+負責與 Klipper/Moonraker 通訊：
+- 查詢列印機狀態（溫度、列印進度、狀態機）
+- 上傳 gcode 檔案
+- 啟動列印
+- 拍攝快照
+
+Moonraker API 文件：https://moonraker.readthedocs.io/en/latest/web_api/
+"""
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional
+
+import httpx
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+# ── 列印機狀態定義 ───────────────────────────────────
+
+
+class PrinterState(str, Enum):
+    """Klipper 列印機狀態機（對應 print_stats.state）"""
+    STANDBY = "standby"       # 待機
+    PRINTING = "printing"     # 列印中
+    PAUSED = "paused"         # 暫停
+    COMPLETE = "complete"     # 完成
+    CANCELLED = "cancelled"   # 已取消
+    ERROR = "error"           # 錯誤
+    UNKNOWN = "unknown"       # 未知
+
+
+@dataclass
+class PrinterTelemetry:
+    """列印機即時遙測數據。"""
+    # 溫度
+    nozzle_temp: float = 0.0          # 噴嘴當前溫度（°C）
+    nozzle_target: float = 0.0        # 噴嘴目標溫度（°C）
+    bed_temp: float = 0.0             # 熱床當前溫度（°C）
+    bed_target: float = 0.0          # 熱床目標溫度（°C）
+
+    # 列印進度
+    state: PrinterState = PrinterState.UNKNOWN
+    filename: str = ""                # 正在列印的檔名
+    progress: float = 0.0            # 列印進度 0.0 ~ 1.0
+    print_duration: float = 0.0      # 已列印秒數
+    filament_used: float = 0.0       # 已使用線材（mm）
+
+    # 連線狀態
+    is_connected: bool = False
+    error_message: str = ""
+
+
+# ── Moonraker 客戶端 ─────────────────────────────────
+
+
+class MoonrakerClient:
+    """
+    Moonraker REST API 非同步客戶端。
+
+    使用方式：
+        client = MoonrakerClient()
+        telemetry = await client.get_telemetry()
+    """
+
+    def __init__(self):
+        self._base_url = settings.moonraker_host.rstrip("/")
+        self._timeout = settings.moonraker_timeout_sec
+        # 共享 httpx 非同步客戶端（connection pooling）
+        self._client: Optional[httpx.AsyncClient] = None
+
+    @property
+    def webcam_stream_url(self) -> str:
+        """MJPEG 串流 URL（直接給前端用，不走後端代理）"""
+        return settings.webcam_stream_url
+
+    @property
+    def webcam_snapshot_url(self) -> str:
+        """單張快照 URL"""
+        return settings.webcam_snapshot_url
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                timeout=self._timeout,
+            )
+        return self._client
+
+    async def close(self):
+        """關閉 HTTP 連線池。"""
+        if self._client and not self._client.is_closed:
+            await self._client.aclose()
+
+    # ── 遙測查詢 ──────────────────────────────────────
+
+    async def get_telemetry(self) -> PrinterTelemetry:
+        """
+        查詢列印機當前完整遙測狀態。
+
+        呼叫 Moonraker:
+            GET /printer/objects/query?print_stats&extruder&heater_bed
+        """
+        telemetry = PrinterTelemetry()
+
+        try:
+            client = await self._get_client()
+            resp = await client.get(
+                "/printer/objects/query",
+                params={
+                    "print_stats": None,
+                    "extruder": None,
+                    "heater_bed": None,
+                    "display_status": None,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json().get("result", {}).get("status", {})
+
+            # 解析溫度
+            extruder = data.get("extruder", {})
+            heater_bed = data.get("heater_bed", {})
+            telemetry.nozzle_temp = round(extruder.get("temperature", 0.0), 1)
+            telemetry.nozzle_target = round(extruder.get("target", 0.0), 1)
+            telemetry.bed_temp = round(heater_bed.get("temperature", 0.0), 1)
+            telemetry.bed_target = round(heater_bed.get("target", 0.0), 1)
+
+            # 解析列印狀態
+            print_stats = data.get("print_stats", {})
+            state_str = print_stats.get("state", "unknown")
+            try:
+                telemetry.state = PrinterState(state_str)
+            except ValueError:
+                telemetry.state = PrinterState.UNKNOWN
+
+            telemetry.filename = print_stats.get("filename", "")
+            telemetry.print_duration = print_stats.get("print_duration", 0.0)
+            telemetry.filament_used = print_stats.get("filament_used", 0.0)
+
+            # 列印進度（display_status.progress 更準確）
+            display_status = data.get("display_status", {})
+            telemetry.progress = round(display_status.get("progress", 0.0), 4)
+
+            telemetry.is_connected = True
+            logger.debug(
+                f"🌡️  遙測: 噴嘴={telemetry.nozzle_temp}°C, "
+                f"熱床={telemetry.bed_temp}°C, "
+                f"狀態={telemetry.state.value}, "
+                f"進度={telemetry.progress:.1%}"
+            )
+
+        except httpx.ConnectError:
+            telemetry.error_message = (
+                f"無法連線到列印機 ({self._base_url})，"
+                "請確認列印機電源與網路連接。"
+            )
+            logger.warning(f"⚠️  Moonraker 連線失敗: {self._base_url}")
+        except httpx.TimeoutException:
+            telemetry.error_message = "列印機回應逾時。"
+            logger.warning("⚠️  Moonraker 回應逾時")
+        except Exception as e:
+            telemetry.error_message = f"查詢列印機狀態時發生錯誤: {e}"
+            logger.error(f"❌  Moonraker 查詢錯誤: {e}")
+
+        return telemetry
+
+    # ── 檔案上傳 ──────────────────────────────────────
+
+    async def upload_gcode(self, gcode_path_str: str, print_immediately: bool = False) -> bool:
+        """
+        上傳 gcode 檔案至 Moonraker。
+
+        呼叫 Moonraker:
+            POST /server/files/upload
+
+        Args:
+            gcode_path_str: 本機 gcode 檔案路徑。
+            print_immediately: 若為 True，上傳完成後 Moonraker 自動開始列印。
+
+        Returns:
+            True 表示上傳成功。
+        """
+        from pathlib import Path
+        gcode_path = Path(gcode_path_str)
+
+        if not gcode_path.exists():
+            logger.error(f"❌  gcode 檔案不存在: {gcode_path}")
+            return False
+
+        try:
+            client = await self._get_client()
+            upload_data = {"root": "gcodes"}
+            if print_immediately:
+                upload_data["print"] = "true"
+
+            with open(gcode_path, "rb") as f:
+                files = {"file": (gcode_path.name, f, "application/octet-stream")}
+                resp = await client.post(
+                    "/server/files/upload",
+                    files=files,
+                    data=upload_data,
+                    timeout=60.0,
+                )
+            resp.raise_for_status()
+            logger.info(f"✅  gcode 上傳成功: {gcode_path.name} (print_immediately={print_immediately})")
+            return True
+
+        except Exception as e:
+            logger.error(f"❌  gcode 上傳失敗: {e}")
+            return False
+
+    # ── 啟動列印 ──────────────────────────────────────
+
+    async def start_print(self, filename: str) -> bool:
+        """
+        啟動列印指定 gcode 檔案。
+
+        呼叫 Moonraker:
+            POST /printer/print/start?filename={filename}
+
+        Args:
+            filename: Moonraker gcodes 目錄中的檔名（不含路徑）。
+
+        Returns:
+            True 表示成功觸發列印。
+        """
+        try:
+            client = await self._get_client()
+            resp = await client.post(
+                "/printer/print/start",
+                params={"filename": filename},
+            )
+            resp.raise_for_status()
+            logger.info(f"🖨️  列印已啟動: {filename}")
+            return True
+
+        except httpx.HTTPStatusError as e:
+            logger.error(f"❌  啟動列印失敗 (HTTP {e.response.status_code}): {e}")
+            return False
+        except Exception as e:
+            logger.error(f"❌  啟動列印失敗: {e}")
+            return False
+
+    # ── 緊急停止 ──────────────────────────────────────
+
+    async def emergency_stop(self) -> bool:
+        """
+        緊急停止列印機（M112）。
+
+        呼叫 Moonraker:
+            POST /printer/emergency_stop
+        """
+        try:
+            client = await self._get_client()
+            resp = await client.post("/printer/emergency_stop")
+            resp.raise_for_status()
+            logger.warning("🛑  緊急停止已觸發！")
+            return True
+        except Exception as e:
+            logger.error(f"❌  緊急停止失敗: {e}")
+            return False
+
+    # ── 快照 ─────────────────────────────────────────
+
+    async def get_snapshot_bytes(self) -> Optional[bytes]:
+        """
+        從攝影機取得即時快照（JPEG bytes）。
+
+        Returns:
+            JPEG 圖片 bytes，失敗時回傳 None。
+        """
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(settings.webcam_snapshot_url)
+                resp.raise_for_status()
+                return resp.content
+        except Exception as e:
+            logger.error(f"❌  快照取得失敗: {e}")
+            return None
+
+
+# ── 全域 singleton ────────────────────────────────────
+moonraker = MoonrakerClient()

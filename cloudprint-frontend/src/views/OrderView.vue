@@ -1,0 +1,522 @@
+<script setup>
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import OrderTimeline from '../components/OrderTimeline.vue'
+import PrinterStatus from '../components/PrinterStatus.vue'
+import LiveStream from '../components/LiveStream.vue'
+import { usePrinterTelemetry } from '../composables/usePrinterTelemetry.js'
+
+const route = useRoute()
+const router = useRouter()
+
+// ── 訂單與 UI 狀態 ────────────────────────────────────
+const searchQuery = ref('')
+const hasOrderData = ref(false)
+const orderData = ref(null)
+const orderQueuePos = ref(0)
+const copied = ref(false)
+let copyTimeout = null
+
+// ── 真實遙測（SSE）──────────────────────────────────
+const { telemetry, connected, start: startTelemetry, stop: stopTelemetry } = usePrinterTelemetry()
+
+// 從遙測與訂單資料動態衍生 UI 需要的值
+const orderStatus = computed(() => {
+  // 若連線上且機台已有明確狀態，以機台實體狀態為主
+  if (connected.value && telemetry.value.state && telemetry.value.state !== 'unknown') {
+    return telemetry.value.timeline_status || 'queued'
+  }
+  return orderData.value?.status || 'queued'
+})
+
+const orderProgress = computed(() => {
+  if (connected.value && telemetry.value.state === 'printing') {
+    return telemetry.value.progress || 0
+  }
+  return orderData.value?.progress ?? (orderStatus.value === 'completed' ? 100 : 0)
+})
+
+const nozzleTemp = computed(() => telemetry.value.nozzle_temp || orderData.value?.nozzleTemp || 0)
+const bedTemp = computed(() => telemetry.value.bed_temp || orderData.value?.bedTemp || 0)
+const streamUrl = computed(() => telemetry.value.stream_url || '')
+
+// Helper to construct realistic artisan mock order
+function generateMockOrder(id) {
+  const cleanId = id && id !== 'search' ? id : 'CP-20261017-0842'
+  return {
+    id: cleanId,
+    createdAt: '2026年10月17日 10:24',
+    status: 'printing',
+    progress: 45,
+    queuePosition: 0,
+    nozzleTemp: 205,
+    bedTemp: 60,
+    customer: {
+      name: '林書華 (Lin Shu-hua)',
+      phone: '0912-***-456',
+      email: 'shuhua.lin@atelier.tw',
+    },
+    shipping: {
+      method: '7-ELEVEN 門市取貨 (常溫店到店)',
+      storeName: '7-ELEVEN 藝文門市 (店號 981245)',
+      storeAddress: '台北市大安區青田街 12 巷 4 號',
+      estimatedDelivery: '2026年10月19日 - 10月20日',
+    },
+    item: {
+      filename: 'wabi_sabi_vase_v3.stl',
+      material: '工藝啞光 PLA · 陶土白 (Terracotta White)',
+      layerHeight: '0.16mm 精緻層高',
+      infill: '20% 陀螺儀幾何填充 (Gyroid)',
+      printerModel: 'Ender 3 V3 KE (220×220×240mm)',
+      dimensions: '84 × 84 × 142 mm',
+      weight: '68 g',
+      estimatedTime: '2 小時 45 分鐘',
+    },
+    pricing: {
+      materialCost: 180,
+      craftServiceCost: 50,
+      shippingCost: 60,
+      total: 290,
+      paymentMethod: '信用卡付款 (•••• 8821)',
+      paymentStatus: '已付款完成',
+    },
+  }
+}
+
+// 檢查訂單資料：優先 sessionStorage，若無則非同步請求後端 API
+async function checkOrderSource() {
+  const currentId = route.params.id
+
+  // If route is explicitly 'search', force search form view
+  if (currentId === 'search') {
+    hasOrderData.value = false
+    orderData.value = null
+    searchQuery.value = ''
+    return
+  }
+
+  // 1. 優先從 sessionStorage 讀取
+  const storedById = currentId ? sessionStorage.getItem(`order_${currentId}`) : null
+  const storedGeneral = sessionStorage.getItem('cloudprint_order')
+  const raw = storedById || storedGeneral
+
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw)
+      orderData.value = parsed
+      hasOrderData.value = true
+      orderQueuePos.value = parsed.queuePosition ?? 0
+      return
+    } catch (e) {
+      console.warn('Failed to parse order from sessionStorage', e)
+    }
+  }
+
+  // 2. 若有特定 ID 且 sessionStorage 沒有，嘗試從後端 API 取得
+  if (currentId && currentId !== 'search') {
+    try {
+      const resp = await fetch(`/api/v1/orders/${currentId}`)
+      if (resp.ok) {
+        const data = await resp.json()
+        orderData.value = data
+        hasOrderData.value = true
+        orderQueuePos.value = 0
+        return
+      }
+    } catch (e) {
+      console.warn('從後端載入訂單失敗:', e)
+    }
+  }
+
+  // 3. 都沒有時，顯示搜尋表單
+  hasOrderData.value = false
+  orderData.value = null
+  if (currentId && currentId !== 'search') {
+    searchQuery.value = currentId
+  }
+}
+
+// Search / Load Order handler
+async function handleSearch(customId) {
+  const targetId = (customId || searchQuery.value || 'CP-20261017-0842').trim()
+
+  // 嘗試從後端 API 查詢
+  try {
+    const resp = await fetch(`/api/v1/orders/${targetId}`)
+    if (resp.ok) {
+      const data = await resp.json()
+      orderData.value = data
+      hasOrderData.value = true
+      sessionStorage.setItem(`order_${targetId}`, JSON.stringify(data))
+      if (route.params.id !== targetId) {
+        router.push(`/order/${targetId}`)
+      }
+      return
+    }
+  } catch (e) {
+    // 忽略後端未找到
+  }
+
+  // 回退至產生演示訂單
+  const newOrder = generateMockOrder(targetId)
+  sessionStorage.setItem('cloudprint_order', JSON.stringify(newOrder))
+  sessionStorage.setItem(`order_${targetId}`, JSON.stringify(newOrder))
+
+  orderData.value = newOrder
+  hasOrderData.value = true
+  orderQueuePos.value = newOrder.queuePosition ?? 0
+
+  if (route.params.id !== targetId) {
+    router.push(`/order/${targetId}`)
+  }
+}
+
+// Reset to search form
+function openSearchForm() {
+  hasOrderData.value = false
+  router.push('/order/search')
+}
+
+// Copy order ID helper
+function copyOrderId() {
+  const text = orderData.value?.id || orderData.value?.orderId || route.params.id || 'CP-20261017-0842'
+  navigator.clipboard.writeText(text).then(() => {
+    copied.value = true
+    if (copyTimeout) clearTimeout(copyTimeout)
+    copyTimeout = setTimeout(() => {
+      copied.value = false
+    }, 2000)
+  })
+}
+
+// Lifecycle
+onMounted(() => {
+  checkOrderSource()
+  startTelemetry() // 開始 SSE 連線
+})
+
+watch(
+  () => route.params.id,
+  () => {
+    checkOrderSource()
+  }
+)
+
+onUnmounted(() => {
+  stopTelemetry() // 斷開 SSE
+  if (copyTimeout) {
+    clearTimeout(copyTimeout)
+  }
+})
+
+</script>
+
+<template>
+  <div class="max-w-6xl mx-auto px-6 py-10 md:py-16">
+    <!-- ═══════════════════════════════════════════════ -->
+    <!-- Case 1: Search Form (When no order in sessionStorage) -->
+    <!-- ═══════════════════════════════════════════════ -->
+    <div
+      v-if="!hasOrderData"
+      class="min-h-[65vh] flex flex-col items-center justify-center animate-fade-in"
+    >
+      <div class="w-full max-w-lg bg-linen border border-clay rounded-lg p-8 sm:p-12 text-center shadow-xs">
+        <!-- Artisan seal/search icon -->
+        <div class="w-12 h-12 mx-auto mb-5 rounded-full border border-clay flex items-center justify-center bg-cream text-terracotta">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
+          </svg>
+        </div>
+
+        <p class="text-xs tracking-[0.2em] uppercase text-warm-gray mb-2">Order Tracking</p>
+        <h2 class="font-heading text-3xl text-charcoal font-medium mb-3">
+          查詢訂單製作進度
+        </h2>
+        <p class="text-xs sm:text-sm text-warm-gray leading-relaxed mb-8 max-w-sm mx-auto font-light">
+          請輸入您的 CloudPrint 訂單編號，即時查閱工房機台溫度、排程進度與即時影像。
+        </p>
+
+        <!-- Search Form -->
+        <form @submit.prevent="handleSearch()" class="space-y-4">
+          <div class="relative text-left">
+            <label class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2 font-body">
+              訂單編號 (Order ID)
+            </label>
+            <input
+              v-model="searchQuery"
+              type="text"
+              placeholder="輸入訂單編號"
+              class="w-full border border-clay rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta transition-colors text-sm font-body tracking-wider"
+              required
+            />
+          </div>
+
+          <button
+            type="submit"
+            class="w-full bg-terracotta text-cream hover:bg-copper rounded px-6 py-3.5 text-sm tracking-[0.1em] uppercase font-body font-light transition-colors duration-300 shadow-xs cursor-pointer"
+          >
+            查詢訂單
+          </button>
+        </form>
+
+        <!-- Demo order shortcut for reviewers / MVP -->
+        <div class="mt-8 pt-6 border-t border-clay/60 flex flex-col sm:flex-row items-center justify-center gap-2 text-xs text-warm-gray">
+          <span>尚未送出訂單？</span>
+          <button
+            type="button"
+            @click="handleSearch('CP-20261017-0842')"
+            class="text-terracotta hover:text-copper underline underline-offset-4 tracking-wide font-medium cursor-pointer transition-colors"
+          >
+            直接載入示範訂單 (CP-20261017-0842)
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══════════════════════════════════════════════ -->
+    <!-- Case 2: Order Tracking View -->
+    <!-- ═══════════════════════════════════════════════ -->
+    <div v-else class="animate-fade-in">
+      <!-- Top Navigation & Controls -->
+      <div class="flex flex-wrap items-center justify-between gap-4 mb-6 text-xs">
+        <router-link
+          to="/"
+          class="inline-flex items-center gap-2 text-warm-gray hover:text-charcoal transition-colors duration-300"
+        >
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
+          </svg>
+          <span class="tracking-wide">返回首頁</span>
+        </router-link>
+
+        <button
+          @click="openSearchForm"
+          class="inline-flex items-center gap-1.5 text-warm-gray hover:text-charcoal transition-colors tracking-wide cursor-pointer"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
+          </svg>
+          <span>查詢其他訂單</span>
+        </button>
+      </div>
+
+      <!-- Top: Order Header -->
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-2">
+        <div>
+          <div class="flex items-center gap-3 mb-2">
+            <span class="text-xs tracking-[0.2em] uppercase text-warm-gray">Order Tracking</span>
+            <span class="text-clay">·</span>
+            <span class="text-xs text-light-gray tracking-wider">{{ orderData?.item?.filename || 'wabi_sabi_vase_v3.stl' }}</span>
+          </div>
+          <!-- Order Number with font-heading text-3xl -->
+          <div class="flex flex-wrap items-baseline gap-3">
+            <h1 class="font-heading text-3xl md:text-4xl text-charcoal font-medium tracking-tight">
+              {{ orderData?.id || route.params.id }}
+            </h1>
+            <!-- Copy ID button -->
+            <button
+              @click="copyOrderId"
+              class="inline-flex items-center gap-1 text-xs text-warm-gray hover:text-terracotta transition-colors px-2 py-1 rounded border border-clay/60 hover:border-terracotta/40 bg-cream cursor-pointer"
+              title="複製訂單編號"
+            >
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15.666 3.888A2.25 2.25 0 0 0 13.5 2.25h-3c-1.03 0-1.9.693-2.166 1.638m7.332 0c.055.194.084.4.084.612v0a.75.75 0 0 1-.75.75H9a.75.75 0 0 1-.75-.75v0c0-.212.03-.418.084-.612m7.332 0c.646.049 1.288.11 1.927.184 1.1.128 1.907 1.077 1.907 2.185V19.5a2.25 2.25 0 0 1-2.25 2.25H6.75A2.25 2.25 0 0 1 4.5 19.5V6.257c0-1.108.806-2.057 1.907-2.185a48.208 48.208 0 0 1 1.927-.184" />
+              </svg>
+              <span>{{ copied ? '已複製！' : '複製編號' }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Creation Date -->
+        <div class="text-xs sm:text-right text-warm-gray">
+          <p class="tracking-wide">訂單成立於</p>
+          <p class="font-body text-charcoal mt-0.5 tracking-wider font-light">
+            {{ orderData?.createdAt || '2026年10月17日 10:24' }}
+          </p>
+        </div>
+      </div>
+
+      <!-- Decorative Divider (Japanese Atelier aesthetic) -->
+      <div class="relative my-8">
+        <div class="absolute inset-0 flex items-center">
+          <div class="w-full border-t border-clay"></div>
+        </div>
+        <div class="relative flex justify-center">
+          <span class="bg-cream px-4 text-xs tracking-[0.2em] uppercase text-warm-gray font-light">
+            Atelier Studio Telemetry
+          </span>
+        </div>
+      </div>
+
+      <!-- Two-Column Layout on Desktop -->
+      <div class="grid grid-cols-1 lg:grid-cols-5 gap-8 lg:gap-10">
+        <!-- Left (col-span-3, wider): LiveStream + PrinterStatus -->
+        <div class="lg:col-span-3 space-y-6">
+          <div>
+            <div class="flex items-center justify-between mb-3 px-1">
+              <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">機台監控視角</span>
+              <span class="text-[11px] text-light-gray tracking-wide">每 5 秒同步遙測訊號</span>
+            </div>
+            <LiveStream :status="orderStatus" />
+          </div>
+
+          <!-- Printer Status Component -->
+          <div>
+            <PrinterStatus
+              :nozzle-temp="nozzleTemp"
+              :bed-temp="bedTemp"
+              :status="orderStatus"
+            />
+          </div>
+        </div>
+
+        <!-- Right (col-span-2): OrderTimeline -->
+        <div class="lg:col-span-2">
+          <OrderTimeline
+            :status="orderStatus"
+            :progress="orderProgress"
+            :queue-position="orderQueuePos"
+          />
+
+          <!-- Atelier Assurance Note -->
+          <div class="mt-4 p-4 rounded-lg border border-clay/60 bg-oatmeal/60 flex items-start gap-3">
+            <div class="w-5 h-5 rounded-full bg-cream border border-clay flex items-center justify-center shrink-0 mt-0.5 text-terracotta">
+              <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09ZM18.259 8.715 18 9.75l-.259-1.035a3.375 3.375 0 0 0-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 0 0 2.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 0 0 2.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 0 0-2.456 2.456ZM16.894 20.567 16.5 21.75l-.394-1.183a2.25 2.25 0 0 0-1.423-1.423L13.5 18.75l1.183-.394a2.25 2.25 0 0 0 1.423-1.423l.394-1.183.394 1.183a2.25 2.25 0 0 0 1.423 1.423l1.183.394-1.183.394a2.25 2.25 0 0 0-1.423 1.423Z" />
+              </svg>
+            </div>
+            <p class="text-xs text-warm-gray leading-relaxed font-light">
+              作品完成後，工房職人將以手工細緻剔除支撐並進行邊緣微修，確保溫潤手感與幾何質地。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Below: Order Details Card -->
+      <div class="mt-12 bg-linen border border-clay rounded-lg p-6 sm:p-10 shadow-xs">
+        <div class="flex items-center justify-between pb-6 border-b border-clay/60 mb-8">
+          <div>
+            <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-1">Specifications & Order Summary</p>
+            <h2 class="font-heading text-2xl text-charcoal font-medium">訂單詳細資訊</h2>
+          </div>
+          <div class="text-xs text-light-gray tracking-wider">
+            7-ELEVEN 門市配送
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-12">
+          <!-- 1. Customer & Delivery Info -->
+          <div class="space-y-4">
+            <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
+              <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
+              收件與配送資訊
+            </h3>
+            <div class="bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
+              <div>
+                <span class="text-light-gray tracking-wide">訂購人：</span>
+                <span class="font-medium ml-1">{{ orderData?.customer?.name || '林書華 (Lin Shu-hua)' }}</span>
+              </div>
+              <div>
+                <span class="text-light-gray tracking-wide">聯絡電話：</span>
+                <span class="font-mono ml-1">{{ orderData?.customer?.phone || '0912-***-456' }}</span>
+              </div>
+              <div>
+                <span class="text-light-gray tracking-wide">電子信箱：</span>
+                <span class="font-mono ml-1">{{ orderData?.customer?.email || 'shuhua.lin@atelier.tw' }}</span>
+              </div>
+              <div class="pt-2 border-t border-clay/40">
+                <span class="text-light-gray tracking-wide">取件門市：</span>
+                <p class="font-medium mt-0.5 text-charcoal">{{ orderData?.shipping?.storeName || '7-ELEVEN 藝文門市' }}</p>
+                <p class="text-warm-gray text-[11px] mt-0.5 leading-normal">
+                  {{ orderData?.shipping?.storeAddress || '台北市大安區青田街 12 巷 4 號' }}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Craft & Material Specs -->
+          <div class="space-y-4">
+            <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
+              <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
+              作品與列印規格
+            </h3>
+            <div class="bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
+              <div>
+                <span class="text-light-gray tracking-wide">檔案名稱：</span>
+                <span class="font-mono ml-1 font-medium">{{ orderData?.item?.filename || 'wabi_sabi_vase_v3.stl' }}</span>
+              </div>
+              <div>
+                <span class="text-light-gray tracking-wide">列印材質：</span>
+                <span class="ml-1 text-charcoal font-medium">{{ orderData?.item?.material || '工藝啞光 PLA · 陶土白' }}</span>
+              </div>
+              <div>
+                <span class="text-light-gray tracking-wide">精細度：</span>
+                <span class="ml-1">{{ orderData?.item?.layerHeight || '0.16mm 精緻層高' }}</span>
+              </div>
+              <div>
+                <span class="text-light-gray tracking-wide">內部結構：</span>
+                <span class="ml-1">{{ orderData?.item?.infill || '20% 螺旋幾何填充' }}</span>
+              </div>
+              <div class="pt-2 border-t border-clay/40 flex justify-between text-[11px] text-warm-gray">
+                <span>模型淨重：{{ orderData?.item?.weight || '68 g' }}</span>
+                <span>印製耗時：{{ orderData?.item?.estimatedTime || '2 小時 45 分鐘' }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. Pricing & Payment Breakdown -->
+          <div class="space-y-4">
+            <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
+              <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
+              費用明細與付款
+            </h3>
+            <div class="bg-cream/60 rounded border border-clay/60 p-4 text-xs space-y-2.5">
+              <div class="flex items-center justify-between text-warm-gray">
+                <span>模型成型與材質費用</span>
+                <span class="text-charcoal font-medium">NT$ {{ orderData?.pricing?.materialCost ?? orderData?.pricing?.material_cost ?? 180 }}</span>
+              </div>
+              <div class="flex items-center justify-between text-warm-gray">
+                <span>職人後處理與質檢費用</span>
+                <span class="text-charcoal font-medium">NT$ {{ orderData?.pricing?.craftServiceCost ?? 50 }}</span>
+              </div>
+              <div class="flex items-center justify-between text-warm-gray">
+                <span>超商物流運費 (常溫)</span>
+                <span class="text-charcoal font-medium">NT$ {{ orderData?.pricing?.shippingCost ?? orderData?.pricing?.shipping_cost ?? 60 }}</span>
+              </div>
+
+              <div class="pt-3 border-t border-clay/60 flex items-baseline justify-between">
+                <span class="font-body text-charcoal font-medium tracking-wide">訂單總金額</span>
+                <div class="text-right">
+                  <span class="font-heading text-2xl text-terracotta font-medium tracking-tight">
+                    NT$ {{ orderData?.pricing?.total ?? orderData?.pricing?.total_price ?? 290 }}
+                  </span>
+                </div>
+              </div>
+
+              <div class="pt-2 flex items-center justify-between text-[11px] text-light-gray">
+                <span>{{ orderData?.pricing?.paymentMethod || '信用卡一次付清' }}</span>
+                <span class="inline-flex items-center gap-1 text-sage font-medium">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                  {{ orderData?.pricing?.paymentStatus || '已付款完成' }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Packaging & Craft Ethics Note -->
+        <div class="mt-8 pt-6 border-t border-clay/60 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-warm-gray font-light">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-clay"></span>
+            <span>包裝承諾：日式天然純棉紙包覆 · 可分解防震蜂巢紙 · 友善環境包材</span>
+          </div>
+          <p class="text-light-gray text-[11px]">
+            如需發票載具或客服諮詢，請提供訂單編號聯繫工房團隊
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

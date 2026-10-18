@@ -1,0 +1,442 @@
+"""
+CloudPrint Backend — OrcaSlicer CLI 切片引擎服務
+
+此模組負責：
+1. 呼叫 OrcaSlicer CLI 執行切片
+2. 解析 .gcode 尾部註解提取克重與列印時間
+3. 根據計價公式計算報價
+4. Mock Mode 用於開發/測試環境
+
+OrcaSlicer CLI 指令格式：
+    /path/to/OrcaSlicer \\
+        --datadir "/path/to/orca/data" \\
+        --slice 0 \\
+        --load-settings "machine.json;process.json" \\
+        --load-filaments "filament.json" \\
+        --outputdir "/path/to/output" \\
+        input.stl
+"""
+
+import asyncio
+import logging
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+# ── 自訂例外 ──────────────────────────────────────
+
+
+class SlicerError(Exception):
+    """切片引擎基礎例外。"""
+
+    pass
+
+
+class SliceTimeoutError(SlicerError):
+    """切片超時（超過 SLICE_TIMEOUT_SEC 秒）。"""
+
+    pass
+
+
+class SliceFailedError(SlicerError):
+    """OrcaSlicer 回傳非零結束碼。"""
+
+    def __init__(self, message: str, stderr: str = ""):
+        super().__init__(message)
+        self.stderr = stderr
+
+
+class GcodeParseError(SlicerError):
+    """無法從 .gcode 檔解析必要資訊。"""
+
+    pass
+
+
+# ── 切片結果資料結構 ──────────────────────────────
+
+
+@dataclass
+class SliceResult:
+    """OrcaSlicer 切片結果。"""
+
+    weight_g: float  # 耗材克重
+    print_time_sec: int  # 預估列印秒數
+    print_time_human: str  # 人類可讀時間
+    gcode_path: Path | None  # 生成的 gcode 路徑
+
+
+# ── Gcode 解析 ────────────────────────────────────
+
+# OrcaSlicer 在 gcode 尾部寫入的註解格式：
+#   ; filament used [g] = 23.45
+#   ; estimated printing time (normal mode) = 1h 30m 15s
+WEIGHT_PATTERN = re.compile(
+    r";\s*filament used \[g\]\s*=\s*(?P<weight>\d+(\.\d+)?)"
+)
+TIME_PATTERN = re.compile(
+    r";\s*estimated printing time \(normal mode\)\s*=\s*(?P<time>.+)"
+)
+
+
+def parse_time_string(time_str: str) -> int:
+    """將 OrcaSlicer 的時間字串轉為秒數。
+
+    支援格式：
+        "1h 30m 15s"  → 5415
+        "45m 30s"     → 2730
+        "30s"         → 30
+        "2h 15m"      → 8100
+        "1d 2h 30m"   → 95400
+
+    Args:
+        time_str: OrcaSlicer 輸出的時間字串。
+
+    Returns:
+        總秒數。
+    """
+    total_seconds = 0
+    parts = {
+        "d": r"(\d+)\s*d",
+        "h": r"(\d+)\s*h",
+        "m": r"(\d+)\s*m",
+        "s": r"(\d+)\s*s",
+    }
+    for unit, pattern in parts.items():
+        match = re.search(pattern, time_str)
+        if match:
+            value = int(match.group(1))
+            if unit == "d":
+                total_seconds += value * 86400
+            elif unit == "h":
+                total_seconds += value * 3600
+            elif unit == "m":
+                total_seconds += value * 60
+            elif unit == "s":
+                total_seconds += value
+
+    return total_seconds
+
+
+def format_time_human(seconds: int) -> str:
+    """將秒數轉為人類可讀的中文格式。
+
+    Examples:
+        5415  → "1 小時 30 分鐘"
+        120   → "2 分鐘"
+        95400 → "1 天 2 小時 30 分鐘"
+    """
+    if seconds <= 0:
+        return "少於 1 分鐘"
+
+    days = seconds // 86400
+    hours = (seconds % 86400) // 3600
+    minutes = (seconds % 3600) // 60
+
+    parts = []
+    if days > 0:
+        parts.append(f"{days} 天")
+    if hours > 0:
+        parts.append(f"{hours} 小時")
+    if minutes > 0:
+        parts.append(f"{minutes} 分鐘")
+
+    return " ".join(parts) if parts else "少於 1 分鐘"
+
+
+def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
+    """從 gcode 檔案尾部解析克重與列印時間。
+
+    OrcaSlicer 將 metadata 寫在 gcode 檔案的最後幾行，
+    因此只需讀取尾部即可。
+
+    Args:
+        gcode_path: .gcode 檔案路徑。
+
+    Returns:
+        (weight_g, print_time_sec) 元組。
+
+    Raises:
+        GcodeParseError: 無法解析必要欄位時。
+    """
+    try:
+        # 只讀取最後 5KB，metadata 通常在這範圍內
+        file_size = gcode_path.stat().st_size
+        read_size = min(file_size, 5 * 1024)
+
+        with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
+            if file_size > read_size:
+                f.seek(file_size - read_size)
+            tail = f.read()
+    except OSError as e:
+        raise GcodeParseError(f"無法讀取 gcode 檔案: {e}")
+
+    # 提取克重
+    weight_match = WEIGHT_PATTERN.search(tail)
+    if not weight_match:
+        raise GcodeParseError(
+            "無法從 gcode 解析耗材克重 (filament used [g])。"
+            "可能 OrcaSlicer 輸出格式已變更。"
+        )
+    weight_g = float(weight_match.group("weight"))
+
+    # 提取列印時間
+    time_match = TIME_PATTERN.search(tail)
+    if not time_match:
+        raise GcodeParseError(
+            "無法從 gcode 解析預估列印時間 (estimated printing time)。"
+            "可能 OrcaSlicer 輸出格式已變更。"
+        )
+    time_str = time_match.group("time").strip()
+    print_time_sec = parse_time_string(time_str)
+
+    if print_time_sec == 0:
+        raise GcodeParseError(
+            f"解析的列印時間為 0 秒，原始字串: '{time_str}'。"
+            "時間格式可能不符合預期。"
+        )
+
+    return weight_g, print_time_sec
+
+
+# ── 計價引擎 ──────────────────────────────────────
+
+
+def calculate_price(weight_g: float) -> tuple[int, int, int]:
+    """根據克重計算報價。
+
+    計費公式：
+        材料費 = max(最低起印費, 克重 × 每克單價)
+        總價   = 材料費 + 運費
+
+    計價參數定義於 .env，方便未來調整商業模型：
+        PRICE_PER_GRAM  = 每克單價（預設 3 元）
+        MIN_PRINT_FEE   = 最低起印費（預設 80 元）
+        SHIPPING_FEE    = 運費（預設 60 元）
+
+    Args:
+        weight_g: 模型耗材克重。
+
+    Returns:
+        (material_cost, shipping_cost, total_price) 元組，皆為新台幣整數。
+    """
+    raw_material = weight_g * settings.price_per_gram
+    material_cost = max(settings.min_print_fee, math.ceil(raw_material))
+    shipping_cost = settings.shipping_fee
+    total_price = material_cost + shipping_cost
+
+    return material_cost, shipping_cost, total_price
+
+
+# ── 切片服務主體 ──────────────────────────────────
+
+
+class SlicerService:
+    """OrcaSlicer CLI 切片服務。
+
+    使用方式：
+        service = SlicerService()
+        result = await service.estimate(stl_path)
+    """
+
+    async def estimate(self, stl_path: Path) -> SliceResult:
+        """執行切片並回傳結果。
+
+        如果 MOCK_SLICER=true，回傳模擬數據。
+
+        Args:
+            stl_path: 上傳的 STL 檔案路徑。
+
+        Returns:
+            SliceResult 包含克重、時間與 gcode 路徑。
+
+        Raises:
+            SliceTimeoutError: 切片超時。
+            SliceFailedError: OrcaSlicer 回傳錯誤。
+            GcodeParseError: 無法解析 gcode 結果。
+        """
+        if settings.mock_slicer:
+            return self._mock_result()
+
+        return await self._run_real_slice(stl_path)
+
+    def _mock_result(self) -> SliceResult:
+        """Mock Mode — 回傳模擬切片結果，供開發測試。"""
+        logger.info("🔧 Mock Mode: 回傳模擬切片數據")
+        mock_gcode = settings.gcode_path / "mock_model.gcode"
+        try:
+            if not mock_gcode.exists():
+                mock_gcode.parent.mkdir(parents=True, exist_ok=True)
+                mock_gcode.write_text(
+                    "; Mock G-code for CloudPrint local testing\n"
+                    "; filament used [g] = 42.5\n"
+                    "; estimated printing time (normal mode) = 2h 0m 0s\n"
+                    "M104 S205\n"
+                    "M140 S60\n"
+                )
+        except Exception as e:
+            logger.warning(f"建立 mock gcode 失敗: {e}")
+
+        return SliceResult(
+            weight_g=42.5,
+            print_time_sec=7200,
+            print_time_human=format_time_human(7200),
+            gcode_path=mock_gcode if mock_gcode.exists() else None,
+        )
+
+    async def _run_real_slice(self, stl_path: Path) -> SliceResult:
+        """呼叫真實 OrcaSlicer CLI 執行切片。"""
+        # 確保 gcode 輸出目錄存在
+        output_dir = settings.gcode_path
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        # 組裝 CLI 指令
+        cmd = self._build_command(stl_path, output_dir)
+        logger.info(f"🔧 執行 OrcaSlicer: {' '.join(cmd)}")
+
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(),
+                timeout=settings.slice_timeout_sec,
+            )
+
+        except asyncio.TimeoutError:
+            # 超時時強制終止子程序
+            try:
+                process.kill()
+                await process.wait()
+            except ProcessLookupError:
+                pass
+            raise SliceTimeoutError(
+                f"切片超時：超過 {settings.slice_timeout_sec} 秒。"
+                "模型可能過於複雜，請嘗試簡化後重新上傳。"
+            )
+        except FileNotFoundError:
+            raise SliceFailedError(
+                f"找不到 OrcaSlicer 執行檔: {settings.orca_slicer_path}。"
+                "請確認 ORCA_SLICER_PATH 環境變數設定正確。"
+            )
+
+        # 檢查結束碼
+        if process.returncode != 0:
+            stderr_text = stderr.decode("utf-8", errors="replace").strip()
+            logger.error(f"OrcaSlicer 錯誤 (exit={process.returncode}): {stderr_text}")
+            raise SliceFailedError(
+                f"OrcaSlicer 切片失敗 (exit code: {process.returncode})。"
+                "STL 檔案可能損毀或包含不支援的幾何結構。",
+                stderr=stderr_text,
+            )
+
+        # 找到產出的 gcode 檔案
+        gcode_path = self._find_gcode(output_dir, stl_path)
+
+        # 為了 Moonraker 端容易辨識且避免 plate_1.gcode 被覆寫，複製為專屬檔名
+        named_gcode = output_dir / f"{stl_path.stem}.gcode"
+        if gcode_path != named_gcode and gcode_path.exists():
+            try:
+                import shutil
+                shutil.copy2(gcode_path, named_gcode)
+                gcode_path = named_gcode
+            except Exception as e:
+                logger.warning(f"複製命名 gcode 失敗，保留原路徑: {e}")
+
+        # 解析 gcode metadata
+        weight_g, print_time_sec = parse_gcode_metadata(gcode_path)
+
+        logger.info(
+            f"✅ 切片完成: {weight_g}g, {format_time_human(print_time_sec)}, 檔案: {gcode_path.name}"
+        )
+
+        return SliceResult(
+            weight_g=weight_g,
+            print_time_sec=print_time_sec,
+            print_time_human=format_time_human(print_time_sec),
+            gcode_path=gcode_path,
+        )
+
+    def _build_command(self, stl_path: Path, output_dir: Path) -> list[str]:
+        """組裝 OrcaSlicer CLI 指令。
+
+        指令格式：
+            /path/to/OrcaSlicer \\
+                --datadir "/path/to/orca/data" \\
+                --slice 0 \\
+                --load-settings "machine.json;process.json" \\
+                --load-filaments "filament.json" \\
+                --outputdir "/path/to/output" \\
+                input.stl
+        """
+        cmd = [settings.orca_slicer_path]
+
+        # --datadir（選填，有設定才加）
+        if settings.orca_slicer_datadir:
+            cmd.extend(["--datadir", settings.orca_slicer_datadir])
+
+        # --slice 0（切第一個物件）
+        cmd.extend(["--slice", "0"])
+
+        # --load-settings（機器 + 列印設定，分號串接）
+        if settings.orca_settings_paths:
+            cmd.extend(["--load-settings", settings.orca_settings_paths])
+
+        # --load-filaments（線材設定）
+        if settings.orca_filament_path:
+            cmd.extend(["--load-filaments", settings.orca_filament_path])
+
+        # --outputdir
+        cmd.extend(["--outputdir", str(output_dir.resolve())])
+
+        cmd.extend(["--curr-bed-type", "High Temp Plate"])
+        
+        # 輸入 STL 檔案（放最後）
+        cmd.append(str(stl_path.resolve()))
+
+        return cmd
+
+    def _find_gcode(self, output_dir: Path, stl_path: Path) -> Path:
+        """在輸出目錄中找到切片生成的 gcode 檔案。
+
+        OrcaSlicer 會根據輸入檔名自動產生 .gcode，
+        檔名可能與 STL 檔名相同但副檔名不同。
+        """
+        stem = stl_path.stem
+
+        # 優先尋找完全匹配的檔名
+        exact_match = output_dir / f"{stem}.gcode"
+        if exact_match.exists():
+            return exact_match
+
+        # 退而求其次：搜尋任何包含 stem 的 .gcode
+        matches = list(output_dir.glob(f"*{stem}*.gcode"))
+        if matches:
+            # 取最新的
+            return max(matches, key=lambda p: p.stat().st_mtime)
+
+        # 最後手段：找目錄中最新的 .gcode
+        all_gcodes = list(output_dir.glob("*.gcode"))
+        if all_gcodes:
+            latest = max(all_gcodes, key=lambda p: p.stat().st_mtime)
+            logger.warning(
+                f"⚠️ 找不到精確匹配的 gcode，使用最新檔案: {latest.name}"
+            )
+            return latest
+
+        raise GcodeParseError(
+            f"切片完成但找不到 gcode 檔案。"
+            f"已搜尋目錄: {output_dir}"
+        )
+
+
+# 全域 singleton
+slicer_service = SlicerService()

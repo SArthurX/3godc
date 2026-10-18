@@ -1,0 +1,89 @@
+"""
+CloudPrint Backend — 全域設定
+
+所有設定值透過環境變數或 .env 檔案注入，
+方便在不同機台間切換而不需修改程式碼。
+"""
+
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """應用程式設定，自動從 .env 檔案讀取。"""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # ── Server ──────────────────────────────────
+    port: int = 8000
+
+    # ── OrcaSlicer CLI ──────────────────────────
+    # 設為 True 時不呼叫真實 OrcaSlicer，回傳模擬數據（開發/測試用）
+    mock_slicer: bool = False
+
+    # OrcaSlicer 可執行檔路徑
+    orca_slicer_path: str = "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
+
+    # OrcaSlicer --datadir 參數
+    orca_slicer_datadir: str = ""
+
+    # 機器 + 列印設定檔路徑（分號 ; 串接，對應 --load-settings）
+    # 例: "/path/to/machine.json;/path/to/process.json"
+    orca_settings_paths: str = ""
+
+    # 線材設定檔路徑（對應 --load-filaments）
+    orca_filament_path: str = ""
+
+    # 切片超時秒數
+    slice_timeout_sec: int = 120
+
+    # ── 檔案儲存 ────────────────────────────────
+    upload_dir: str = "./uploads"
+    gcode_dir: str = "./gcodes"
+
+    # ── 計價參數 ────────────────────────────────
+    # ┌──────────────────────────────────────────┐
+    # │  計費公式：                                │
+    # │  材料費 = max(最低起印費, 克重 × 每克單價)   │
+    # │  總價   = 材料費 + 運費                     │
+    # │                                           │
+    # │  修改商業模型時，調整以下三個參數即可。        │
+    # └──────────────────────────────────────────┘
+    price_per_gram: int = 3       # 每克單價（新台幣）
+    min_print_fee: int = 80       # 最低起印費（新台幣）
+    shipping_fee: int = 60        # 運費（新台幣）
+
+    # ── STL 上傳限制 ────────────────────────────
+    max_upload_size_mb: int = 50  # 上傳檔案大小上限（MB）
+
+    # ── Moonraker / 列印機 ──────────────────────
+    # Moonraker REST API 基礎 URL
+    moonraker_host: str = "http://192.168.0.156:7125"
+    # API 呼叫逾時秒數
+    moonraker_timeout_sec: float = 10.0
+
+    # ── 攝影機設定 ──────────────────────────────
+    # 攝影機 MJPEG 串流 URL（前端直連）
+    webcam_stream_url: str = "http://192.168.0.156/webcam/?action=stream"
+    # 攝影機單張快照 URL
+    webcam_snapshot_url: str = "http://192.168.0.156/webcam/?action=snapshot"
+
+    @property
+    def upload_path(self) -> Path:
+        return Path(self.upload_dir)
+
+    @property
+    def gcode_path(self) -> Path:
+        return Path(self.gcode_dir)
+
+    @property
+    def max_upload_bytes(self) -> int:
+        return self.max_upload_size_mb * 1024 * 1024
+
+
+# 全域 singleton，其他模組直接 import 使用
+settings = Settings()
