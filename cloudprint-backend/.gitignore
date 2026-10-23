@@ -31,3 +31,5 @@ gcodes/
 Thumbs.db
 
 00000.log
+
+nohup.out
