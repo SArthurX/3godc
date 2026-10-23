@@ -113,6 +113,7 @@
 |------|------|
 | STL 上傳 | 拖曳上傳，限 50MB |
 | 3D 預覽 | Three.js 即時渲染，OrbitControls，尺寸即時計算 |
+| 切片預覽 | 與模型預覽合併為同一預覽區的分頁；G-code 由後端切片產物（`job_id`）取得，使用者不上傳 G-code；切片期間顯示模型預覽，完成後自動切換 |
 | 尺寸檢查 | 計算 BoundingBox，超出 220×220×240mm 警告禁止下單 |
 | 切片報價 | 呼叫後端 API，顯示克重、時間、費用明細 |
 | 7-11 電子地圖 | 綠界門市選擇器（目前為日系風格 Mock Modal）|
@@ -160,7 +161,7 @@ cloudprint-backend/
 │   ├── config.py            ✅ Pydantic Settings（計價參數、OrcaSlicer、Moonraker 及攝影機設定）
 │   ├── api/v1/
 │   │   ├── router.py        ✅ API 路由聚合器（掛載 /slice、/printer 與 /orders）
-│   │   ├── slice.py         ✅ POST /api/v1/slice-estimate（STL 切片試算，回傳 gcode 檔名）
+│   │   ├── slice.py         ✅ POST /api/v1/slice-estimate（STL 切片試算）＋ GET /api/v1/gcode/{job_id}（切片產物下載，供預覽）
 │   │   ├── printer.py       ✅ 遙測、SSE 串流、快照代理、本地直印（POST /print-local）與緊急停止
 │   │   └── orders.py        ✅ GET /api/v1/orders/{order_id} 整合實時遙測與本地訂單
 │   ├── services/
@@ -187,6 +188,7 @@ cloudprint-backend/
 |------|------|------|------|
 | GET | `/health` | ✅ 完成 | 伺服器健康檢查 |
 | POST | `/api/v1/slice-estimate` | ✅ 完成 | STL 切片試算（輸出克重、秒數、報價、保存 gcode） |
+| GET | `/api/v1/gcode/{job_id}` | ✅ 完成 | 下載後端切片產生的 G-code（僅接受 12 碼 hex job_id，找不到回 404，GZip 壓縮） |
 | GET | `/api/v1/printer/telemetry` | ✅ 完成 | 查詢列印機即時遙測（單次 JSON） |
 | GET | `/api/v1/printer/telemetry/stream` | ✅ 完成 | 列印機遙測 SSE 長連線（每 5 秒推播一次） |
 | GET | `/api/v1/printer/snapshot` | ✅ 完成 | 攝影機即時快照代理（回傳 JPEG 圖片） |
@@ -211,12 +213,14 @@ cloudprint-frontend/src/
 │
 ├── composables/
 │   ├── useStlViewer.js         ✅ Three.js STL 渲染器（OrbitControls、暖光、自動尺寸計算）
+│   ├── useGcodeViewer.js       ✅ Three.js G-code 路徑渲染（逐層、支撐、播放）
 │   ├── useSliceEstimate.js     ✅ 切片 API 呼叫 wrapper（中文錯誤防護）
 │   └── usePrinterTelemetry.js    ✅ SSE 遙測管理（連線管理、指數退避重連、響應式數據）
 │
 ├── components/
 │   ├── StlDropzone.vue         ✅ 拖曳上傳（副檔名檢查、動畫反饋）
 │   ├── StlPreview.vue          ✅ 3D 預覽畫布（尺寸 badge、超限提示）
+│   ├── GcodePreview.vue        ✅ 切片預覽（以 job_id 載入後端切片產物；拖入 G-code 僅限開發模式）
 │   ├── PriceCard.vue           ✅ 報價明細卡（費用明細、sessionStorage 傳遞）
 │   ├── CheckoutForm.vue        ✅ 收件表單（手機/Email 驗證、門市選擇 slot）
 │   ├── StoreSelector.vue       ✅ 7-11 門市選擇（日系風格 Mock Modal、3 間示範門市）
@@ -225,7 +229,7 @@ cloudprint-frontend/src/
 │   └── LiveStream.vue          ✅ MJPEG 直連影像元件（含連線中、斷線重試、角標裝飾）
 │
 └── views/
-    ├── HomeView.vue            ✅ 首頁（Hero → 上傳 → 報價工作區）
+    ├── HomeView.vue            ✅ 首頁（Hero → 上傳 → 報價工作區；預覽區合併「切片預覽｜模型預覽」分頁，切片完成自動切到切片預覽）
     ├── CheckoutView.vue        ✅ 結帳頁（**更新**：已串接本地直印 API、加載中反饋、錯誤應變與略過機制）
     └── OrderView.vue           ✅ 訂單追蹤（**更新**：整合後端訂單查詢、修復變數異常，接入實時 SSE 與攝影機串流）
 ```
@@ -386,6 +390,6 @@ open http://localhost:5173
 
 ---
 
-*最後更新：2026-10-18*  
+*最後更新：2026-10-23*  
 *專案目錄：`~/sx/godc/`*
 

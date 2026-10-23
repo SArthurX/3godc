@@ -1,22 +1,108 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import StlDropzone from '../components/StlDropzone.vue'
 import StlPreview from '../components/StlPreview.vue'
+import GcodePreview from '../components/GcodePreview.vue'
 import PriceCard from '../components/PriceCard.vue'
 import { useSliceEstimate } from '../composables/useSliceEstimate.js'
 
 const selectedFile = ref(null)
 const hasFile = computed(() => !!selectedFile.value)
+const previewTab = ref('model') // 'model' | 'gcode'
+const userPickedTab = ref(false)
+const gcodeReady = ref(false)
+const gcodeError = ref('')
+const jobId = computed(() => result.value?.job_id || '')
+const gcodeState = computed(() => {
+  if (gcodeReady.value) return 'ready'
+  if (error.value || gcodeError.value) return 'failed'
+  return 'pending' // 切片中或 G-code 載入中
+})
+const tabs = computed(() => [
+  { key: 'gcode', label: '切片預覽', disabled: !gcodeReady.value, hint: gcodeState.value === 'pending' ? '切片中…' : '' },
+  { key: 'model', label: '模型預覽', disabled: false, hint: '' },
+])
 const { estimate, loading, result, error, reset } = useSliceEstimate()
+const scalePercent = ref(100)
+
+// 成型範圍 (mm)，需與後端 BUILD_VOLUME 一致
+const BUILD_VOLUME = { x: 220, y: 220, z: 240 }
+const SLICE_DEBOUNCE_MS = 600
+const baseDims = ref(null)
+const SCALE_MIN = 10
+const SCALE_MAX = 200
+
+// 以原始尺寸推算「剛好放得進成型範圍」的最大縮放比例（留 1% 餘裕給切片器的擺放邊界）
+const fitScale = computed(() => {
+  const d = baseDims.value
+  if (!d) return 100
+  const ratios = [BUILD_VOLUME.x / d.x, BUILD_VOLUME.y / d.y, BUILD_VOLUME.z / d.z].filter(Number.isFinite)
+  return Math.max(SCALE_MIN, Math.min(SCALE_MAX, Math.floor(Math.min(...ratios) * 99)))
+})
+const scaledOversize = computed(() => !!baseDims.value && scalePercent.value > fitScale.value)
+
+let sliceTimer = null
+function onBaseDimensions(dims) {
+  baseDims.value = dims
+}
+
+// 拉桿調整：預覽即時縮放，停手後才重新切片報價
+function onScaleInput() {
+  clearTimeout(sliceTimer)
+  resetPreview()
+  reset() // 清掉舊報價與錯誤，並中止進行中的切片
+  if (scaledOversize.value) return // 前端已知超限，不浪費一次切片
+  sliceTimer = setTimeout(() => estimate(selectedFile.value, scalePercent.value), SLICE_DEBOUNCE_MS)
+}
+
+function applyFitScale() {
+  scalePercent.value = fitScale.value
+  onScaleInput()
+}
+
+onUnmounted(() => clearTimeout(sliceTimer))
+
+function selectTab(tab) {
+  if (tab.disabled) return
+  userPickedTab.value = true
+  previewTab.value = tab.key
+}
+
+function onGcodeLoaded() {
+  gcodeReady.value = true
+  gcodeError.value = ''
+  // 使用者已手動切過分頁就不強制跳轉
+  if (!userPickedTab.value) previewTab.value = 'gcode'
+}
+
+function onGcodeError(message) {
+  gcodeError.value = message
+  if (previewTab.value === 'gcode') previewTab.value = 'model'
+}
+
+function resetPreview() {
+  previewTab.value = 'model'
+  userPickedTab.value = false
+  gcodeReady.value = false
+  gcodeError.value = ''
+}
 
 function onFileSelected(file) {
+  clearTimeout(sliceTimer)
   selectedFile.value = file
+  baseDims.value = null
+  scalePercent.value = 100
+  resetPreview()
   reset()
   estimate(file)
 }
 
 function onReset() {
+  clearTimeout(sliceTimer)
   selectedFile.value = null
+  baseDims.value = null
+  scalePercent.value = 100
+  resetPreview()
   reset()
 }
 </script>
@@ -86,8 +172,62 @@ function onReset() {
       <div class="grid grid-cols-1 lg:grid-cols-5 gap-8 lg:gap-12">
         <!-- Left: 3D Preview -->
         <div class="lg:col-span-3 animate-fade-in">
-          <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-4">模型預覽</p>
-          <StlPreview :file="selectedFile" />
+          <div class="flex items-center gap-5 mb-4" role="tablist">
+            <button
+              v-for="tab in tabs"
+              :key="tab.key"
+              type="button"
+              role="tab"
+              :aria-selected="previewTab === tab.key"
+              :disabled="tab.disabled"
+              @click="selectTab(tab)"
+              class="text-xs tracking-[0.15em] uppercase pb-1 border-b transition-colors duration-300 disabled:cursor-not-allowed disabled:opacity-50"
+              :class="previewTab === tab.key ? 'text-charcoal border-terracotta' : 'text-warm-gray border-transparent hover:text-charcoal'"
+            >
+              {{ tab.label }}<span v-if="tab.hint" class="ml-1 normal-case tracking-normal text-light-gray">{{ tab.hint }}</span>
+            </button>
+          </div>
+          <!-- v-show 保留兩個檢視器狀態；G-code 來自後端切片產物（job_id），切片完成自動切換 -->
+          <StlPreview
+            v-show="previewTab === 'model'"
+            :file="selectedFile"
+            :scale="scalePercent"
+            @dimensions="onBaseDimensions"
+          />
+          <GcodePreview
+            v-show="previewTab === 'gcode'"
+            :job-id="jobId"
+            @loaded="onGcodeLoaded"
+            @error="onGcodeError"
+          />
+
+          <!-- 縮放拉桿：預覽即時變化，停手後重新切片報價 -->
+          <div class="mt-4 rounded-lg border border-clay bg-cream/60 px-4 py-3">
+            <div class="flex items-center justify-between mb-2">
+              <label for="scale-slider" class="text-[11px] tracking-[0.15em] uppercase text-warm-gray">模型縮放 SCALE</label>
+              <span class="text-sm text-charcoal font-medium tabular-nums">{{ scalePercent }}%</span>
+            </div>
+            <input
+              id="scale-slider"
+              v-model.number="scalePercent"
+              type="range"
+              :min="SCALE_MIN"
+              :max="SCALE_MAX"
+              step="1"
+              @input="onScaleInput"
+              class="w-full accent-terracotta cursor-pointer"
+              aria-label="模型縮放比例"
+            />
+            <div class="mt-2 flex items-center justify-between text-xs">
+              <span :class="scaledOversize ? 'text-rose' : 'text-light-gray'">
+                {{ scaledOversize ? '超出成型範圍，請縮小' : `成型範圍內最大 ${fitScale}%` }}
+              </span>
+              <div class="flex gap-3 text-warm-gray">
+                <button type="button" class="underline underline-offset-4 hover:text-charcoal" @click="scalePercent = 100; onScaleInput()">原始大小</button>
+                <button type="button" class="underline underline-offset-4 hover:text-charcoal" @click="applyFitScale">縮到最大可印</button>
+              </div>
+            </div>
+          </div>
 
           <!-- File info -->
           <div class="mt-4 flex items-center gap-3 text-xs text-light-gray">
@@ -105,11 +245,16 @@ function onReset() {
           <div v-if="error" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
             <p class="text-rose text-sm">{{ error }}</p>
             <button
-              @click="estimate(selectedFile)"
+              v-if="!scaledOversize"
+              type="button"
+              @click="estimate(selectedFile, scalePercent)"
               class="mt-3 text-xs text-warm-gray hover:text-charcoal underline underline-offset-4 transition-colors"
             >
               重新嘗試
             </button>
+          </div>
+          <div v-else-if="scaledOversize" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
+            <p class="text-rose text-sm">目前縮放比例會超出成型範圍，請拉動左側拉桿縮小後再報價。</p>
           </div>
 
           <PriceCard :result="result" :loading="loading" />

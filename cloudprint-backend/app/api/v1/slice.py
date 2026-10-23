@@ -5,14 +5,18 @@ CloudPrint Backend — POST /api/v1/slice-estimate
 回傳克重、列印時間與報價。
 """
 
+import asyncio
 import logging
+import re
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, UploadFile, File, status
+from fastapi import APIRouter, Form, HTTPException, UploadFile, File, status
+from fastapi.responses import FileResponse
 
 from app.config import settings
 from app.schemas.slice import SliceEstimateResponse, SliceErrorResponse
+from app.services.stl_utils import StlParseError, scale_stl, stl_dimensions
 from app.services.slicer import (
     slicer_service,
     calculate_price,
@@ -24,6 +28,30 @@ from app.services.slicer import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Ender 3 V3 KE 成型體積 (mm)
+BUILD_VOLUME = (220.0, 220.0, 240.0)
+
+
+def _oversize_error(dims: tuple[float, float, float]) -> HTTPException:
+    """組出可供前端顯示與提供縮放建議的超限錯誤。"""
+    ratios = [limit / d for d, limit in zip(dims, BUILD_VOLUME) if d > 0]
+    max_scale = int(min(ratios) * 100)  # 無條件捨去，確保縮放後不超限
+    over = [
+        f"{axis} 軸 {d:.1f}mm（上限 {limit:.0f}mm）"
+        for axis, d, limit in zip("XYZ", dims, BUILD_VOLUME)
+        if d > limit
+    ]
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail={
+            "error": "MODEL_OVERSIZE",
+            "detail": "模型超出成型範圍：" + "、".join(over) + f"。可縮放至 {max_scale}% 以內。",
+            "dimensions": {"x": round(dims[0], 1), "y": round(dims[1], 1), "z": round(dims[2], 1)},
+            "limits": {"x": BUILD_VOLUME[0], "y": BUILD_VOLUME[1], "z": BUILD_VOLUME[2]},
+            "max_scale_percent": max(max_scale, 1),
+        },
+    )
 
 
 @router.post(
@@ -40,6 +68,7 @@ router = APIRouter()
 )
 async def slice_estimate(
     file: UploadFile = File(..., description="STL 3D 模型檔案（≤ 50MB）"),
+    scale: float = Form(100, ge=1, le=1000, description="等比例縮放百分比"),
 ):
     """上傳 STL 檔案，執行 OrcaSlicer 切片試算。
 
@@ -96,6 +125,19 @@ async def slice_estimate(
             },
         )
 
+    # ── 2.5 解析尺寸、套用縮放、檢查成型範圍 ─────
+    try:
+        if scale != 100:
+            content = await asyncio.to_thread(scale_stl, content, scale / 100)
+        dims = await asyncio.to_thread(stl_dimensions, content)
+    except StlParseError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"error": "INVALID_STL", "detail": str(e)},
+        )
+    if any(d > limit for d, limit in zip(dims, BUILD_VOLUME)):
+        raise _oversize_error(dims)
+
     # ── 3. 儲存到上傳目錄 ────────────────────────
     upload_dir = settings.upload_path
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -134,6 +176,8 @@ async def slice_estimate(
     except SliceFailedError as e:
         logger.error(f"❌ 切片失敗: {e}")
         _cleanup_file(stl_path)
+        if "No object is fully inside the print volume" in (e.stderr or ""):
+            raise _oversize_error(dims)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
@@ -189,3 +233,21 @@ def _cleanup_file(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+_JOB_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+
+
+@router.get(
+    "/gcode/{job_id}",
+    summary="下載切片產生的 G-code（供預覽）",
+    responses={404: {"description": "找不到 G-code"}},
+)
+async def get_gcode(job_id: str):
+    """以 job_id 取得後端切片產物。不接受檔名，找不到就回 404，絕不猜測。"""
+    if not _JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(status_code=404, detail="G-code not found")
+    path = settings.gcode_path / f"{job_id}.gcode"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="G-code not found")
+    return FileResponse(path, media_type="text/plain")

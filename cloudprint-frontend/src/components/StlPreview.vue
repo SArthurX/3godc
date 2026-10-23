@@ -7,12 +7,18 @@ const props = defineProps({
     type: Object,
     default: null,
   },
+  // 縮放百分比，預覽即時跟著改變
+  scale: {
+    type: Number,
+    default: 100,
+  },
 })
+const emit = defineEmits(['dimensions'])
 
 const canvasContainer = ref(null)
 const isLoading = ref(false)
 
-const { initViewer, loadStl, dimensions, isOversize, cleanup } = useStlViewer()
+const { initViewer, loadStl, setScale, dimensions, baseDimensions, isOversize, cleanup } = useStlViewer()
 
 async function loadFileContent(file) {
   if (!file) return
@@ -21,6 +27,7 @@ async function loadFileContent(file) {
   try {
     const buffer = await file.arrayBuffer()
     loadStl(buffer)
+    emit('dimensions', { ...baseDimensions.value })
   } catch (error) {
     console.error('Failed to load STL file into viewer:', error)
   } finally {
@@ -36,6 +43,12 @@ onMounted(() => {
     }
   }
 })
+
+watch(
+  () => props.scale,
+  (value) => setScale(value),
+  { immediate: true }
+)
 
 watch(
   () => props.file,

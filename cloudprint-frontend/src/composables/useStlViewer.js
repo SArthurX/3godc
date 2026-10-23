@@ -8,7 +8,18 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js'
  * CloudPrint — Japanese Atelier & Ceramic Craft Design System
  */
 export function useStlViewer() {
-  const dimensions = ref({ x: 0, y: 0, z: 0 })
+  // 原始（100%）尺寸與目前縮放比例；dimensions 為縮放後尺寸
+  const baseDimensions = ref({ x: 0, y: 0, z: 0 })
+  const scalePercent = ref(100)
+  const dimensions = computed(() => {
+    const k = scalePercent.value / 100
+    const round = (v) => Math.round(v * k * 10) / 10
+    return {
+      x: round(baseDimensions.value.x),
+      y: round(baseDimensions.value.y),
+      z: round(baseDimensions.value.z),
+    }
+  })
 
   // Ender 3 V3 KE build plate limits: 220 × 220 × 240 mm
   const isOversize = computed(() => {
@@ -20,6 +31,7 @@ export function useStlViewer() {
   let renderer = null
   let controls = null
   let currentMesh = null
+  let baseHeight = 0 // 100% 時模型在 Three.js Y 軸的高度
   let gridHelper = null
   let shadowPlane = null
   let animationFrameId = null
@@ -160,16 +172,18 @@ export function useStlViewer() {
     geometry.computeVertexNormals()
     geometry.computeBoundingBox()
 
-    const box = geometry.boundingBox
-    const size = new THREE.Vector3()
-    box.getSize(size)
+    // Dimensions in printer coordinates (STL is Z-up, same as the slicer)
+    const printerSize = new THREE.Vector3()
+    geometry.boundingBox.getSize(printerSize)
 
     // Update dimensions ref (rounded to 1 decimal place in mm)
-    dimensions.value = {
-      x: Math.round(size.x * 10) / 10,
-      y: Math.round(size.y * 10) / 10,
-      z: Math.round(size.z * 10) / 10,
-    }
+    baseDimensions.value = { x: printerSize.x, y: printerSize.y, z: printerSize.z }
+
+    // Convert STL Z-up to Three.js Y-up so the model stands as it will be printed
+    geometry.rotateX(-Math.PI / 2)
+    geometry.computeBoundingBox()
+    const size = new THREE.Vector3()
+    geometry.boundingBox.getSize(size)
 
     // Center model at its origin
     geometry.center()
@@ -188,7 +202,9 @@ export function useStlViewer() {
     currentMesh.receiveShadow = true
 
     // Place the bottom of the model flush on the build plate grid (y = 0)
-    currentMesh.position.y = size.y / 2
+    baseHeight = size.y
+    currentMesh.scale.setScalar(scalePercent.value / 100)
+    currentMesh.position.y = (size.y * scalePercent.value) / 200
     scene.add(currentMesh)
 
     // Auto-fit camera to model
@@ -207,6 +223,18 @@ export function useStlViewer() {
       camera.updateProjectionMatrix()
       controls.update()
     }
+  }
+
+  /**
+   * 即時調整模型縮放比例（百分比），模型底部維持貼齊成型平台。
+   * @param {number} percent
+   */
+  const setScale = (percent) => {
+    scalePercent.value = percent
+    if (!currentMesh) return
+    const k = percent / 100
+    currentMesh.scale.setScalar(k)
+    currentMesh.position.y = (baseHeight * k) / 2
   }
 
   /**
@@ -268,6 +296,8 @@ export function useStlViewer() {
     initViewer,
     loadStl,
     dimensions,
+    baseDimensions,
+    setScale,
     isOversize,
     cleanup,
   }

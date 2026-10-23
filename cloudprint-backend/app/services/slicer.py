@@ -330,7 +330,11 @@ class SlicerService:
 
         # 檢查結束碼
         if process.returncode != 0:
-            stderr_text = stderr.decode("utf-8", errors="replace").strip()
+            stderr_text = (
+                stderr.decode("utf-8", errors="replace").strip()
+                + "\n"
+                + stdout.decode("utf-8", errors="replace").strip()
+            ).strip()
             logger.error(f"OrcaSlicer 錯誤 (exit={process.returncode}): {stderr_text}")
             raise SliceFailedError(
                 f"OrcaSlicer 切片失敗 (exit code: {process.returncode})。"
@@ -385,6 +389,8 @@ class SlicerService:
 
         # --slice 0（切第一個物件）
         cmd.extend(["--slice", "0"])
+        cmd.extend(["--curr-bed-type", "High Temp Plate"])
+        cmd.append("--enable-support")
 
         # --load-settings（機器 + 列印設定，分號串接）
         if settings.orca_settings_paths:
@@ -396,8 +402,6 @@ class SlicerService:
 
         # --outputdir
         cmd.extend(["--outputdir", str(output_dir.resolve())])
-
-        cmd.extend(["--curr-bed-type", "High Temp Plate"])
         
         # 輸入 STL 檔案（放最後）
         cmd.append(str(stl_path.resolve()))
@@ -416,6 +420,11 @@ class SlicerService:
         exact_match = output_dir / f"{stem}.gcode"
         if exact_match.exists():
             return exact_match
+
+        # OrcaSlicer CLI 的預設輸出檔名
+        plate_default = output_dir / "plate_1.gcode"
+        if plate_default.exists():
+            return plate_default
 
         # 退而求其次：搜尋任何包含 stem 的 .gcode
         matches = list(output_dir.glob(f"*{stem}*.gcode"))
