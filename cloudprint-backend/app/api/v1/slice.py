@@ -44,7 +44,7 @@ def _oversize_error(dims: tuple[float, float, float]) -> HTTPException:
         if d > limit
     ]
     return HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         detail={
             "error": "MODEL_OVERSIZE",
             "detail": "模型超出成型範圍：" + "、".join(over) + f"。可縮放至 {max_scale}% 以內。",
@@ -108,7 +108,7 @@ async def slice_estimate(
 
     if len(content) > settings.max_upload_bytes:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail={
                 "error": "FILE_TOO_LARGE",
                 "detail": (
@@ -128,12 +128,12 @@ async def slice_estimate(
         )
 
     # ── 2.1 如果是 .3mf，萃取為純幾何 Binary STL ─────
-    if lower_name.endswith(".3mf"):
+    if lower_name.endswith(".3mf") and content.startswith(b"PK\x03\x04"):
         try:
             content = await asyncio.to_thread(extract_stl_from_3mf, content)
         except ThreeMFParseError as e:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail={"error": "INVALID_3MF", "detail": f"3MF 格式錯誤或無法解析: {e}"},
             )
 
@@ -191,7 +191,7 @@ async def slice_estimate(
         if "No object is fully inside the print volume" in (e.stderr or ""):
             raise _oversize_error(dims)
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "error": "SLICE_FAILED",
                 "detail": str(e),
@@ -201,7 +201,7 @@ async def slice_estimate(
         logger.error(f"❌ Gcode 解析失敗: {e}")
         _cleanup_file(stl_path)
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "error": "GCODE_PARSE_ERROR",
                 "detail": str(e),

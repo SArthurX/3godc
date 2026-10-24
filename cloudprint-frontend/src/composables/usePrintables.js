@@ -72,7 +72,9 @@ export function usePrintables() {
         return null
       }
       const blob = await resp.blob()
-      return new File([blob], file.name, { type: 'model/stl' })
+      // 若原檔名是 .3mf，後端已轉換為 STL，檔名應轉為 .stl 避免切片端誤判
+      const stlName = file.name.replace(/\.3mf$/i, '.stl')
+      return new File([blob], stlName, { type: 'model/stl' })
     } catch {
       error.value = '伺服器連線錯誤，請稍後再試'
       status.value = 'choosing'

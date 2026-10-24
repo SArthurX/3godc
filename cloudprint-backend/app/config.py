@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     shipping_fee: int = 60        # 運費（新台幣）
 
     # ── STL 上傳限制 ────────────────────────────
-    max_upload_size_mb: int = 50  # 上傳檔案大小上限（MB）
+    max_upload_size_mb: int = 120  # 上傳檔案大小上限（MB），因 3MF 解壓縮為 Binary STL 體積會放大數倍
 
     # ── Moonraker / 列印機 ──────────────────────
     # Moonraker REST API 基礎 URL
