@@ -391,6 +391,8 @@ class SlicerService:
         cmd.extend(["--slice", "0"])
         cmd.extend(["--curr-bed-type", "High Temp Plate"])
         cmd.append("--enable-support")
+        cmd.append("--ground-largest-face")
+        cmd.append("--ensure-on-bed")
 
         # --load-settings（機器 + 列印設定，分號串接）
         if settings.orca_settings_paths:
