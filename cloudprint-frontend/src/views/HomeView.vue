@@ -1,12 +1,14 @@
 <script setup>
 import { ref, computed, onUnmounted } from 'vue'
 import StlDropzone from '../components/StlDropzone.vue'
+import PrintablesImport from '../components/PrintablesImport.vue'
 import StlPreview from '../components/StlPreview.vue'
 import GcodePreview from '../components/GcodePreview.vue'
 import PriceCard from '../components/PriceCard.vue'
 import { useSliceEstimate } from '../composables/useSliceEstimate.js'
 
 const selectedFile = ref(null)
+const sourceInfo = ref(null) // Printables 匯入時的模型來源資訊
 const hasFile = computed(() => !!selectedFile.value)
 const previewTab = ref('model') // 'model' | 'gcode'
 const userPickedTab = ref(false)
@@ -87,6 +89,16 @@ function resetPreview() {
   gcodeError.value = ''
 }
 
+function onDropzoneSelected(file) {
+  sourceInfo.value = null
+  onFileSelected(file)
+}
+
+function onPrintablesImported(file, info) {
+  sourceInfo.value = info
+  onFileSelected(file)
+}
+
 function onFileSelected(file) {
   clearTimeout(sliceTimer)
   selectedFile.value = file
@@ -99,6 +111,7 @@ function onFileSelected(file) {
 
 function onReset() {
   clearTimeout(sliceTimer)
+  sourceInfo.value = null
   selectedFile.value = null
   baseDims.value = null
   scalePercent.value = 100
@@ -123,7 +136,10 @@ function onReset() {
       </div>
 
       <div class="w-full max-w-xl">
-        <StlDropzone @file-selected="onFileSelected" />
+        <StlDropzone @file-selected="onDropzoneSelected" />
+        <div class="mt-8">
+          <PrintablesImport @imported="onPrintablesImported" />
+        </div>
       </div>
 
       <!-- Features -->
@@ -236,6 +252,26 @@ function onReset() {
             <span>{{ selectedFile?.name }}</span>
             <span class="text-clay">·</span>
             <span>{{ (selectedFile?.size / 1024 / 1024).toFixed(2) }} MB</span>
+          </div>
+
+          <!-- Printables 來源與授權提醒 -->
+          <div v-if="sourceInfo" class="mt-3 flex gap-3 rounded-lg border border-clay bg-cream/60 px-4 py-3 text-xs">
+            <img
+              v-if="sourceInfo.thumbnail"
+              :src="sourceInfo.thumbnail"
+              alt=""
+              referrerpolicy="no-referrer"
+              class="w-16 h-16 shrink-0 rounded object-cover border border-clay"
+            />
+            <div class="min-w-0">
+            <p class="text-charcoal">
+              來源：
+              <a :href="sourceInfo.url" target="_blank" rel="noopener noreferrer" class="underline underline-offset-4 hover:text-terracotta">{{ sourceInfo.name }}</a>
+              <span class="text-warm-gray"> · {{ sourceInfo.author }}</span>
+            </p>
+            <p class="mt-1 text-warm-gray">授權條款：{{ sourceInfo.license }}</p>
+            <p class="mt-1 text-light-gray">代工列印屬商業行為，請確認授權允許商業使用，或已取得原作者同意。</p>
+            </div>
           </div>
         </div>
 

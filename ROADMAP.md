@@ -112,6 +112,7 @@
 | 功能 | 說明 |
 |------|------|
 | STL 上傳 | 拖曳上傳，限 50MB |
+| Printables 匯入 | 貼上模型網址 → 後端以 GraphQL 取得資訊與 STL（多檔可選）→ 預覽、縮放、切片報價；顯示授權條款並提醒商業使用需確認授權（目前僅支援 STL，不含 3MF） |
 | 3D 預覽 | Three.js 即時渲染，OrbitControls，尺寸即時計算 |
 | 切片預覽 | 與模型預覽合併為同一預覽區的分頁；G-code 由後端切片產物（`job_id`）取得，使用者不上傳 G-code；切片期間顯示模型預覽，完成後自動切換 |
 | 尺寸檢查 | 計算 BoundingBox，超出 220×220×240mm 警告禁止下單 |
@@ -163,9 +164,12 @@ cloudprint-backend/
 │   │   ├── router.py        ✅ API 路由聚合器（掛載 /slice、/printer 與 /orders）
 │   │   ├── slice.py         ✅ POST /api/v1/slice-estimate（STL 切片試算）＋ GET /api/v1/gcode/{job_id}（切片產物下載，供預覽）
 │   │   ├── printer.py       ✅ 遙測、SSE 串流、快照代理、本地直印（POST /print-local）與緊急停止
+│   │   ├── printables.py    ✅ Printables 匯入（解析網址、列出 STL、下載）
 │   │   └── orders.py        ✅ GET /api/v1/orders/{order_id} 整合實時遙測與本地訂單
 │   ├── services/
 │   │   ├── slicer.py        ✅ OrcaSlicer CLI wrapper + gcode 解析 + 命名規範與 Mock Mode
+│   │   ├── printables.py    ✅ Printables GraphQL 客戶端（網址解析、下載連結、SSRF 防護）
+│   │   ├── stl_utils.py     ✅ STL 外框尺寸解析與等比例縮放
 │   │   ├── moonraker.py     ✅ MoonrakerClient（遙測查詢、gcode 上傳、啟動列印、緊急停止、快照）
 │   │   └── orders.py        ✅ LocalOrderStore（本地 JSON 檔案持久化訂單存儲）
 │   └── schemas/
@@ -189,6 +193,8 @@ cloudprint-backend/
 | GET | `/health` | ✅ 完成 | 伺服器健康檢查 |
 | POST | `/api/v1/slice-estimate` | ✅ 完成 | STL 切片試算（輸出克重、秒數、報價、保存 gcode） |
 | GET | `/api/v1/gcode/{job_id}` | ✅ 完成 | 下載後端切片產生的 G-code（僅接受 12 碼 hex job_id，找不到回 404，GZip 壓縮） |
+| POST | `/api/v1/printables/resolve` | ✅ 完成 | 貼上 Printables 網址 → 回傳模型名稱、作者、授權與 STL 檔案清單（GraphQL） |
+| GET | `/api/v1/printables/stl` | ✅ 完成 | 下載指定 STL（僅限 files.printables.com、檔案須屬於該模型、受大小上限），前端取得後走既有預覽與報價流程 |
 | GET | `/api/v1/printer/telemetry` | ✅ 完成 | 查詢列印機即時遙測（單次 JSON） |
 | GET | `/api/v1/printer/telemetry/stream` | ✅ 完成 | 列印機遙測 SSE 長連線（每 5 秒推播一次） |
 | GET | `/api/v1/printer/snapshot` | ✅ 完成 | 攝影機即時快照代理（回傳 JPEG 圖片） |
@@ -219,6 +225,7 @@ cloudprint-frontend/src/
 │
 ├── components/
 │   ├── StlDropzone.vue         ✅ 拖曳上傳（副檔名檢查、動畫反饋）
+│   ├── PrintablesImport.vue    ✅ 貼上 Printables 網址、多檔案選擇、匯入後走既有報價流程
 │   ├── StlPreview.vue          ✅ 3D 預覽畫布（尺寸 badge、超限提示）
 │   ├── GcodePreview.vue        ✅ 切片預覽（以 job_id 載入後端切片產物；拖入 G-code 僅限開發模式）
 │   ├── PriceCard.vue           ✅ 報價明細卡（費用明細、sessionStorage 傳遞）
