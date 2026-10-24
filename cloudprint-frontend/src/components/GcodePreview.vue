@@ -5,6 +5,8 @@ import { useGcodeViewer } from '../composables/useGcodeViewer.js'
 const props = defineProps({
   // 後端切片產物的 job_id；有值時自動載入，不開放使用者自行上傳 G-code
   jobId: { type: String, default: '' },
+  // 當前是否處於可見分頁
+  active: { type: Boolean, default: false },
 })
 const emit = defineEmits(['loaded', 'error'])
 
@@ -23,6 +25,7 @@ const {
   pause,
   toggleFeature,
   cleanup,
+  handleResize,
   isLoaded,
   layerCount,
   currentLayer,
@@ -62,6 +65,8 @@ function startWorker(payload) {
       return
     }
     loadToolpath(event.data)
+    playSpeed.value = 16
+    play()
     emit('loaded')
   }
 
@@ -83,6 +88,21 @@ function loadJob(id) {
 }
 
 watch(() => props.jobId, (id) => { if (id) loadJob(id) })
+
+watch(
+  () => props.active,
+  (isActive) => {
+    if (isActive) {
+      requestAnimationFrame(() => {
+        handleResize()
+        if (isLoaded.value && !isPlaying.value) {
+          playSpeed.value = 16
+          play()
+        }
+      })
+    }
+  }
+)
 
 function togglePlay() {
   if (isPlaying.value) pause()

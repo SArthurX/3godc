@@ -12,13 +12,18 @@ const props = defineProps({
     type: Number,
     default: 100,
   },
+  // 當前是否處於可見分頁
+  active: {
+    type: Boolean,
+    default: true,
+  },
 })
 const emit = defineEmits(['dimensions'])
 
 const canvasContainer = ref(null)
 const isLoading = ref(false)
 
-const { initViewer, loadStl, setScale, dimensions, baseDimensions, isOversize, cleanup } = useStlViewer()
+const { initViewer, loadStl, setScale, handleResize, dimensions, baseDimensions, isOversize, cleanup } = useStlViewer()
 
 async function loadFileContent(file) {
   if (!file) return
@@ -43,6 +48,18 @@ onMounted(() => {
     }
   }
 })
+
+watch(
+  () => props.active,
+  (isActive) => {
+    if (isActive) {
+      // 切換回可見分頁時，重新校正畫布視口與相機矩陣，防止黑屏或模型消失
+      requestAnimationFrame(() => {
+        handleResize()
+      })
+    }
+  }
+)
 
 watch(
   () => props.scale,

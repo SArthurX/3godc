@@ -190,12 +190,14 @@ function onReset() {
           <!-- v-show 保留兩個檢視器狀態；G-code 來自後端切片產物（job_id），切片完成自動切換 -->
           <StlPreview
             v-show="previewTab === 'model'"
+            :active="previewTab === 'model'"
             :file="selectedFile"
             :scale="scalePercent"
             @dimensions="onBaseDimensions"
           />
           <GcodePreview
             v-show="previewTab === 'gcode'"
+            :active="previewTab === 'gcode'"
             :job-id="jobId"
             @loaded="onGcodeLoaded"
             @error="onGcodeError"

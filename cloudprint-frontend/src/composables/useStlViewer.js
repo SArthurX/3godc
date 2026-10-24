@@ -297,6 +297,7 @@ export function useStlViewer() {
     loadStl,
     dimensions,
     baseDimensions,
+    handleResize,
     setScale,
     isOversize,
     cleanup,

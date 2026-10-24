@@ -389,6 +389,7 @@ export function useGcodeViewer() {
     pause,
     toggleFeature,
     cleanup,
+    handleResize,
     isLoaded,
     layerCount,
     currentLayer,
