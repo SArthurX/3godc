@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.config import settings
+from app.services.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
 
 logger = logging.getLogger(__name__)
 
@@ -140,10 +141,10 @@ async def fetch_model(model_id: str) -> PrintablesModel:
             thumbnail_url=_media_url(f.get("filePreviewPath")),
         )
         for f in (p.get("stls") or [])
-        if str(f.get("name", "")).lower().endswith(".stl")
+        if str(f.get("name", "")).lower().endswith((".stl", ".3mf"))
     ]
     if not files:
-        raise PrintablesError("NO_STL", "此模型沒有可用的 STL 檔案（目前僅支援 STL）")
+        raise PrintablesError("NO_STL", "此模型沒有可用的 STL 或 3MF 檔案")
     return PrintablesModel(
         model_id=str(p["id"]),
         name=p.get("name") or "",
@@ -193,4 +194,18 @@ async def download_stl(model_id: str, file_id: str) -> tuple[str, bytes, Printab
     except httpx.HTTPError as e:
         logger.error(f"下載 STL 失敗: {e}")
         raise PrintablesError("DOWNLOAD_FAILED", "STL 檔案下載失敗，請稍後再試", 502)
-    return target.name, bytes(buf), model
+
+    data_bytes = bytes(buf)
+    file_name = target.name
+
+    # 如果是 .3mf，在此萃取成純幾何 Binary STL
+    if file_name.lower().endswith(".3mf"):
+        try:
+            data_bytes = extract_stl_from_3mf(data_bytes)
+            # 將副檔名更新為 .stl
+            file_name = re.sub(r"\.3mf$", ".stl", file_name, flags=re.IGNORECASE)
+        except ThreeMFParseError as e:
+            logger.error(f"3MF 解析轉 STL 失敗: {e}")
+            raise PrintablesError("PARSE_FAILED", f"3MF 轉 STL 失敗: {e}", 422)
+
+    return file_name, data_bytes, model

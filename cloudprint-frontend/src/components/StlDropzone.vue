@@ -25,8 +25,9 @@ function validateAndEmit(file) {
   }
 
   const fileName = file.name || ''
-  if (!fileName.toLowerCase().endsWith('.stl')) {
-    validationError.value = '檔案格式不正確，僅支援 .stl 格式'
+  const lowerName = fileName.toLowerCase()
+  if (!lowerName.endsWith('.stl') && !lowerName.endsWith('.3mf')) {
+    validationError.value = '檔案格式不正確，僅支援 .stl 與 .3mf 格式'
     emit('error', validationError.value)
     return
   }
@@ -100,7 +101,7 @@ function onDrop(event) {
       <input
         ref="fileInput"
         type="file"
-        accept=".stl"
+        accept=".stl,.3mf"
         class="hidden"
         @change="onFileChange"
       />
@@ -133,7 +134,7 @@ function onDrop(event) {
       <h3
         class="font-heading text-2xl md:text-3xl text-charcoal font-medium tracking-wide mb-2 transition-colors duration-300"
       >
-        拖曳 STL 檔案至此
+        拖曳 STL / 3MF 檔案至此
       </h3>
 
       <!-- Subtext -->
@@ -145,7 +146,7 @@ function onDrop(event) {
 
       <!-- Atelier Specs Badges -->
       <div class="mt-6 flex items-center justify-center gap-2 text-[11px] text-warm-gray tracking-wider uppercase">
-        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">.STL 檔案</span>
+        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">.STL / .3MF</span>
         <span class="text-stone">·</span>
         <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">上限 50MB</span>
         <span class="text-stone">·</span>

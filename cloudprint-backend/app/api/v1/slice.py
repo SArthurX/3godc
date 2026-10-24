@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse
 from app.config import settings
 from app.schemas.slice import SliceEstimateResponse, SliceErrorResponse
 from app.services.stl_utils import StlParseError, scale_stl, stl_dimensions
+from app.services.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
 from app.services.slicer import (
     slicer_service,
     calculate_price,
@@ -82,12 +83,13 @@ async def slice_estimate(
     """
     # ── 1. 驗證副檔名 ──────────────────────────
     filename = file.filename or "unknown"
-    if not filename.lower().endswith(".stl"):
+    lower_name = filename.lower()
+    if not lower_name.endswith((".stl", ".3mf")):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "error": "INVALID_FILE_TYPE",
-                "detail": f"僅接受 .stl 檔案，收到: {filename}",
+                "detail": f"僅接受 .stl 或 .3mf 檔案，收到: {filename}",
             },
         )
 
@@ -124,6 +126,16 @@ async def slice_estimate(
                 "detail": "上傳的檔案為空，請重新選擇檔案。",
             },
         )
+
+    # ── 2.1 如果是 .3mf，萃取為純幾何 Binary STL ─────
+    if lower_name.endswith(".3mf"):
+        try:
+            content = await asyncio.to_thread(extract_stl_from_3mf, content)
+        except ThreeMFParseError as e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"error": "INVALID_3MF", "detail": f"3MF 格式錯誤或無法解析: {e}"},
+            )
 
     # ── 2.5 解析尺寸、套用縮放、檢查成型範圍 ─────
     try:

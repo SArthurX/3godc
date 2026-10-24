@@ -94,8 +94,8 @@ function cancel() {
           重新輸入
         </button>
       </div>
-      <p class="text-xs text-light-gray mb-2">此模型有 {{ model.files.length }} 個 STL 檔，請選擇要列印的檔案：</p>
-      <ul class="space-y-2" role="listbox" aria-label="STL 檔案">
+      <p class="text-xs text-light-gray mb-2">此模型有 {{ model.files.length }} 個模型檔（STL / 3MF），請選擇要列印的檔案：</p>
+      <ul class="space-y-2" role="listbox" aria-label="模型檔案">
         <li v-for="f in model.files" :key="f.id">
           <button
             type="button"
