@@ -1,0 +1,60 @@
+{
+	"close_fan_the_first_x_layers": [
+		"2"
+	],
+	"compatible_printers": [
+		"FLSun V400 0.4 nozzle"
+	],
+	"enable_pressure_advance": [
+		"1"
+	],
+	"fan_cooling_layer_time": [
+		"4"
+	],
+	"filament_cost": [
+		"299"
+	],
+	"filament_extruder_variant": [
+		"Direct Drive Standard"
+	],
+	"filament_flow_ratio": [
+		"0.935"
+	],
+	"filament_max_volumetric_speed": [
+		"32"
+	],
+	"filament_retraction_length": [
+		"0.4"
+	],
+	"filament_settings_id": [
+		"Pancolour PLA-600 Matte @Flsun V400"
+	],
+	"filament_vendor": [
+		"Pancolour"
+	],
+	"filament_z_hop": [
+		"0.4"
+	],
+	"filament_z_hop_types": [
+		"Auto Lift"
+	],
+	"from": "User",
+	"hot_plate_temp_initial_layer": [
+		"60"
+	],
+	"inherits": "Generic PLA @System",
+	"name": "Pancolour PLA-600 Matte @Flsun V400",
+	"nozzle_temperature": [
+		"205"
+	],
+	"nozzle_temperature_initial_layer": [
+		"210"
+	],
+	"slow_down_layer_time": [
+		"2"
+	],
+	"slow_down_min_speed": [
+		"50"
+	],
+	"version": "2.4.0.2"
+}

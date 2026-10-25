@@ -61,14 +61,17 @@ jobs:
       - name: Run OrcaSlicer Benchmark
         run: |
           START_TIME=$(date +%s%N)
+          DATADIR="$GITHUB_WORKSPACE/cloudprint-backend/orca/datadir"
+          USER_DIR="$DATADIR/user/28c5aa3a-2211-45f8-af3e-d834a2596f84/_local/b6dd285b-9afe-4b14-a3e7-2108cae243c1"
           xvfb-run -a orca-slicer \
+            --datadir "$DATADIR" \
             --slice 0 \
             --curr-bed-type "High Temp Plate" \
             --enable-support \
             --ground-largest-face \
             --ensure-on-bed \
-            --load-settings "$GITHUB_WORKSPACE/cloudprint-backend/orca/profiles/machine/Creality Ender-3 V3 KE.json;$GITHUB_WORKSPACE/cloudprint-backend/orca/profiles/process/0.20mm Standard @Ender-3 V3 KE.json" \
-            --load-filaments "$GITHUB_WORKSPACE/cloudprint-backend/orca/profiles/filament/Pancolour PLA-600 Matte @Ender-3 V3 KE.json" \
+            --load-settings "$USER_DIR/machine/Creality Ender-3 V3 KE.json;$USER_DIR/process/0.20mm Standard @Ender-3 V3 KE.json" \
+            --load-filaments "$USER_DIR/filament/Pancolour PLA-600 Matte @Ender-3 V3 KE.json" \
             --outputdir /tmp/slice_test/output \
             /tmp/slice_test/test.stl
           END_TIME=$(date +%s%N)

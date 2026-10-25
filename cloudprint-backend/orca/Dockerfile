@@ -39,7 +39,7 @@ RUN python3 -m venv /app/venv && \
 
 # 4. 複製微服務程式碼與切片參數配置
 COPY main.py .
-COPY profiles ./profiles
+COPY datadir ./datadir
 
 ENV PATH="/app/venv/bin:$PATH"
 ENV PORT=8000

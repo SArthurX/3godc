@@ -22,10 +22,11 @@ logger = logging.getLogger("orca-service")
 
 app = FastAPI(title="OrcaSlicer Cloud Service", version="1.0.0")
 
-PROFILES_DIR = Path(__file__).parent / "profiles"
-MACHINE_PROFILE = PROFILES_DIR / "machine" / "Creality Ender-3 V3 KE.json"
-PROCESS_PROFILE = PROFILES_DIR / "process" / "0.20mm Standard @Ender-3 V3 KE.json"
-FILAMENT_PROFILE = PROFILES_DIR / "filament" / "Pancolour PLA-600 Matte @Ender-3 V3 KE.json"
+DATADIR = Path(__file__).parent / "datadir"
+USER_SUBDIR = DATADIR / "user" / "28c5aa3a-2211-45f8-af3e-d834a2596f84" / "_local" / "b6dd285b-9afe-4b14-a3e7-2108cae243c1"
+MACHINE_PROFILE = USER_SUBDIR / "machine" / "Creality Ender-3 V3 KE.json"
+PROCESS_PROFILE = USER_SUBDIR / "process" / "0.20mm Standard @Ender-3 V3 KE.json"
+FILAMENT_PROFILE = USER_SUBDIR / "filament" / "Pancolour PLA-600 Matte @Ender-3 V3 KE.json"
 
 ORCA_BIN = os.getenv("ORCA_BIN", "/usr/local/bin/orca-slicer")
 JOBS_DIR = Path(os.getenv("JOBS_DIR", "/tmp/orca_jobs"))
@@ -139,13 +140,9 @@ async def slice_model(
         content = await file.read()
         input_path.write_bytes(content)
 
-        # 確保專用資料目錄存在
-        datadir = Path("/tmp/orca_datadir")
-        datadir.mkdir(parents=True, exist_ok=True)
-
         # 組裝 OrcaSlicer 指令
         cmd = ["xvfb-run", "-a", ORCA_BIN]
-        cmd.extend(["--datadir", str(datadir.resolve())])
+        cmd.extend(["--datadir", str(DATADIR.resolve())])
         cmd.extend(["--slice", "0"])
         cmd.extend(["--curr-bed-type", "High Temp Plate"])
 
