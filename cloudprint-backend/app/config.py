@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     # 線材設定檔路徑（對應 --load-filaments）
     orca_filament_path: str = ""
 
+    # 遠端切片伺服器 URL（若設定則優先轉發給雲端微服務切片，如 Render / HuggingFace，適合樹莓派）
+    # 例: "https://your-orca-cloud.onrender.com/slice"
+    remote_slicer_url: str = ""
+
     # 切片超時秒數
     slice_timeout_sec: int = 120
 

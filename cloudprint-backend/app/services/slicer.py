@@ -24,6 +24,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
+
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -263,6 +265,9 @@ class SlicerService:
         if settings.mock_slicer:
             return self._mock_result()
 
+        if settings.remote_slicer_url:
+            return await self._run_remote_slice(stl_path)
+
         return await self._run_real_slice(stl_path)
 
     def _mock_result(self) -> SliceResult:
@@ -288,6 +293,42 @@ class SlicerService:
             print_time_human=format_time_human(7200),
             gcode_path=mock_gcode if mock_gcode.exists() else None,
         )
+
+    async def _run_remote_slice(self, stl_path: Path) -> SliceResult:
+        """呼叫遠端 OrcaSlicer 雲端微服務（Render / HuggingFace）執行切片。"""
+        logger.info(f"🌐 呼叫遠端切片伺服器: {settings.remote_slicer_url}")
+        try:
+            async with httpx.AsyncClient(timeout=float(settings.slice_timeout_sec)) as client:
+                with open(stl_path, "rb") as f:
+                    files = {"file": (stl_path.name, f, "application/octet-stream")}
+                    resp = await client.post(settings.remote_slicer_url, files=files)
+
+            if resp.status_code == 504:
+                raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
+
+            if resp.status_code != 200:
+                err_detail = resp.text
+                try:
+                    err_detail = resp.json().get("detail", err_detail)
+                except Exception:
+                    pass
+                raise SliceFailedError(f"遠端切片失敗: {err_detail}", stderr=err_detail)
+
+            data = resp.json()
+            weight_g = float(data.get("model_weight_g", 0.0))
+            time_sec = int(data.get("estimated_print_time_sec", 0))
+            time_human = data.get("estimated_print_time_human") or format_time_human(time_sec)
+
+            return SliceResult(
+                weight_g=weight_g,
+                print_time_sec=time_sec,
+                print_time_human=time_human,
+                gcode_path=None,
+            )
+        except httpx.TimeoutException:
+            raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
+        except httpx.RequestError as e:
+            raise SliceFailedError(f"無法連線至遠端切片伺服器: {e}")
 
     async def _run_real_slice(self, stl_path: Path) -> SliceResult:
         """呼叫真實 OrcaSlicer CLI 執行切片。"""

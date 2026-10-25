@@ -1,0 +1,208 @@
+"""
+OrcaSlicer Cloud Slicing Microservice
+-------------------------------------
+獨立的無頭 OrcaSlicer 切片 API，專門部署在 Render / Hugging Face 等雲端容器環境。
+主後端（如運作在樹莓派 Raspberry Pi Zero 2W）只需發送 STL 檔案至此服務即可獲得切片克重與時間數據。
+"""
+
+import asyncio
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import uuid
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(message)s")
+logger = logging.getLogger("orca-service")
+
+app = FastAPI(title="OrcaSlicer Cloud Service", version="1.0.0")
+
+PROFILES_DIR = Path(__file__).parent / "profiles"
+MACHINE_PROFILE = PROFILES_DIR / "machine" / "Creality Ender-3 V3 KE.json"
+PROCESS_PROFILE = PROFILES_DIR / "process" / "0.20mm Standard @Ender-3 V3 KE.json"
+FILAMENT_PROFILE = PROFILES_DIR / "filament" / "Pancolour PLA-600 Matte @Ender-3 V3 KE.json"
+
+ORCA_BIN = os.getenv("ORCA_BIN", "/usr/local/bin/orca-slicer")
+JOBS_DIR = Path(os.getenv("JOBS_DIR", "/tmp/orca_jobs"))
+JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def parse_time_to_seconds(time_str: str) -> int:
+    """解析如 '1h 30m 15s' 為總秒數。"""
+    total = 0
+    patterns = {"d": r"(\d+)\s*d", "h": r"(\d+)\s*h", "m": r"(\d+)\s*m", "s": r"(\d+)\s*s"}
+    for unit, pat in patterns.items():
+        m = re.search(pat, time_str)
+        if m:
+            val = int(m.group(1))
+            total += val * {"d": 86400, "h": 3600, "m": 60, "s": 1}[unit]
+    return total
+
+
+def format_time_human(seconds: int) -> str:
+    """將秒數轉為人類可讀中文。"""
+    if seconds <= 0:
+        return "少於 1 分鐘"
+    days = seconds // 86400
+    hours = (seconds % 86400) // 3600
+    minutes = (seconds % 3600) // 60
+    parts = []
+    if days > 0:
+        parts.append(f"{days} 天")
+    if hours > 0:
+        parts.append(f"{hours} 小時")
+    if minutes > 0:
+        parts.append(f"{minutes} 分鐘")
+    return " ".join(parts) if parts else "少於 1 分鐘"
+
+
+def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
+    """從 G-code 尾部解析耗材重量 (g) 與列印時間 (秒)。"""
+    with open(gcode_path, "rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        read_size = min(size, 65536)
+        f.seek(size - read_size)
+        tail = f.read().decode("utf-8", errors="ignore")
+
+    weight_match = re.search(r";\s*filament used \[g\]\s*=\s*([\d.]+)", tail)
+    time_match = re.search(r";\s*estimated printing time \(normal mode\)\s*=\s*([^\n\r]+)", tail)
+
+    if not weight_match:
+        raise ValueError("G-code 尾部未找到 filament used [g]")
+    if not time_match:
+        raise ValueError("G-code 尾部未找到 estimated printing time")
+
+    weight_g = round(float(weight_match.group(1)), 1)
+    time_sec = parse_time_to_seconds(time_match.group(1).strip())
+    return weight_g, time_sec
+
+
+class SliceResponse(BaseModel):
+    job_id: str
+    model_weight_g: float
+    estimated_print_time_sec: int
+    estimated_print_time_human: str
+    gcode_filename: str
+
+
+@app.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "orca_bin_exists": Path(ORCA_BIN).exists(),
+        "profiles": {
+            "machine": MACHINE_PROFILE.exists(),
+            "process": PROCESS_PROFILE.exists(),
+            "filament": FILAMENT_PROFILE.exists(),
+        },
+    }
+
+
+@app.post("/slice", response_model=SliceResponse)
+async def slice_model(
+    file: UploadFile = File(..., description="STL 或 3MF 模型檔案"),
+    scale: float = Form(100.0, description="縮放百分比"),
+    ground_largest_face: bool = Form(True, description="自動以最大平整面當底貼齊熱床"),
+    ensure_on_bed: bool = Form(True, description="確保模型底部貼齊熱床 Z=0"),
+    enable_support: bool = Form(True, description="啟用自動支撐"),
+):
+    job_id = uuid.uuid4().hex[:12]
+    work_dir = JOBS_DIR / job_id
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    filename = file.filename or "model.stl"
+    ext = Path(filename).suffix.lower()
+    if ext not in [".stl", ".3mf"]:
+        ext = ".stl"
+
+    input_path = work_dir / f"model{ext}"
+    output_dir = work_dir / "output"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        content = await file.read()
+        input_path.write_bytes(content)
+
+        # 組裝 OrcaSlicer 指令
+        cmd = ["xvfb-run", "-a", ORCA_BIN]
+        cmd.extend(["--slice", "0"])
+        cmd.extend(["--curr-bed-type", "High Temp Plate"])
+
+        if enable_support:
+            cmd.append("--enable-support")
+        if ground_largest_face:
+            cmd.append("--ground-largest-face")
+        if ensure_on_bed:
+            cmd.append("--ensure-on-bed")
+        if scale != 100.0:
+            cmd.extend(["--scale", str(scale / 100.0)])
+
+        settings_str = f"{MACHINE_PROFILE.resolve()};{PROCESS_PROFILE.resolve()}"
+        cmd.extend(["--load-settings", settings_str])
+        cmd.extend(["--load-filaments", str(FILAMENT_PROFILE.resolve())])
+        cmd.extend(["--outputdir", str(output_dir.resolve())])
+        cmd.append(str(input_path.resolve()))
+
+        logger.info(f"[{job_id}] 執行切片: {' '.join(cmd)}")
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=180.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="切片逾時（超過 180 秒）")
+
+        if proc.returncode != 0:
+            err_msg = stderr.decode("utf-8", errors="ignore")
+            logger.error(f"[{job_id}] 切片失敗 (code {proc.returncode}): {err_msg}")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"OrcaSlicer 失敗: {err_msg[:300]}")
+
+        # 尋找產生的 gcode
+        gcode_files = list(output_dir.glob("*.gcode"))
+        if not gcode_files:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="切片完成但未產生 G-code 檔案")
+
+        target_gcode = gcode_files[0]
+        weight_g, time_sec = parse_gcode_metadata(target_gcode)
+
+        return SliceResponse(
+            job_id=job_id,
+            model_weight_g=weight_g,
+            estimated_print_time_sec=time_sec,
+            estimated_print_time_human=format_time_human(time_sec),
+            gcode_filename=target_gcode.name,
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception(f"[{job_id}] 未預期錯誤: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    finally:
+        # 清除臨時工作區輸入檔，保留輸出（或可依需求定期排程清理）
+        if input_path.exists():
+            input_path.unlink(missing_ok=True)
+
+
+@app.get("/download/{job_id}")
+def download_gcode(job_id: str):
+    gcode_dir = JOBS_DIR / job_id / "output"
+    if not gcode_dir.exists():
+        raise HTTPException(status_code=404, detail="找不到該切片任務的輸出檔案")
+    gcode_files = list(gcode_dir.glob("*.gcode"))
+    if not gcode_files:
+        raise HTTPException(status_code=404, detail="該任務未找到 G-code")
+    target = gcode_files[0]
+    return FileResponse(target, filename=target.name, media_type="text/plain")
