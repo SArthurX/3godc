@@ -91,6 +91,16 @@ class SliceResponse(BaseModel):
     gcode_filename: str
 
 
+@app.get("/")
+def root():
+    return {
+        "status": "ok",
+        "service": "OrcaSlicer Cloud Microservice",
+        "health": "/health",
+        "docs": "/docs",
+    }
+
+
 @app.get("/health")
 def health():
     return {
@@ -129,8 +139,13 @@ async def slice_model(
         content = await file.read()
         input_path.write_bytes(content)
 
+        # 確保專用資料目錄存在
+        datadir = Path("/tmp/orca_datadir")
+        datadir.mkdir(parents=True, exist_ok=True)
+
         # 組裝 OrcaSlicer 指令
         cmd = ["xvfb-run", "-a", ORCA_BIN]
+        cmd.extend(["--datadir", str(datadir.resolve())])
         cmd.extend(["--slice", "0"])
         cmd.extend(["--curr-bed-type", "High Temp Plate"])
 
@@ -164,9 +179,12 @@ async def slice_model(
             await proc.wait()
             raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="切片逾時（超過 180 秒）")
 
+        stdout_str = stdout.decode("utf-8", errors="ignore").strip()
+        stderr_str = stderr.decode("utf-8", errors="ignore").strip()
+
         if proc.returncode != 0:
-            err_msg = stderr.decode("utf-8", errors="ignore")
-            logger.error(f"[{job_id}] 切片失敗 (code {proc.returncode}): {err_msg}")
+            err_msg = stderr_str or stdout_str or f"Process exited with code {proc.returncode}"
+            logger.error(f"[{job_id}] 切片失敗 (code {proc.returncode}):\nSTDOUT: {stdout_str}\nSTDERR: {stderr_str}")
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"OrcaSlicer 失敗: {err_msg[:300]}")
 
         # 尋找產生的 gcode
