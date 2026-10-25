@@ -26,7 +26,7 @@ jobs:
       - name: Download & Extract OrcaSlicer
         run: |
           mkdir -p /opt/orcaslicer
-          wget -q "https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.4.2/OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.4.2.AppImage" -O /opt/orcaslicer/OrcaSlicer.AppImage
+          wget -q "https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.0-alpha/OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.0-alpha.AppImage" -O /opt/orcaslicer/OrcaSlicer.AppImage
           chmod +x /opt/orcaslicer/OrcaSlicer.AppImage
           cd /opt/orcaslicer && ./OrcaSlicer.AppImage --appimage-extract
           sudo ln -s /opt/orcaslicer/squashfs-root/AppRun /usr/local/bin/orca-slicer
