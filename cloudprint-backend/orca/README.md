@@ -8,31 +8,43 @@
 
 ## 🚀 部署選項
 
-### 選項 A：部署到 Render（免費 Web Service）
+### 🥇 首選推薦：Google Cloud Run（速度最快、每月永久免費）
+- **性能優勢**：可分配 **1~2 核心滿血 CPU + 1GB~2GB RAM**，切片只需 **2~5 秒**（比 Render 快 10 倍），冷啟動只需 **2~3 秒**。
+- **永久免費額度（Always Free）**：每月 200 萬次請求、180,000 vCPU-秒、360,000 GiB-秒記憶體免費。平時沒人切片自動縮到 0，**完全 0 元**。
+
+#### 透過 Google Cloud 控制台一鍵建置步驟（免裝 CLI）：
+1. 開啟 [Google Cloud Run 控制台](https://console.cloud.google.com/run)。
+2. 點擊 **建立服務 (Create Service)**。
+3. 部署來源選擇：**透過存放區持續部署 (Continuously deploy from a repository)** → 點擊 **設定 CLOUD BUILD**。
+4. 授權並選取你的 GitHub 儲存庫 `SArthurX/3godc`，分支選 `^main$`。
+5. 建置類型選 **Dockerfile**：
+   - 來源位置 (Source location)：`/cloudprint-backend/orca/Dockerfile`
+   - 上下文 (Context)：`/cloudprint-backend/orca`
+6. 服務設定（關鍵免費與效能參數）：
+   - **地區 (Region)**：選 `us-central1`（符合永久免費額度區域）。
+   - **驗證 (Authentication)**：勾選 **允許未驗證的叫用 (Allow unauthenticated invocations)**。
+   - 展開 **容器、磁碟區、網路、安全性**：
+     - **CPU**：`1` 或 `2`
+     - **記憶體**：`1 GiB` 或 `2 GiB`
+     - **CPU 配置 (CPU allocation)**：選 **僅在處理要求期間配置 CPU (CPU is only allocated during request processing)**。
+     - **執行個體數量下限 (Min instances)**：`0`（沒人使用時休眠，完全免費）。
+     - **執行個體數量上限 (Max instances)**：`2`。
+7. 點擊 **建立 (Create)**！建置完成後會得到專屬 HTTPS 網址（如：`https://orca-slicer-xxxx.a.run.app`）。
+
+---
+
+### 選項 B：部署到 Render（免信用卡備選）
 1. 將此專案推送至 GitHub。
 2. 在 [Render Dashboard](https://dashboard.render.com/) 點擊 **New +** → **Web Service**。
 3. 連結你的 GitHub 專案。
 4. 設定建置參數：
    - **Root Directory**：`cloudprint-backend/orca`
    - **Environment**：`Docker`
-   - **Dockerfile Path**：`Dockerfile` (預設即可)
+   - **Dockerfile Path**：`Dockerfile`
    - **Instance Type**：`Free`
 5. 點擊 **Create Web Service** 開始建置。
-6. 完成後會取得公開網址（例：`https://orca-cloud.onrender.com`）。
 
-> ⚠️ **Render 免費方案注意**：
-> - 記憶體為 512 MB，適合中小尺寸模型；若遇數百萬三角面的極致高精細模型可能 OOM。
-> - 15 分鐘無請求會休眠，首次請求冷啟動需約 45~50 秒。
-
----
-
-### 選項 B：部署到 Hugging Face Spaces（推薦！完全免費 16GB RAM）
-如果想要切片超大型模型、完全不擔心 512MB OOM：
-1. 前往 [Hugging Face Spaces](https://huggingface.co/spaces) 點擊 **Create new Space**。
-2. Space SDK 選擇 **Docker** (Blank)。
-3. 免費硬體選擇 **CPU basic · 2 vCPU · 16 GB RAM · Free**。
-4. 將 `cloudprint-backend/orca/` 內的檔案 (`Dockerfile`, `main.py`, `requirements.txt`, `profiles/`) 推送到該 Space 的 git 倉庫。
-5. Hugging Face Spaces 會自動建置並提供公開 HTTPS 網址。
+> ⚠️ Render 免費版受限於 0.1 CPU 與 512MB RAM，切片耗時約 30~50 秒，冷啟動需 50 秒。
 
 ---
 

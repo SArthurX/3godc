@@ -319,11 +319,25 @@ class SlicerService:
             time_sec = int(data.get("estimated_print_time_sec", 0))
             time_human = data.get("estimated_print_time_human") or format_time_human(time_sec)
 
+            # 下載遠端切片產出的 G-code 到本地 gcodes/ 目錄（供「切片預覽」與「Moonraker 列印」使用）
+            local_gcode = settings.gcode_path / f"{stl_path.stem}.gcode"
+            remote_job_id = data.get("job_id")
+            if remote_job_id:
+                try:
+                    download_url = settings.remote_slicer_url.rsplit("/", 1)[0] + f"/download/{remote_job_id}"
+                    gcode_resp = await client.get(download_url)
+                    if gcode_resp.status_code == 200:
+                        settings.gcode_path.mkdir(parents=True, exist_ok=True)
+                        local_gcode.write_bytes(gcode_resp.content)
+                        logger.info(f"💾 已從雲端下載 G-code: {local_gcode.name} ({len(gcode_resp.content)/1024:.1f} KB)")
+                except Exception as e:
+                    logger.warning(f"⚠️ 下載遠端 G-code 失敗（不影響估價）: {e}")
+
             return SliceResult(
                 weight_g=weight_g,
                 print_time_sec=time_sec,
                 print_time_human=time_human,
-                gcode_path=None,
+                gcode_path=local_gcode if local_gcode.exists() else None,
             )
         except httpx.TimeoutException:
             raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
