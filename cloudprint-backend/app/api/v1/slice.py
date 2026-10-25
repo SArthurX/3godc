@@ -70,6 +70,7 @@ def _oversize_error(dims: tuple[float, float, float]) -> HTTPException:
 async def slice_estimate(
     file: UploadFile = File(..., description="STL 3D 模型檔案（≤ 50MB）"),
     scale: float = Form(100, ge=1, le=1000, description="等比例縮放百分比"),
+    orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
 ):
     """上傳 STL 檔案，執行 OrcaSlicer 切片試算。
 
@@ -173,8 +174,11 @@ async def slice_estimate(
         )
 
     # ── 4. 呼叫切片引擎 ──────────────────────────
+    if orientation not in ("original", "ground_largest", "algorithm_best"):
+        orientation = "original"
+
     try:
-        result = await slicer_service.estimate(stl_path)
+        result = await slicer_service.estimate(stl_path, orientation=orientation)
     except SliceTimeoutError as e:
         logger.warning(f"⏱️ 切片超時: {e}")
         _cleanup_file(stl_path)
@@ -236,6 +240,7 @@ async def slice_estimate(
         job_id=job_id,
         stl_filename=filename,
         gcode_filename=gcode_filename,
+        orientation=orientation,
     )
 
 

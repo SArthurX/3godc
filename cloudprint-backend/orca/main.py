@@ -119,7 +119,8 @@ def health():
 async def slice_model(
     file: UploadFile = File(..., description="STL 或 3MF 模型檔案"),
     scale: float = Form(100.0, description="縮放百分比"),
-    ground_largest_face: bool = Form(True, description="自動以最大平整面當底貼齊熱床"),
+    orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
+    ground_largest_face: bool = Form(False, description="相容舊版: 是否以最大平整面貼床"),
     ensure_on_bed: bool = Form(True, description="確保模型底部貼齊熱床 Z=0"),
     enable_support: bool = Form(True, description="啟用自動支撐"),
 ):
@@ -148,12 +149,27 @@ async def slice_model(
 
         if enable_support:
             cmd.append("--enable-support")
-        if ground_largest_face:
-            cmd.append("--ground-largest-face")
-        if ensure_on_bed:
-            cmd.append("--ensure-on-bed")
+
         if scale != 100.0:
             cmd.extend(["--scale", str(scale / 100.0)])
+
+        # 擺放策略：
+        # - algorithm_best: --orient 1 (OrcaSlicer 演算法自動計算最小支撐/最佳角度)
+        # - ground_largest: --ground-largest-face (最大平整面貼床)
+        # - original: --orient 0 (保留模型原始設計方向，不破壞原構想)
+        if orientation == "algorithm_best":
+            cmd.extend(["--orient", "1"])
+        elif orientation == "ground_largest":
+            cmd.append("--ground-largest-face")
+        elif orientation == "original":
+            cmd.extend(["--orient", "0"])
+        elif ground_largest_face:
+            cmd.append("--ground-largest-face")
+        else:
+            cmd.extend(["--orient", "0"])
+
+        if ensure_on_bed:
+            cmd.append("--ensure-on-bed")
 
         settings_str = f"{MACHINE_PROFILE.resolve()};{PROCESS_PROFILE.resolve()}"
         cmd.extend(["--load-settings", settings_str])

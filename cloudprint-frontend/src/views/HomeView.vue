@@ -27,6 +27,32 @@ const tabs = computed(() => [
 const { estimate, loading, result, error, reset } = useSliceEstimate()
 const scalePercent = ref(100)
 
+// 擺放方向策略 (三選項拉桿)
+// 0: original (原始), 1: ground_largest (面積最大擺放), 2: algorithm_best (演算法最佳 --orient)
+const ORIENTATION_OPTIONS = [
+  {
+    value: 'original',
+    name: '原始設計',
+    shortLabel: '原始',
+    hint: '保留原創構想方向，不進行自動旋轉',
+  },
+  {
+    value: 'ground_largest',
+    name: '面積最大擺放',
+    shortLabel: '面積最大',
+    hint: '最大底面貼床，提供最佳抓地力與穩定度',
+  },
+  {
+    value: 'algorithm_best',
+    name: '演算法最佳 (--orient)',
+    shortLabel: '演算法最佳',
+    hint: 'OrcaSlicer 計算最少支撐與懸垂角度',
+  },
+]
+const orientationIndex = ref(0)
+const orientation = computed(() => ORIENTATION_OPTIONS[orientationIndex.value]?.value || 'original')
+const currentOrientationOption = computed(() => ORIENTATION_OPTIONS[orientationIndex.value] || ORIENTATION_OPTIONS[0])
+
 // 成型範圍 (mm)，需與後端 BUILD_VOLUME 一致
 const BUILD_VOLUME = { x: 220, y: 220, z: 240 }
 const SLICE_DEBOUNCE_MS = 600
@@ -48,13 +74,29 @@ function onBaseDimensions(dims) {
   baseDims.value = dims
 }
 
-// 拉桿調整：預覽即時縮放，停手後才重新切片報價
-function onScaleInput() {
+// 排程切片試算：防抖送出，中止舊請求
+function triggerSliceEstimate() {
   clearTimeout(sliceTimer)
   resetPreview()
   reset() // 清掉舊報價與錯誤，並中止進行中的切片
   if (scaledOversize.value) return // 前端已知超限，不浪費一次切片
-  sliceTimer = setTimeout(() => estimate(selectedFile.value, scalePercent.value), SLICE_DEBOUNCE_MS)
+  sliceTimer = setTimeout(() => {
+    estimate(selectedFile.value, scalePercent.value, orientation.value)
+  }, SLICE_DEBOUNCE_MS)
+}
+
+function onScaleInput() {
+  triggerSliceEstimate()
+}
+
+function onOrientationInput() {
+  triggerSliceEstimate()
+}
+
+function selectOrientation(idx) {
+  if (orientationIndex.value === idx) return
+  orientationIndex.value = idx
+  triggerSliceEstimate()
 }
 
 function applyFitScale() {
@@ -104,9 +146,10 @@ function onFileSelected(file) {
   selectedFile.value = file
   baseDims.value = null
   scalePercent.value = 100
+  orientationIndex.value = 0 // 預設使用原始設計朝向
   resetPreview()
   reset()
-  estimate(file)
+  estimate(file, 100, 'original')
 }
 
 function onReset() {
@@ -115,6 +158,7 @@ function onReset() {
   selectedFile.value = null
   baseDims.value = null
   scalePercent.value = 100
+  orientationIndex.value = 0
   resetPreview()
   reset()
 }
@@ -219,30 +263,75 @@ function onReset() {
             @error="onGcodeError"
           />
 
-          <!-- 縮放拉桿：預覽即時變化，停手後重新切片報價 -->
-          <div class="mt-4 rounded-lg border border-clay bg-cream/60 px-4 py-3">
-            <div class="flex items-center justify-between mb-2">
-              <label for="scale-slider" class="text-[11px] tracking-[0.15em] uppercase text-warm-gray">模型縮放 SCALE</label>
-              <span class="text-sm text-charcoal font-medium tabular-nums">{{ scalePercent }}%</span>
+          <!-- 控制面板：模型縮放 + 三選項擺放拉桿 (並排於大螢幕) -->
+          <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <!-- 縮放拉桿：預覽即時變化，停手後重新切片報價 -->
+            <div class="rounded-lg border border-clay bg-cream/60 px-4 py-3 flex flex-col justify-between">
+              <div>
+                <div class="flex items-center justify-between mb-2">
+                  <label for="scale-slider" class="text-[11px] tracking-[0.15em] uppercase text-warm-gray">模型縮放 SCALE</label>
+                  <span class="text-sm text-charcoal font-medium tabular-nums">{{ scalePercent }}%</span>
+                </div>
+                <input
+                  id="scale-slider"
+                  v-model.number="scalePercent"
+                  type="range"
+                  :min="SCALE_MIN"
+                  :max="SCALE_MAX"
+                  step="1"
+                  @input="onScaleInput"
+                  class="w-full accent-terracotta cursor-pointer"
+                  aria-label="模型縮放比例"
+                />
+              </div>
+              <div class="mt-2.5 flex items-center justify-between text-xs">
+                <span :class="scaledOversize ? 'text-rose' : 'text-light-gray'">
+                  {{ scaledOversize ? '超出範圍請縮小' : `最大 ${fitScale}%` }}
+                </span>
+                <div class="flex gap-2 text-warm-gray">
+                  <button type="button" class="underline underline-offset-4 hover:text-charcoal cursor-pointer" @click="scalePercent = 100; onScaleInput()">原始</button>
+                  <button type="button" class="underline underline-offset-4 hover:text-charcoal cursor-pointer" @click="applyFitScale">最大可印</button>
+                </div>
+              </div>
             </div>
-            <input
-              id="scale-slider"
-              v-model.number="scalePercent"
-              type="range"
-              :min="SCALE_MIN"
-              :max="SCALE_MAX"
-              step="1"
-              @input="onScaleInput"
-              class="w-full accent-terracotta cursor-pointer"
-              aria-label="模型縮放比例"
-            />
-            <div class="mt-2 flex items-center justify-between text-xs">
-              <span :class="scaledOversize ? 'text-rose' : 'text-light-gray'">
-                {{ scaledOversize ? '超出成型範圍，請縮小' : `成型範圍內最大 ${fitScale}%` }}
-              </span>
-              <div class="flex gap-3 text-warm-gray">
-                <button type="button" class="underline underline-offset-4 hover:text-charcoal" @click="scalePercent = 100; onScaleInput()">原始大小</button>
-                <button type="button" class="underline underline-offset-4 hover:text-charcoal" @click="applyFitScale">縮到最大可印</button>
+
+            <!-- 擺放拉桿：三選項拉桿 (原始 / 面積最大擺放 / 演算法最佳) -->
+            <div class="rounded-lg border border-clay bg-cream/60 px-4 py-3 flex flex-col justify-between">
+              <div>
+                <div class="flex items-center justify-between mb-2">
+                  <label for="orientation-slider" class="text-[11px] tracking-[0.15em] uppercase text-warm-gray">模型擺放 ORIENTATION</label>
+                  <span class="text-[11px] px-2 py-0.5 rounded bg-terracotta/10 text-terracotta font-medium tracking-wide">
+                    {{ currentOrientationOption.shortLabel }}
+                  </span>
+                </div>
+                <input
+                  id="orientation-slider"
+                  v-model.number="orientationIndex"
+                  type="range"
+                  min="0"
+                  max="2"
+                  step="1"
+                  @input="onOrientationInput"
+                  class="w-full accent-terracotta cursor-pointer"
+                  aria-label="模型擺放方向策略"
+                />
+              </div>
+              <div>
+                <div class="mt-2 flex items-center justify-between text-xs text-warm-gray">
+                  <button
+                    v-for="(opt, idx) in ORIENTATION_OPTIONS"
+                    :key="opt.value"
+                    type="button"
+                    class="transition-colors cursor-pointer text-xs"
+                    :class="orientationIndex === idx ? 'font-medium text-charcoal' : 'text-light-gray hover:text-charcoal'"
+                    @click="selectOrientation(idx)"
+                  >
+                    {{ opt.shortLabel }}
+                  </button>
+                </div>
+                <p class="mt-1 text-[11px] text-light-gray truncate" :title="currentOrientationOption.hint">
+                  {{ currentOrientationOption.hint }}
+                </p>
               </div>
             </div>
           </div>
@@ -285,8 +374,8 @@ function onReset() {
             <button
               v-if="!scaledOversize"
               type="button"
-              @click="estimate(selectedFile, scalePercent)"
-              class="mt-3 text-xs text-warm-gray hover:text-charcoal underline underline-offset-4 transition-colors"
+              @click="estimate(selectedFile, scalePercent, orientation)"
+              class="mt-3 text-xs text-warm-gray hover:text-charcoal underline underline-offset-4 transition-colors cursor-pointer"
             >
               重新嘗試
             </button>

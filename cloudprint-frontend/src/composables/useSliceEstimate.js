@@ -28,9 +28,10 @@ export function useSliceEstimate() {
    * Sends the STL file to the slice estimate API endpoint.
    * @param {File} file - STL file to estimate
    * @param {number} [scale=100] - 等比例縮放百分比
+   * @param {string} [orientation='original'] - 擺放策略: original | ground_largest | algorithm_best
    * @returns {Promise<Object|null>} Slice estimate result or null on failure
    */
-  const estimate = async (file, scale = 100) => {
+  const estimate = async (file, scale = 100, orientation = 'original') => {
     if (!file) {
       error.value = '請選擇有效的 STL 檔案'
       return null
@@ -51,6 +52,7 @@ export function useSliceEstimate() {
       const formData = new FormData()
       formData.append('file', file)
       formData.append('scale', String(scale))
+      formData.append('orientation', orientation)
 
       const response = await fetch('/api/v1/slice-estimate', {
         method: 'POST',

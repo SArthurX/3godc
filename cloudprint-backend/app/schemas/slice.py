@@ -70,6 +70,10 @@ class SliceEstimateResponse(BaseModel):
         default=None,
         description="切片生成的 G-code 檔案名稱（供列印調度使用）",
     )
+    orientation: str | None = Field(
+        default="original",
+        description="擺放策略 (original | ground_largest | algorithm_best)",
+    )
 
 
 class SliceErrorResponse(BaseModel):

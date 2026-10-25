@@ -246,13 +246,14 @@ class SlicerService:
         result = await service.estimate(stl_path)
     """
 
-    async def estimate(self, stl_path: Path) -> SliceResult:
+    async def estimate(self, stl_path: Path, orientation: str = "original") -> SliceResult:
         """執行切片並回傳結果。
 
         如果 MOCK_SLICER=true，回傳模擬數據。
 
         Args:
             stl_path: 上傳的 STL 檔案路徑。
+            orientation: 擺放策略 (original | ground_largest | algorithm_best)。
 
         Returns:
             SliceResult 包含克重、時間與 gcode 路徑。
@@ -266,9 +267,9 @@ class SlicerService:
             return self._mock_result()
 
         if settings.remote_slicer_url:
-            return await self._run_remote_slice(stl_path)
+            return await self._run_remote_slice(stl_path, orientation=orientation)
 
-        return await self._run_real_slice(stl_path)
+        return await self._run_real_slice(stl_path, orientation=orientation)
 
     def _mock_result(self) -> SliceResult:
         """Mock Mode — 回傳模擬切片結果，供開發測試。"""
@@ -294,14 +295,15 @@ class SlicerService:
             gcode_path=mock_gcode if mock_gcode.exists() else None,
         )
 
-    async def _run_remote_slice(self, stl_path: Path) -> SliceResult:
-        """呼叫遠端 OrcaSlicer 雲端微服務（Render / HuggingFace）執行切片。"""
-        logger.info(f"🌐 呼叫遠端切片伺服器: {settings.remote_slicer_url}")
+    async def _run_remote_slice(self, stl_path: Path, orientation: str = "original") -> SliceResult:
+        """呼叫遠端 OrcaSlicer 雲端微服務執行切片。"""
+        logger.info(f"🌐 呼叫遠端切片伺服器: {settings.remote_slicer_url} (擺放策略: {orientation})")
         try:
             async with httpx.AsyncClient(timeout=float(settings.slice_timeout_sec)) as client:
                 with open(stl_path, "rb") as f:
                     files = {"file": (stl_path.name, f, "application/octet-stream")}
-                    resp = await client.post(settings.remote_slicer_url, files=files)
+                    data = {"orientation": orientation}
+                    resp = await client.post(settings.remote_slicer_url, files=files, data=data)
 
             if resp.status_code == 504:
                 raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
@@ -344,14 +346,14 @@ class SlicerService:
         except httpx.RequestError as e:
             raise SliceFailedError(f"無法連線至遠端切片伺服器: {e}")
 
-    async def _run_real_slice(self, stl_path: Path) -> SliceResult:
+    async def _run_real_slice(self, stl_path: Path, orientation: str = "original") -> SliceResult:
         """呼叫真實 OrcaSlicer CLI 執行切片。"""
         # 確保 gcode 輸出目錄存在
         output_dir = settings.gcode_path
         output_dir.mkdir(parents=True, exist_ok=True)
 
         # 組裝 CLI 指令
-        cmd = self._build_command(stl_path, output_dir)
+        cmd = self._build_command(stl_path, output_dir, orientation=orientation)
         logger.info(f"🔧 執行 OrcaSlicer: {' '.join(cmd)}")
 
         try:
@@ -424,7 +426,7 @@ class SlicerService:
             gcode_path=gcode_path,
         )
 
-    def _build_command(self, stl_path: Path, output_dir: Path) -> list[str]:
+    def _build_command(self, stl_path: Path, output_dir: Path, orientation: str = "original") -> list[str]:
         """組裝 OrcaSlicer CLI 指令。
 
         指令格式：
@@ -446,7 +448,18 @@ class SlicerService:
         cmd.extend(["--slice", "0"])
         cmd.extend(["--curr-bed-type", "High Temp Plate"])
         cmd.append("--enable-support")
-        cmd.append("--ground-largest-face")
+
+        # 擺放策略：
+        # - algorithm_best: --orient 1 (OrcaSlicer 自動演算法)
+        # - ground_largest: --ground-largest-face (最大平整面貼床)
+        # - original: --orient 0 (保留模型原始設計方向)
+        if orientation == "algorithm_best":
+            cmd.extend(["--orient", "1"])
+        elif orientation == "ground_largest":
+            cmd.append("--ground-largest-face")
+        else:
+            cmd.extend(["--orient", "0"])
+
         cmd.append("--ensure-on-bed")
 
         # --load-settings（機器 + 列印設定，分號串接）
