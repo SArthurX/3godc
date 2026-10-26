@@ -17,9 +17,12 @@ export default {
       }
 
       const targetUrl = new URL(url.pathname + url.search, backendBase)
+      const newHeaders = new Headers(request.headers)
+      newHeaders.set('host', targetUrl.host)
+
       const newRequest = new Request(targetUrl.toString(), {
         method: request.method,
-        headers: request.headers,
+        headers: newHeaders,
         body: request.body,
         redirect: 'follow',
       })
