@@ -9,5 +9,9 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
+  },
+  "vars": {
+    "REMOTE_SLICER_URL": "https://cloudprint-quantumiceball.cloud.run/slice",
+    "TUNNEL_BACKEND_URL": "https://api.quantumiceball.com"
   }
 }
