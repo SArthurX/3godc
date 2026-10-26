@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     remote_slicer_url: str = ""
 
     # Cloudflare R2 資產網域（供本機列印時下載 G-code）
-    R2_PUBLIC_DOMAIN: str = ""
+    r2_public_domain: str = ""
     # 切片超時秒數
     slice_timeout_sec: int = 120
 

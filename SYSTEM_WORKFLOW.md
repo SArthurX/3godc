@@ -15,22 +15,23 @@ flowchart TD
     end
 
     subgraph Edge ["邊緣層 (Cloudflare)"]
-        CF_Worker["Cloudflare Workers (前端託管 + /api 閘道 + R2 自動同步)"]
-        R2[("Cloudflare R2 (cloudprint-assets)<br>assets.quantumiceball.com")]
-        CF_Tunnel["Cloudflare Named Tunnel (樹莓派通道)"]
+        CF_Worker["Cloudflare Workers (前端託管 + 切片路由直連 + R2/D1 快取)"]
+        R2[("Cloudflare R2 (cloudprint-assets)<br>models/ & gcodes/")]
+        D1[("Cloudflare D1 (cloudprint-db)<br>slice_cache & orders")]
+        CF_Tunnel["Cloudflare Named Tunnel (樹莓派專用通道)"]
         DNS_API["api.quantumiceball.com:8000"]
         DNS_WH["webhook.quantumiceball.com:9000"]
+    end
+
+    subgraph Cloud ["雲端運算 (Google Cloud)"]
+        CloudRun["Cloud Run 切片微服務<br>(OrcaSlicer v2.5.0-alpha + Xvfb)"]
     end
 
     subgraph RPi ["邊緣硬體節點 (Raspberry Pi @ 本地區網)"]
         FastAPI["FastAPI 後端 (app.main:app)<br>Port 8000 (uv run uvicorn)"]
         WH_Daemon["Webhook 自動部署 Daemon<br>Port 9000 (adnanh/webhook)"]
-        LocalGcode["本地檔案快取 (gcodes/ & uploads/)"]
+        RamTmp["/tmp 記憶體暫存 (tmpfs，0 SD卡磨損)"]
         systemd["systemd 守護服務"]
-    end
-
-    subgraph Cloud ["雲端運算 (Google Cloud)"]
-        CloudRun["Cloud Run 切片微服務<br>(OrcaSlicer v2.5.0-alpha + Xvfb)"]
     end
 
     subgraph Hardware ["3D 列印硬體 (LAN)"]
@@ -41,29 +42,37 @@ flowchart TD
 
     User -->|瀏覽與操作| UI
     UI -->|靜態頁面| CF_Worker
-    UI -->|POST /api/v1/slice-estimate| CF_Worker
-    CF_Worker -->|反向代理| DNS_API
+    
+    %% ── 雲原生切片估價流程（完全不經樹莓派）──
+    UI -->|1. POST /api/v1/slice-estimate| CF_Worker
+    CF_Worker -.->|2. 查快取 (0ms 命中)| D1
+    CF_Worker -.->|3. 存原始 STL (去重)| R2
+    CF_Worker -->|4. 未命中直連 Cloud Run (10Gbps)| CloudRun
+    CloudRun -->|5. 回傳克重/時間| CF_Worker
+    CF_Worker -.->|6. 抓取 G-code 存入 R2 + Metadata| R2
+    CF_Worker -->|7. 即時回傳報價 (樹莓派負載 = 0)| UI
+
+    %% ── G-code 3D 預覽 ──
+    UI -->|8. GET /api/v1/gcode/:id (直連 R2)| CF_Worker
+    CF_Worker -->|串流 G-code (樹莓派頻寬 = 0)| UI
+
+    %% ── 實體列印流程（只有列印才觸發樹莓派）──
+    UI -->|9. POST /api/v1/printer/print-local (付款後下單)| DNS_API
     DNS_API --> CF_Tunnel
     CF_Tunnel --> FastAPI
-
-    FastAPI -->|1. 轉發 STL 檔案| CloudRun
-    CloudRun -->|2. 回傳克重/時間 + job_id| FastAPI
-    CF_Worker -.->|3. 切片完成自動抓取 G-code 存入 R2| R2
-
-    UI -->|4. GET /api/v1/gcode/:id (直連 R2 邊緣快取)| CF_Worker
-    CF_Worker -->|串流回傳 (樹莓派頻寬消耗 = 0)| UI
-    UI -->|5. Web Worker 剖析 G-code| UI
-
-    FastAPI -->|下發列印 (若本地無快取則從 R2 下載)| Moonraker
+    FastAPI -->|10. 從 R2 下載 G-code 到 /tmp RAM| R2
+    FastAPI --> RamTmp
+    FastAPI -->|11. 推入 Moonraker 啟動列印並清理 /tmp| Moonraker
     Moonraker --> Klipper
-    Moonraker -->|SSE 即時遙測串流| FastAPI
-    FastAPI -->|SSE 轉發至前端| UI
+    Moonraker -->|SSE 遙測| FastAPI
+    FastAPI -->|SSE 推送進度/溫度| UI
     Webcam -.->|MJPEG 串流| UI
 
+    %% ── 自動部署 ──
     GitHub["GitHub Repo Push"] -->|Webhook 觸發| DNS_WH
     DNS_WH --> CF_Tunnel
     CF_Tunnel --> WH_Daemon
-    WH_Daemon -->|執行 deploy.sh (git pull + uv sync + restart)| systemd
+    WH_Daemon -->|執行 deploy.sh| systemd
 ```
 
 ---

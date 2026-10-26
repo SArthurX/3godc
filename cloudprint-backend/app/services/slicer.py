@@ -304,9 +304,9 @@ class SlicerService:
             return cached
 
         # 3. 檢查 Cloudflare R2 雲端儲存是否已有此 job_id 的 G-code
-        if settings.R2_PUBLIC_DOMAIN:
+        if settings.r2_public_domain:
             try:
-                r2_url = f"{settings.R2_PUBLIC_DOMAIN.rstrip('/')}/gcodes/{job_id}.gcode"
+                r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{job_id}.gcode"
                 async with httpx.AsyncClient(timeout=5.0) as client:
                     r2_resp = await client.get(r2_url)
                     if r2_resp.status_code == 200 and len(r2_resp.content) > 0:

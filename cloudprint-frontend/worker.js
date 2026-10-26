@@ -2,7 +2,8 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
 
-    // 1. 若請求 G-code 切片檔 (/api/v1/gcode/:jobId)，優先從 R2 邊緣儲存直接串流回傳 (零佔用樹莓派頻寬)
+    // ── 1. G-code 切片檔直出 (/api/v1/gcode/:jobId) ──────────────────────────
+    // 優先從 Cloudflare R2 邊緣儲存直接串流回傳 (零佔用樹莓派頻寬)
     if (url.pathname.startsWith('/api/v1/gcode/')) {
       const jobId = url.pathname.split('/').pop()
       if (jobId && env.R2_STORAGE) {
@@ -20,7 +21,264 @@ export default {
       }
     }
 
-    // 2. 攔截所有其他 /api/* 請求並代理轉發到樹莓派後端 (api.quantumiceball.com)
+    // ── 2. 原始模型 STL/3MF 檔案下載 (/api/v1/models/:hash) ────────────────
+    if (url.pathname.startsWith('/api/v1/models/')) {
+      const hash = url.pathname.split('/').pop()
+      if (hash && env.R2_STORAGE) {
+        const objectKey = `models/${hash}`
+        const object = await env.R2_STORAGE.get(objectKey)
+        if (object) {
+          const headers = new Headers()
+          object.writeHttpMetadata(headers)
+          headers.set('Content-Type', 'application/octet-stream')
+          headers.set('Cache-Control', 'public, max-age=31536000, immutable')
+          headers.set('Access-Control-Allow-Origin', '*')
+          return new Response(object.body, { headers })
+        }
+      }
+    }
+
+    // ── 3. 雲原生切片估價直連 (/api/v1/slice-estimate) ──────────────────────
+    // 前端上傳 STL ➔ Worker 存入 R2 ➔ Worker 直連 Google Cloud Run ➔ Worker 存 G-code 至 R2
+    // 整個切片試算與預覽流程「完全不經過樹莓派」，樹莓派頻寬 = 0，SD 卡寫入 = 0！
+    if (url.pathname === '/api/v1/slice-estimate' && request.method === 'POST') {
+      try {
+        const cloneReq = request.clone()
+        const formData = await cloneReq.formData()
+        const file = formData.get('file')
+        const scale = parseFloat(formData.get('scale') || '100') || 100
+        const orientation = formData.get('orientation') || 'original'
+
+        if (file && typeof file.arrayBuffer === 'function') {
+          const fileBuffer = await file.arrayBuffer()
+          const filename = file.name || 'model.stl'
+
+          // 3.1 計算幾何特徵雜湊 (contentHash) 與命定性任務 ID (jobId)
+          const hashBuf = await crypto.subtle.digest('SHA-256', fileBuffer)
+          const hashHex = Array.from(new Uint8Array(hashBuf))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('')
+          const contentHash = hashHex.slice(0, 16)
+
+          const jobKey = `${contentHash}_${Math.round(scale)}_${orientation}`
+          const jobKeyBuf = new TextEncoder().encode(jobKey)
+          const jobHashBuf = await crypto.subtle.digest('SHA-256', jobKeyBuf)
+          const jobId = Array.from(new Uint8Array(jobHashBuf))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('')
+            .slice(0, 12)
+
+          // 3.2 背景永久儲存原始 STL/3MF 模型至 R2 (去重存儲，同模型不重複寫入)
+          if (env.R2_STORAGE) {
+            const saveStlTask = async () => {
+              try {
+                const ext = filename.toLowerCase().endsWith('.3mf') ? '3mf' : 'stl'
+                const stlKey = `models/${contentHash}.${ext}`
+                const exists = await env.R2_STORAGE.head(stlKey)
+                if (!exists) {
+                  await env.R2_STORAGE.put(stlKey, fileBuffer, {
+                    httpMetadata: { contentType: 'application/octet-stream' },
+                    customMetadata: { originalFilename: encodeURIComponent(filename) },
+                  })
+                  console.log(`[R2] 原始模型 ${stlKey} 已成功保存至 R2`)
+                }
+              } catch (err) {
+                console.warn('[R2 STL Save Error]:', err)
+              }
+            }
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(saveStlTask())
+            else saveStlTask()
+          }
+
+          // 3.3 檢查快取 (優先查 Cloudflare D1，次查 R2 Metadata)：若命中直接 0ms 回傳！
+          if (env.DB) {
+            try {
+              const row = await env.DB.prepare('SELECT * FROM slice_cache WHERE job_id = ?').bind(jobId).first()
+              if (row) {
+                console.log(`⚡ [D1 Cache Hit] ${jobId} (重: ${row.model_weight_g}g, 時: ${row.estimated_print_time_sec}s)`)
+                return new Response(
+                  JSON.stringify({
+                    model_weight_g: row.model_weight_g,
+                    estimated_print_time_sec: row.estimated_print_time_sec,
+                    estimated_print_time_human: row.estimated_print_time_human,
+                    material_cost: row.material_cost,
+                    shipping_cost: row.shipping_cost,
+                    total_price: row.total_price,
+                    is_mock: false,
+                    warnings: [],
+                    job_id: row.job_id,
+                    remote_job_id: row.remote_job_id,
+                    stl_filename: row.stl_filename || filename,
+                    gcode_filename: `${row.job_id}.gcode`,
+                    orientation: row.orientation,
+                  }),
+                  {
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'Access-Control-Allow-Origin': '*',
+                    },
+                  }
+                )
+              }
+            } catch (d1Err) {
+              console.warn('[D1 Query Warning]:', d1Err)
+            }
+          }
+
+          if (env.R2_STORAGE) {
+            const gcodeKey = `gcodes/${jobId}.gcode`
+            const existing = await env.R2_STORAGE.head(gcodeKey)
+            if (existing && existing.customMetadata?.weightG) {
+              const meta = existing.customMetadata
+              const weightG = parseFloat(meta.weightG)
+              const timeSec = parseInt(meta.timeSec)
+              const timeHuman = meta.timeHuman || `${Math.round(timeSec / 60)} 分鐘`
+              const materialCost = parseInt(meta.materialCost)
+              const shippingCost = parseInt(meta.shippingCost || '60')
+              const totalPrice = parseInt(meta.totalPrice)
+
+              console.log(`⚡ [R2 Edge Cache Hit] ${jobId} (重: ${weightG}g, 時: ${timeSec}s)`)
+              return new Response(
+                JSON.stringify({
+                  model_weight_g: weightG,
+                  estimated_print_time_sec: timeSec,
+                  estimated_print_time_human: timeHuman,
+                  material_cost: materialCost,
+                  shipping_cost: shippingCost,
+                  total_price: totalPrice,
+                  is_mock: false,
+                  warnings: [],
+                  job_id: jobId,
+                  remote_job_id: meta.remoteJobId || null,
+                  stl_filename: filename,
+                  gcode_filename: `${jobId}.gcode`,
+                  orientation: orientation,
+                }),
+                {
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'Access-Control-Allow-Origin': '*',
+                  },
+                }
+              )
+            }
+          }
+
+          // 3.4 未命中快取：直接呼叫 Cloud Run 切片微服務 (雲端對雲端 10Gbps，不繞經樹莓派)
+          if (env.REMOTE_SLICER_URL) {
+            const sliceFormData = new FormData()
+            sliceFormData.append('file', new Blob([fileBuffer]), filename)
+            sliceFormData.append('scale', String(scale))
+            sliceFormData.append('orientation', orientation)
+
+            const sliceResp = await fetch(env.REMOTE_SLICER_URL, {
+              method: 'POST',
+              body: sliceFormData,
+            })
+
+            if (sliceResp.ok) {
+              const sliceData = await sliceResp.json()
+              const weightG = Math.round(Number(sliceData.model_weight_g || 0) * 100) / 100
+              const timeSec = Number(sliceData.estimated_print_time_sec || 0)
+              const timeHuman = sliceData.estimated_print_time_human || `${Math.round(timeSec / 60)} 分鐘`
+              const remoteJobId = sliceData.job_id
+
+              // 計費公式（與後端完全一致）
+              const costPerGram = 3
+              const minOrderPrice = 80
+              const shippingCost = 60
+              const rawMaterialCost = weightG * costPerGram
+              const materialCost = Math.max(minOrderPrice, Math.ceil(rawMaterialCost))
+              const totalPrice = materialCost + shippingCost
+
+              // 背景非同步抓取 G-code 存入 R2，並寫入 customMetadata
+              if (env.R2_STORAGE && remoteJobId) {
+                const saveGcodeTask = async () => {
+                  try {
+                    const baseSlicer = env.REMOTE_SLICER_URL.replace(/\/slice\/?$/, '')
+                    const downloadUrl = `${baseSlicer}/download/${remoteJobId}`
+                    const gcodeResp = await fetch(downloadUrl)
+                    if (gcodeResp.ok) {
+                      await env.R2_STORAGE.put(`gcodes/${jobId}.gcode`, gcodeResp.body, {
+                        httpMetadata: { contentType: 'text/plain; charset=utf-8' },
+                        customMetadata: {
+                          weightG: String(weightG),
+                          timeSec: String(timeSec),
+                          timeHuman: timeHuman,
+                          materialCost: String(materialCost),
+                          shippingCost: String(shippingCost),
+                          totalPrice: String(totalPrice),
+                          remoteJobId: remoteJobId,
+                        },
+                      })
+                      console.log(`[R2] G-code ${jobId}.gcode 成功存入 R2`)
+                    }
+                  } catch (err) {
+                    console.warn('[R2 Gcode Save Error]:', err)
+                  }
+                }
+                if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(saveGcodeTask())
+                else saveGcodeTask()
+              }
+
+              // 背景非同步將切片數據存入 Cloudflare D1 (若有綁定 DB)
+              if (env.DB) {
+                const saveD1Task = async () => {
+                  try {
+                    await env.DB.prepare(`
+                      INSERT OR REPLACE INTO slice_cache (
+                        job_id, content_hash, scale, orientation, model_weight_g,
+                        estimated_print_time_sec, estimated_print_time_human,
+                        material_cost, shipping_cost, total_price, stl_filename, remote_job_id
+                      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    `).bind(
+                      jobId, contentHash, Math.round(scale), orientation, weightG,
+                      timeSec, timeHuman, materialCost, shippingCost, totalPrice,
+                      filename, remoteJobId
+                    ).run()
+                    console.log(`[D1] 切片紀錄 ${jobId} 成功存入 D1 資料庫`)
+                  } catch (err) {
+                    console.warn('[D1 Cache Insert Error]:', err)
+                  }
+                }
+                if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(saveD1Task())
+                else saveD1Task()
+              }
+
+              return new Response(
+                JSON.stringify({
+                  model_weight_g: weightG,
+                  estimated_print_time_sec: timeSec,
+                  estimated_print_time_human: timeHuman,
+                  material_cost: materialCost,
+                  shipping_cost: shippingCost,
+                  total_price: totalPrice,
+                  is_mock: false,
+                  warnings: [],
+                  job_id: jobId,
+                  remote_job_id: remoteJobId,
+                  stl_filename: filename,
+                  gcode_filename: `${jobId}.gcode`,
+                  orientation: orientation,
+                }),
+                {
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'Access-Control-Allow-Origin': '*',
+                  },
+                }
+              )
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[Worker Direct Slice Warning, falling back to RPi]:', err)
+      }
+      // 若 Cloud Run 切片失敗或發生例外，自動平滑降級，進入下方 Tunnel 轉發樹莓派
+    }
+
+    // ── 4. 其他 /api/* 請求代理轉發到樹莓派後端 (api.quantumiceball.com) ──────
+    // 包含實體列印 (/api/v1/printer/print-local)、遙測串流 (/api/v1/printer/telemetry/stream) 等
     if (url.pathname.startsWith('/api/')) {
       const backendBase = env.TUNNEL_BACKEND_URL
 
@@ -45,60 +303,10 @@ export default {
         redirect: 'follow',
       })
 
-      const response = await fetch(newRequest)
-
-      // 3. 切片試算完成時 (/api/v1/slice-estimate)，在背景將 G-code 自動同步備份至 R2
-      if (url.pathname === '/api/v1/slice-estimate' && response.ok && env.R2_STORAGE) {
-        try {
-          const cloneResp = response.clone()
-          const data = await cloneResp.json()
-          const jobId = data?.job_id
-          const remoteJobId = data?.remote_job_id
-          if (jobId) {
-            const syncTask = async () => {
-              try {
-                // 若 R2 已存在，直接跳過無需重複抓取
-                const existing = await env.R2_STORAGE.head(`gcodes/${jobId}.gcode`)
-                if (existing) {
-                  return
-                }
-
-                let downloadUrl = null
-                if (remoteJobId && env.REMOTE_SLICER_URL) {
-                  const baseSlicer = env.REMOTE_SLICER_URL.replace(/\/slice\/?$/, '')
-                  downloadUrl = `${baseSlicer}/download/${remoteJobId}`
-                } else if (targetUrl?.origin) {
-                  downloadUrl = `${targetUrl.origin}/api/v1/gcode/${jobId}`
-                }
-
-                if (downloadUrl) {
-                  const gcodeResp = await fetch(downloadUrl)
-                  if (gcodeResp.ok) {
-                    await env.R2_STORAGE.put(`gcodes/${jobId}.gcode`, gcodeResp.body, {
-                      httpMetadata: { contentType: 'text/plain; charset=utf-8' },
-                    })
-                    console.log(`[R2] G-code ${jobId}.gcode successfully saved to R2`)
-                  }
-                }
-              } catch (err) {
-                console.warn('[R2 Sync Error]:', err)
-              }
-            }
-
-            if (ctx && typeof ctx.waitUntil === 'function') {
-              ctx.waitUntil(syncTask())
-            } else {
-              syncTask()
-            }
-          }
-        } catch (_) {}
-      }
-
-      return response
+      return fetch(newRequest)
     }
 
-    // 4. 非 /api/ 請求交由 Cloudflare Workers Assets 託管的靜態頁面處理
+    // ── 5. 前端靜態網站託管 (Cloudflare Workers Assets) ─────────────────────
     return env.ASSETS.fetch(request)
   },
 }
-

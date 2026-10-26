@@ -208,32 +208,37 @@ async def print_local(req: PrintLocalRequest):
     """
     from fastapi import HTTPException, status
 
+    import tempfile
+    tmp_dir = Path(tempfile.gettempdir()) / "cloudprint_jobs"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
     gcode_dir = settings.gcode_path
     target_path: Path | None = None
 
-    # 1. 尋找 G-code 檔案（若本地不存在，嘗試從 Cloudflare R2 下載）
+    # 1. 尋找 G-code 檔案：優先自 /tmp (RAM 記憶體) 或本地快取，若無則從 Cloudflare R2 下載至 /tmp (零 SD 卡磨損)
     if req.gcode_filename:
         safe_name = Path(req.gcode_filename).name
-        candidate = gcode_dir / safe_name
-        if candidate.exists():
-            target_path = candidate
+        if (tmp_dir / safe_name).exists():
+            target_path = tmp_dir / safe_name
+        elif (gcode_dir / safe_name).exists():
+            target_path = gcode_dir / safe_name
         else:
-            # 嘗試模糊搜尋包含該名稱的檔案
+            # 嘗試模糊搜尋本地目錄
             matches = list(gcode_dir.glob(f"*{Path(safe_name).stem}*.gcode"))
             if matches:
                 target_path = max(matches, key=lambda p: p.stat().st_mtime)
-            elif settings.R2_PUBLIC_DOMAIN:
-                # 本地無快取，從 R2 邊緣儲存下載單次列印 G-code
-                r2_url = f"{settings.R2_PUBLIC_DOMAIN.rstrip('/')}/gcodes/{safe_name}"
+            elif settings.r2_public_domain:
+                # 本地無快取，從 R2 邊緣儲存下載至 /tmp (RAM tmpfs)
+                r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{safe_name}"
                 try:
                     import httpx
                     async with httpx.AsyncClient(timeout=30.0) as client:
                         r2_resp = await client.get(r2_url)
                         if r2_resp.status_code == 200:
-                            candidate.parent.mkdir(parents=True, exist_ok=True)
+                            candidate = tmp_dir / safe_name
                             candidate.write_bytes(r2_resp.content)
                             target_path = candidate
-                            logger.info(f"📥 已從 Cloudflare R2 即時抓取 G-code: {safe_name} ({len(r2_resp.content)/1024:.1f} KB)")
+                            logger.info(f"📥 已從 Cloudflare R2 即時抓取 G-code 至記憶體 (/tmp): {safe_name} ({len(r2_resp.content)/1024:.1f} KB)")
                 except Exception as e:
                     logger.warning(f"從 R2 下載 G-code 失敗: {e}")
 
@@ -280,6 +285,14 @@ async def print_local(req: PrintLocalRequest):
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台日誌或檔案狀態。",
             )
+
+    # 列印任務成功下發後，清理 /tmp 暫存，不佔用樹莓派 RAM 亦不磨損 SD 卡
+    if target_path and str(target_path).startswith(str(tmp_dir)):
+        try:
+            target_path.unlink(missing_ok=True)
+            logger.info(f"🧹 已清理記憶體暫存 G-code: {target_path.name}")
+        except Exception:
+            pass
 
     # 4. 登記本地訂單
     now = datetime.now()
