@@ -1,6 +1,18 @@
 import { ref } from 'vue'
 
 /**
+ * 快取鍵產生器：以檔名、檔案大小、最後修改時間、縮放比例與擺放策略組出唯一 Key
+ */
+export function getSliceCacheKey(file, scale = 100, orientation = 'original') {
+  if (!file) return ''
+  const fileId = `${file.name}_${file.size}_${file.lastModified || ''}`
+  return `${fileId}_${Math.round(scale)}_${orientation}`
+}
+
+// 模組級記憶體快取：同一 Session 內切換擺放或縮放時秒開 (0ms)
+const estimateCache = new Map()
+
+/**
  * Slice Estimate API Composable
  * CloudPrint — 3D Printing Service Platform
  */
@@ -11,6 +23,29 @@ export function useSliceEstimate() {
   const errorInfo = ref(null) // 後端結構化錯誤（code、尺寸、建議縮放比例等）
   let requestSeq = 0
   let controller = null
+
+  /**
+   * 檢查當前組合是否已有本機快取
+   */
+  const hasCache = (file, scale = 100, orientation = 'original') => {
+    const key = getSliceCacheKey(file, scale, orientation)
+    return Boolean(key && estimateCache.has(key))
+  }
+
+  /**
+   * 取得指定組合的快取結果
+   */
+  const getCached = (file, scale = 100, orientation = 'original') => {
+    const key = getSliceCacheKey(file, scale, orientation)
+    return key ? estimateCache.get(key) || null : null
+  }
+
+  /**
+   * 清除前端切片快取（必要時）
+   */
+  const clearCache = () => {
+    estimateCache.clear()
+  }
 
   /**
    * Resets estimate result and error state.
@@ -37,7 +72,20 @@ export function useSliceEstimate() {
       return null
     }
 
-    // 新請求取代舊請求：中止舊的，並忽略任何遲到的回應
+    const key = getSliceCacheKey(file, scale, orientation)
+
+    // 1. 命中快取：直接秒回，中止先前可能正在發送的請求
+    if (key && estimateCache.has(key)) {
+      controller?.abort()
+      loading.value = false
+      error.value = null
+      errorInfo.value = null
+      const cached = estimateCache.get(key)
+      result.value = cached
+      return cached
+    }
+
+    // 2. 未命中快取：新請求取代舊請求
     controller?.abort()
     controller = new AbortController()
     const seq = ++requestSeq
@@ -95,6 +143,12 @@ export function useSliceEstimate() {
 
       const data = await response.json()
       if (seq !== requestSeq) return null
+
+      // 儲存至記憶體快取
+      if (key) {
+        estimateCache.set(key, data)
+      }
+
       result.value = data
       return data
     } catch (err) {
@@ -113,5 +167,8 @@ export function useSliceEstimate() {
     error,
     errorInfo,
     reset,
+    hasCache,
+    getCached,
+    clearCache,
   }
 }

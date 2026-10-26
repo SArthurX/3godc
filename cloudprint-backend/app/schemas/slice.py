@@ -62,6 +62,10 @@ class SliceEstimateResponse(BaseModel):
         default=None,
         description="切片任務 ID",
     )
+    remote_job_id: str | None = Field(
+        default=None,
+        description="遠端切片伺服器任務 ID（供雲端邊緣同步與下載使用）",
+    )
     stl_filename: str | None = Field(
         default=None,
         description="原始 STL 檔案名稱",

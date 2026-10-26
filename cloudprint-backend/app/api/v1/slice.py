@@ -6,6 +6,7 @@ CloudPrint Backend — POST /api/v1/slice-estimate
 """
 
 import asyncio
+import hashlib
 import logging
 import re
 import uuid
@@ -151,18 +152,23 @@ async def slice_estimate(
     if any(d > limit for d, limit in zip(dims, BUILD_VOLUME)):
         raise _oversize_error(dims)
 
-    # ── 3. 儲存到上傳目錄 ────────────────────────
+    # ── 3. 計算內容特徵雜湊（Content-addressed deterministic ID） ────────────────
+    # 結合原始幾何雜湊、縮放比例與擺放策略，產生命定性 job_id (12 碼十六進位)
+    if orientation not in ("original", "ground_largest", "algorithm_best"):
+        orientation = "original"
+
+    content_hash = hashlib.sha256(content).hexdigest()[:16]
+    job_id = hashlib.sha256(f"{content_hash}_{round(scale, 2)}_{orientation}".encode()).hexdigest()[:12]
+    safe_name = f"{job_id}.stl"
+    stl_path = settings.upload_path / safe_name
+
     upload_dir = settings.upload_path
     upload_dir.mkdir(parents=True, exist_ok=True)
 
-    # 使用 UUID 避免檔名衝突，保留原始檔名作為參考
-    job_id = uuid.uuid4().hex[:12]
-    safe_name = f"{job_id}.stl"
-    stl_path = upload_dir / safe_name
-
     try:
-        stl_path.write_bytes(content)
-        logger.info(f"📁 已儲存 STL: {stl_path} ({len(content) / 1024:.1f}KB)")
+        if not stl_path.exists():
+            stl_path.write_bytes(content)
+            logger.info(f"📁 已儲存 STL: {stl_path} ({len(content) / 1024:.1f}KB)")
     except OSError as e:
         logger.error(f"儲存 STL 檔案失敗: {e}")
         raise HTTPException(
@@ -174,9 +180,6 @@ async def slice_estimate(
         )
 
     # ── 4. 呼叫切片引擎 ──────────────────────────
-    if orientation not in ("original", "ground_largest", "algorithm_best"):
-        orientation = "original"
-
     try:
         result = await slicer_service.estimate(stl_path, orientation=orientation)
     except SliceTimeoutError as e:
@@ -238,6 +241,7 @@ async def slice_estimate(
         is_mock=settings.mock_slicer,
         warnings=[],
         job_id=job_id,
+        remote_job_id=result.remote_job_id,
         stl_filename=filename,
         gcode_filename=gcode_filename,
         orientation=orientation,

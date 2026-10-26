@@ -10,8 +10,15 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
   },
+  "r2_buckets": [
+    {
+      "binding": "R2_STORAGE",
+      "bucket_name": "cloudprint-assets"
+    }
+  ],
   "vars": {
     "REMOTE_SLICER_URL": "https://cloudprint-quantumiceball.cloud.run/slice",
-    "TUNNEL_BACKEND_URL": "https://api.quantumiceball.com"
+    "TUNNEL_BACKEND_URL": "https://api.quantumiceball.com",
+    "R2_PUBLIC_DOMAIN": "https://assets.quantumiceball.com"
   }
 }

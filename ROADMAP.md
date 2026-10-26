@@ -4,6 +4,9 @@
 > 以日系溫潤選物工藝風（Japanese Atelier & Ceramic Craft）為美學核心，
 > 讓設計系女生、手作愛好者，能輕鬆將數位模型化為花瓶、戒指架、香氛座等觸手可及的日常美物。
 
+> 📘 **最新系統架構與完整工作流程文件**：請參閱 [SYSTEM_WORKFLOW.md](SYSTEM_WORKFLOW.md)
+
+
 ---
 
 ## 目錄

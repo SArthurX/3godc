@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onUnmounted } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import StlDropzone from '../components/StlDropzone.vue'
 import PrintablesImport from '../components/PrintablesImport.vue'
 import StlPreview from '../components/StlPreview.vue'
@@ -24,7 +24,7 @@ const tabs = computed(() => [
   { key: 'gcode', label: '切片預覽', disabled: !gcodeReady.value, hint: gcodeState.value === 'pending' ? '切片中…' : '' },
   { key: 'model', label: '模型預覽', disabled: false, hint: '' },
 ])
-const { estimate, loading, result, error, reset } = useSliceEstimate()
+const { estimate, loading, result, error, errorInfo, reset, hasCache } = useSliceEstimate()
 const scalePercent = ref(100)
 
 // 擺放方向策略 (三選項拉桿)
@@ -74,16 +74,31 @@ function onBaseDimensions(dims) {
   baseDims.value = dims
 }
 
-// 排程切片試算：防抖送出，中止舊請求
+// 排程切片試算：若已有快取則秒切 (0ms)，未快取則防抖送出
 function triggerSliceEstimate() {
   clearTimeout(sliceTimer)
-  resetPreview()
-  reset() // 清掉舊報價與錯誤，並中止進行中的切片
   if (scaledOversize.value) return // 前端已知超限，不浪費一次切片
+
+  // 1. 若前端已有此 (file, scale, orientation) 組合的快取，立即套用，不跳轉分頁也不等待防抖
+  if (hasCache(selectedFile.value, scalePercent.value, orientation.value)) {
+    estimate(selectedFile.value, scalePercent.value, orientation.value)
+    return
+  }
+
+  // 2. 未命中快取：重置預覽與報價，啟動防抖計時
+  resetPreview()
+  reset()
   sliceTimer = setTimeout(() => {
     estimate(selectedFile.value, scalePercent.value, orientation.value)
   }, SLICE_DEBOUNCE_MS)
 }
+
+watch(jobId, (newId, oldId) => {
+  if (newId && newId !== oldId) {
+    gcodeReady.value = false
+    gcodeError.value = ''
+  }
+})
 
 function onScaleInput() {
   triggerSliceEstimate()

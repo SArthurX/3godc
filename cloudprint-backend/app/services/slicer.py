@@ -71,6 +71,7 @@ class SliceResult:
     print_time_sec: int  # 預估列印秒數
     print_time_human: str  # 人類可讀時間
     gcode_path: Path | None  # 生成的 gcode 路徑
+    remote_job_id: str | None = None  # 遠端切片伺服器 job_id（供雲端邊緣同步）
 
 
 # ── Gcode 解析 ────────────────────────────────────
@@ -246,13 +247,45 @@ class SlicerService:
         result = await service.estimate(stl_path)
     """
 
+    def __init__(self) -> None:
+        self._cache: dict[str, SliceResult] = {}
+
+    def get_cached(self, job_id: str) -> SliceResult | None:
+        """檢查記憶體或本地磁碟是否已有切片結果。"""
+        # 1. 記憶體快取
+        if job_id in self._cache:
+            res = self._cache[job_id]
+            if res.gcode_path and res.gcode_path.is_file():
+                return res
+
+        # 2. 磁碟快取
+        local_gcode = settings.gcode_path / f"{job_id}.gcode"
+        if local_gcode.is_file() and local_gcode.stat().st_size > 0:
+            try:
+                weight_g, time_sec = parse_gcode_metadata(local_gcode)
+                if weight_g > 0 and time_sec > 0:
+                    logger.info(f"⚡ 切片磁碟快取命中: {local_gcode.name} ({weight_g}g, {time_sec}s)")
+                    result = SliceResult(
+                        weight_g=weight_g,
+                        print_time_sec=time_sec,
+                        print_time_human=format_time_human(time_sec),
+                        gcode_path=local_gcode,
+                    )
+                    self._cache[job_id] = result
+                    return result
+            except Exception as e:
+                logger.warning(f"解析既有 G-code 快取失敗: {e}")
+
+        return None
+
     async def estimate(self, stl_path: Path, orientation: str = "original") -> SliceResult:
         """執行切片並回傳結果。
 
         如果 MOCK_SLICER=true，回傳模擬數據。
+        支援記憶體快取、磁碟快取與 R2 雲端邊緣快取，避免重複切片。
 
         Args:
-            stl_path: 上傳的 STL 檔案路徑。
+            stl_path: 上傳的 STL 檔案路徑（其 stem 為 deterministic job_id）。
             orientation: 擺放策略 (original | ground_largest | algorithm_best)。
 
         Returns:
@@ -263,13 +296,46 @@ class SlicerService:
             SliceFailedError: OrcaSlicer 回傳錯誤。
             GcodeParseError: 無法解析 gcode 結果。
         """
+        job_id = stl_path.stem
+
+        # 1 & 2. 檢查記憶體與本地磁碟快取
+        cached = self.get_cached(job_id)
+        if cached:
+            return cached
+
+        # 3. 檢查 Cloudflare R2 雲端儲存是否已有此 job_id 的 G-code
+        if settings.R2_PUBLIC_DOMAIN:
+            try:
+                r2_url = f"{settings.R2_PUBLIC_DOMAIN.rstrip('/')}/gcodes/{job_id}.gcode"
+                async with httpx.AsyncClient(timeout=5.0) as client:
+                    r2_resp = await client.get(r2_url)
+                    if r2_resp.status_code == 200 and len(r2_resp.content) > 0:
+                        local_gcode = settings.gcode_path / f"{job_id}.gcode"
+                        settings.gcode_path.mkdir(parents=True, exist_ok=True)
+                        local_gcode.write_bytes(r2_resp.content)
+                        weight_g, time_sec = parse_gcode_metadata(local_gcode)
+                        if weight_g > 0 and time_sec > 0:
+                            logger.info(f"⚡ 切片 R2 快取命中: {local_gcode.name} ({weight_g}g, {time_sec}s)")
+                            result = SliceResult(
+                                weight_g=weight_g,
+                                print_time_sec=time_sec,
+                                print_time_human=format_time_human(time_sec),
+                                gcode_path=local_gcode,
+                            )
+                            self._cache[job_id] = result
+                            return result
+            except Exception as e:
+                logger.debug(f"R2 快取檢查略過: {e}")
+
         if settings.mock_slicer:
-            return self._mock_result()
+            result = self._mock_result()
+        elif settings.remote_slicer_url:
+            result = await self._run_remote_slice(stl_path, orientation=orientation)
+        else:
+            result = await self._run_real_slice(stl_path, orientation=orientation)
 
-        if settings.remote_slicer_url:
-            return await self._run_remote_slice(stl_path, orientation=orientation)
-
-        return await self._run_real_slice(stl_path, orientation=orientation)
+        self._cache[job_id] = result
+        return result
 
     def _mock_result(self) -> SliceResult:
         """Mock Mode — 回傳模擬切片結果，供開發測試。"""
@@ -345,6 +411,7 @@ class SlicerService:
                     print_time_sec=time_sec,
                     print_time_human=time_human,
                     gcode_path=local_gcode if local_gcode.exists() else None,
+                    remote_job_id=remote_job_id,
                 )
         except httpx.TimeoutException:
             raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")

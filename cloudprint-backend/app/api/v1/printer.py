@@ -211,7 +211,7 @@ async def print_local(req: PrintLocalRequest):
     gcode_dir = settings.gcode_path
     target_path: Path | None = None
 
-    # 1. 尋找 G-code 檔案
+    # 1. 尋找 G-code 檔案（若本地不存在，嘗試從 Cloudflare R2 下載）
     if req.gcode_filename:
         safe_name = Path(req.gcode_filename).name
         candidate = gcode_dir / safe_name
@@ -222,6 +222,20 @@ async def print_local(req: PrintLocalRequest):
             matches = list(gcode_dir.glob(f"*{Path(safe_name).stem}*.gcode"))
             if matches:
                 target_path = max(matches, key=lambda p: p.stat().st_mtime)
+            elif settings.R2_PUBLIC_DOMAIN:
+                # 本地無快取，從 R2 邊緣儲存下載單次列印 G-code
+                r2_url = f"{settings.R2_PUBLIC_DOMAIN.rstrip('/')}/gcodes/{safe_name}"
+                try:
+                    import httpx
+                    async with httpx.AsyncClient(timeout=30.0) as client:
+                        r2_resp = await client.get(r2_url)
+                        if r2_resp.status_code == 200:
+                            candidate.parent.mkdir(parents=True, exist_ok=True)
+                            candidate.write_bytes(r2_resp.content)
+                            target_path = candidate
+                            logger.info(f"📥 已從 Cloudflare R2 即時抓取 G-code: {safe_name} ({len(r2_resp.content)/1024:.1f} KB)")
+                except Exception as e:
+                    logger.warning(f"從 R2 下載 G-code 失敗: {e}")
 
     # 若未指定或未找到，自動採用最新的一筆 gcode
     if not target_path:

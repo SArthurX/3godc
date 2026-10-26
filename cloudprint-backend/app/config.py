@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     # 例: "https://your-orca-cloud.onrender.com/slice"
     remote_slicer_url: str = ""
 
+    # Cloudflare R2 資產網域（供本機列印時下載 G-code）
+    R2_PUBLIC_DOMAIN: str = ""
     # 切片超時秒數
     slice_timeout_sec: int = 120
 
