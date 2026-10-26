@@ -305,42 +305,47 @@ class SlicerService:
                     data = {"orientation": orientation}
                     resp = await client.post(settings.remote_slicer_url, files=files, data=data)
 
-            if resp.status_code == 504:
-                raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
+                if resp.status_code == 504:
+                    raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
 
-            if resp.status_code != 200:
-                err_detail = resp.text
-                try:
-                    err_detail = resp.json().get("detail", err_detail)
-                except Exception:
-                    pass
-                raise SliceFailedError(f"遠端切片失敗: {err_detail}", stderr=err_detail)
+                if resp.status_code != 200:
+                    err_detail = resp.text
+                    try:
+                        err_detail = resp.json().get("detail", err_detail)
+                    except Exception:
+                        pass
+                    raise SliceFailedError(f"遠端切片失敗: {err_detail}", stderr=err_detail)
 
-            data = resp.json()
-            weight_g = float(data.get("model_weight_g", 0.0))
-            time_sec = int(data.get("estimated_print_time_sec", 0))
-            time_human = data.get("estimated_print_time_human") or format_time_human(time_sec)
+                data = resp.json()
+                weight_g = float(data.get("model_weight_g", 0.0))
+                time_sec = int(data.get("estimated_print_time_sec", 0))
+                time_human = data.get("estimated_print_time_human") or format_time_human(time_sec)
 
-            # 下載遠端切片產出的 G-code 到本地 gcodes/ 目錄（供「切片預覽」與「Moonraker 列印」使用）
-            local_gcode = settings.gcode_path / f"{stl_path.stem}.gcode"
-            remote_job_id = data.get("job_id")
-            if remote_job_id:
-                try:
-                    download_url = settings.remote_slicer_url.rsplit("/", 1)[0] + f"/download/{remote_job_id}"
-                    gcode_resp = await client.get(download_url)
-                    if gcode_resp.status_code == 200:
-                        settings.gcode_path.mkdir(parents=True, exist_ok=True)
-                        local_gcode.write_bytes(gcode_resp.content)
-                        logger.info(f"💾 已從雲端下載 G-code: {local_gcode.name} ({len(gcode_resp.content)/1024:.1f} KB)")
-                except Exception as e:
-                    logger.warning(f"⚠️ 下載遠端 G-code 失敗（不影響估價）: {e}")
+                # 下載遠端切片產出的 G-code 到本地 gcodes/ 目錄（供「切片預覽」與「Moonraker 列印」使用）
+                local_gcode = settings.gcode_path / f"{stl_path.stem}.gcode"
+                remote_job_id = data.get("job_id")
+                if remote_job_id:
+                    try:
+                        base_url = settings.remote_slicer_url.rstrip("/")
+                        if base_url.endswith("/slice"):
+                            base_url = base_url[:-6]
+                        download_url = f"{base_url}/download/{remote_job_id}"
+                        gcode_resp = await client.get(download_url)
+                        if gcode_resp.status_code == 200:
+                            settings.gcode_path.mkdir(parents=True, exist_ok=True)
+                            local_gcode.write_bytes(gcode_resp.content)
+                            logger.info(f"💾 已從雲端下載 G-code: {local_gcode.name} ({len(gcode_resp.content)/1024:.1f} KB)")
+                        else:
+                            logger.warning(f"⚠️ 下載遠端 G-code 失敗: HTTP {gcode_resp.status_code}")
+                    except Exception as e:
+                        logger.warning(f"⚠️ 下載遠端 G-code 失敗（不影響估價）: {e}")
 
-            return SliceResult(
-                weight_g=weight_g,
-                print_time_sec=time_sec,
-                print_time_human=time_human,
-                gcode_path=local_gcode if local_gcode.exists() else None,
-            )
+                return SliceResult(
+                    weight_g=weight_g,
+                    print_time_sec=time_sec,
+                    print_time_human=time_human,
+                    gcode_path=local_gcode if local_gcode.exists() else None,
+                )
         except httpx.TimeoutException:
             raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
         except httpx.RequestError as e:
