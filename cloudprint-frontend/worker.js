@@ -277,7 +277,71 @@ export default {
       // 若 Cloud Run 切片失敗或發生例外，自動平滑降級，進入下方 Tunnel 轉發樹莓派
     }
 
-    // ── 4. 其他 /api/* 請求代理轉發到樹莓派後端 (api.quantumiceball.com) ──────
+    // ── 4. 訂單查詢與 D1 雲端高可用讀取 (/api/v1/orders/:orderId) ───────────
+    if (url.pathname.startsWith('/api/v1/orders/') && request.method === 'GET' && env.DB) {
+      const orderId = url.pathname.split('/').pop()
+      if (orderId) {
+        try {
+          const row = await env.DB.prepare('SELECT * FROM orders WHERE order_id = ?').bind(orderId).first()
+          if (row) {
+            // 嘗試向樹莓派取得 Moonraker 即時進度與溫度 (若樹莓派離線則回傳 D1 基礎結構)
+            let enriched = null
+            if (env.TUNNEL_BACKEND_URL) {
+              try {
+                const targetUrl = new URL(url.pathname, env.TUNNEL_BACKEND_URL)
+                const rpiResp = await fetch(targetUrl.toString(), {
+                  headers: { host: targetUrl.host },
+                  signal: AbortSignal.timeout(3000),
+                })
+                if (rpiResp.ok) {
+                  enriched = await rpiResp.json()
+                }
+              } catch (_) {}
+            }
+
+            if (enriched) {
+              return new Response(JSON.stringify(enriched), {
+                headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+              })
+            }
+
+            // 樹莓派離線時，直接回傳 D1 儲存的歷史訂單
+            return new Response(
+              JSON.stringify({
+                id: row.order_id,
+                orderId: row.order_id,
+                status: row.status,
+                progress: row.status === 'completed' ? 100 : row.status === 'printing' ? 15 : 0,
+                filename: `${row.job_id}.gcode`,
+                created_at: row.created_at,
+                customer: {
+                  name: row.customer_name || '顧客',
+                  phone: row.customer_phone || '',
+                  email: row.customer_email || '',
+                },
+                shipping: {
+                  method: row.shipping_method || '7-ELEVEN 門市取貨',
+                  storeName: row.shipping_store_name || '',
+                  storeId: row.shipping_store_id || '',
+                },
+                pricing: {
+                  total: row.total_price,
+                },
+                is_printer_connected: false,
+                note: '資料來自 Cloudflare D1 雲端儲存庫',
+              }),
+              {
+                headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+              }
+            )
+          }
+        } catch (d1OrderErr) {
+          console.warn('[D1 Order Query Error]:', d1OrderErr)
+        }
+      }
+    }
+
+    // ── 5. 其他 /api/* 請求代理轉發到樹莓派後端 (api.quantumiceball.com) ──────
     // 包含實體列印 (/api/v1/printer/print-local)、遙測串流 (/api/v1/printer/telemetry/stream) 等
     if (url.pathname.startsWith('/api/')) {
       const backendBase = env.TUNNEL_BACKEND_URL
@@ -296,6 +360,14 @@ export default {
       const newHeaders = new Headers(request.headers)
       newHeaders.set('host', targetUrl.host)
 
+      let orderPayload = null
+      if (url.pathname === '/api/v1/printer/print-local' && request.method === 'POST') {
+        try {
+          const clonedReq = request.clone()
+          orderPayload = await clonedReq.json()
+        } catch (_) {}
+      }
+
       const newRequest = new Request(targetUrl.toString(), {
         method: request.method,
         headers: newHeaders,
@@ -303,7 +375,43 @@ export default {
         redirect: 'follow',
       })
 
-      return fetch(newRequest)
+      const response = await fetch(newRequest)
+
+      // 5.1 若下單實體列印成功，非同步寫入 Cloudflare D1 orders 資料庫！
+      if (url.pathname === '/api/v1/printer/print-local' && response.ok && env.DB && orderPayload) {
+        const saveOrderD1Task = async () => {
+          try {
+            const orderId = orderPayload.order_id || `CP${Date.now()}`
+            const jobId = orderPayload.job_id || ''
+            await env.DB.prepare(`
+              INSERT OR REPLACE INTO orders (
+                order_id, job_id, status, customer_name, customer_phone,
+                customer_email, shipping_method, shipping_store_name, shipping_store_id,
+                material_cost, shipping_cost, total_price, raw_order_json
+              ) VALUES (?, ?, 'printing', ?, ?, ?, '7-ELEVEN', ?, ?, ?, ?, ?, ?)
+            `).bind(
+              orderId,
+              jobId,
+              orderPayload.customer_name || '',
+              orderPayload.customer_phone || '',
+              orderPayload.customer_email || '',
+              orderPayload.shipping_store_name || '',
+              orderPayload.shipping_store_id || '',
+              Math.max(0, (orderPayload.total_price || 140) - 60),
+              60,
+              orderPayload.total_price || 140,
+              JSON.stringify(orderPayload)
+            ).run()
+            console.log(`[D1] 訂單 ${orderId} 成功同步至 D1 資料庫`)
+          } catch (err) {
+            console.warn('[D1 Order Insert Error]:', err)
+          }
+        }
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(saveOrderD1Task())
+        else saveOrderD1Task()
+      }
+
+      return response
     }
 
     // ── 5. 前端靜態網站託管 (Cloudflare Workers Assets) ─────────────────────

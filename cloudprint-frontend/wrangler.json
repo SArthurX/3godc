@@ -16,6 +16,13 @@
       "bucket_name": "cloudprint-assets"
     }
   ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cloudprint-storage",
+      "database_id": "b2aebd56-e2fe-4e94-a161-d61d7c031a09"
+    }
+  ],
   "vars": {
     "REMOTE_SLICER_URL": "https://cloudprint-quantumiceball.cloud.run/slice",
     "TUNNEL_BACKEND_URL": "https://api.quantumiceball.com",

@@ -53,4 +53,4 @@ API 會回傳模擬數據，方便前端開發。
 預設參數（可透過 `.env` 調整）：
 - `PRICE_PER_GRAM=3` — 每克 3 元
 - `MIN_PRINT_FEE=80` — 最低起印 80 元
-- `SHIPPING_FEE=60` — 運費 60 元
+- `SHIPPING_FEE=60` — 運費 38 元

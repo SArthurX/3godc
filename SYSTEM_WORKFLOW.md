@@ -1,7 +1,8 @@
 # CloudPrint 系統架構、完整工作流程與近期變動記錄
 
 > **文件更新時間**：2026-10-26  
-> **系統狀態**：全鏈路打通（Vue 3 前端 ⇄ Cloudflare Workers ⇄ 樹莓派 FastAPI ⇄ Google Cloud Run OrcaSlicer ⇄ Moonraker 3D 印表機）
+> **系統狀態**：全鏈路打通（Vue 3 前端 ⇄ Cloudflare Workers ⇄ 樹莓派 FastAPI ⇄ Google Cloud Run OrcaSlicer ⇄ Moonraker 3D 印表機）  
+> 🗄️ **資料庫與多機台農場調度手冊**：請參閱 [DATABASE_AND_FLEET_DESIGN.md](DATABASE_AND_FLEET_DESIGN.md)
 
 ---
 

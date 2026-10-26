@@ -1,5 +1,5 @@
 -- CloudPrint Cloudflare D1 Database Schema
--- 執行方式：npx wrangler d1 execute cloudprint-db --file=./schema.sql
+-- 執行方式：npx wrangler d1 execute cloudprint-storage --remote --file=./schema.sql
 
 -- 1. 切片試算快取表 (Slice Estimate Cache)
 -- 用於 0ms 命定性查詢，重複切片時無需喚醒 Cloud Run
@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS orders (
     material_cost INTEGER NOT NULL,
     shipping_cost INTEGER NOT NULL DEFAULT 60,
     total_price INTEGER NOT NULL,
+    raw_order_json TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
