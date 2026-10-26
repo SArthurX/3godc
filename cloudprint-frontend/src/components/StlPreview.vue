@@ -23,7 +23,18 @@ const emit = defineEmits(['dimensions'])
 const canvasContainer = ref(null)
 const isLoading = ref(false)
 
-const { initViewer, loadStl, setScale, handleResize, dimensions, baseDimensions, isOversize, cleanup } = useStlViewer()
+const {
+  initViewer,
+  loadStl,
+  setScale,
+  handleResize,
+  dimensions,
+  baseDimensions,
+  isOversize,
+  viewBottom,
+  resetCamera,
+  cleanup,
+} = useStlViewer()
 
 async function loadFileContent(file) {
   if (!file) return
@@ -121,12 +132,41 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- Viewer Interaction Hint (Top-Right) -->
-    <div
-      class="absolute top-4 right-4 z-10 hidden sm:flex items-center gap-2 text-[11px] text-warm-gray bg-cream/80 backdrop-blur-xs border border-clay/60 px-3 py-1.5 rounded shadow-xs pointer-events-none"
-    >
-      <span class="w-1.5 h-1.5 rounded-full bg-sage"></span>
-      <span class="tracking-wider">左鍵旋轉 · 右鍵平移 · 滾輪縮放</span>
+    <!-- 視角快速切換與提示 (Top-Right) -->
+    <div class="absolute top-4 right-4 z-10 flex items-center gap-2">
+      <!-- 互動提示 (桌面端顯示) -->
+      <div
+        class="hidden sm:flex items-center gap-1.5 text-[11px] text-warm-gray bg-cream/80 backdrop-blur-xs border border-clay/60 px-2.5 py-1 rounded shadow-xs pointer-events-none"
+      >
+        <span class="w-1.5 h-1.5 rounded-full bg-sage"></span>
+        <span class="tracking-wider">左鍵360°旋轉（可仰視底面）</span>
+      </div>
+
+      <!-- 快速視角切換按鈕組 -->
+      <div class="flex items-center bg-cream/90 backdrop-blur-xs border border-clay rounded p-0.5 shadow-xs">
+        <button
+          type="button"
+          @click="viewBottom"
+          class="inline-flex items-center gap-1 text-[11px] text-warm-gray hover:text-terracotta hover:bg-linen/60 px-2.5 py-1 rounded transition-colors"
+          title="從下方仰視底面與孔洞"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+            <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 15.75 7.5-7.5 7.5 7.5" />
+          </svg>
+          <span class="font-medium">看底面</span>
+        </button>
+
+        <button
+          type="button"
+          @click="resetCamera"
+          class="inline-flex items-center gap-1 text-[11px] text-warm-gray hover:text-charcoal hover:bg-linen/60 px-2 py-1 rounded transition-colors"
+          title="重置視角"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
+          </svg>
+        </button>
+      </div>
     </div>
 
     <!-- Loading Spinner Overlay -->

@@ -98,9 +98,15 @@ export function useStlViewer() {
     controls.dampingFactor = 0.08
     controls.autoRotate = true
     controls.autoRotateSpeed = 0.5
-    controls.maxPolarAngle = Math.PI / 2 + 0.05 // Prevent camera from going too far below bed
-    controls.minDistance = 30
+    // 允許相機完全旋轉到底面仰視視角（0 ~ 179.4°），便於檢視挖洞模型內部與底層幾何
+    controls.maxPolarAngle = Math.PI - 0.01
+    controls.minDistance = 15
     controls.maxDistance = 800
+
+    // 使用者手動拖曳旋轉時停止自動自轉，避免干擾細部觀察
+    controls.addEventListener('start', () => {
+      controls.autoRotate = false
+    })
 
     // ── Warm Lighting (POPEYE & Ceramic Atelier) ───
     // Ambient light: warm cream #FDF8F0
@@ -128,10 +134,16 @@ export function useStlViewer() {
     fillLight.position.set(-160, 120, -120)
     scene.add(fillLight)
 
+    // Bottom upward fill light: 自底部向上打光，讓從下往上看模型底面與挖洞時輪廓清晰立體
+    const bottomLight = new THREE.DirectionalLight(0xF8F1E8, 1.2)
+    bottomLight.position.set(40, -220, 40)
+    scene.add(bottomLight)
+
     // ── Grid Floor (Build Plate 220 × 220 mm) ──────
     // Center line: stone #C4B8A9, grid lines: clay #E0D5C8
+    // 微微下移 0.1mm 避免與模型底面 (y=0) 發生 Z-fighting 閃爍
     gridHelper = new THREE.GridHelper(220, 22, 0xC4B8A9, 0xE0D5C8)
-    gridHelper.position.y = 0
+    gridHelper.position.y = -0.1
     scene.add(gridHelper)
 
     // Subtle soft shadow ground plane
@@ -139,7 +151,7 @@ export function useStlViewer() {
     const shadowMat = new THREE.ShadowMaterial({ opacity: 0.12 })
     shadowPlane = new THREE.Mesh(shadowGeo, shadowMat)
     shadowPlane.rotation.x = -Math.PI / 2
-    shadowPlane.position.y = -0.05
+    shadowPlane.position.y = -0.15
     shadowPlane.receiveShadow = true
     scene.add(shadowPlane)
 
@@ -188,13 +200,15 @@ export function useStlViewer() {
     // Center model at its origin
     geometry.center()
 
-    // Warm clay-like material (#D4C4B0, roughness 0.7, metalness 0.05)
+    // Warm clay-like material (#D4C4B0, roughness 0.65, metalness 0.05)
+    // 設定 side: THREE.DoubleSide 確保挖洞內部、倒凹與底面內側網格皆完整著色不被隱藏剔除
     const material = new THREE.MeshPhysicalMaterial({
       color: 0xD4C4B0,
-      roughness: 0.7,
+      roughness: 0.65,
       metalness: 0.05,
       clearcoat: 0.08,
       clearcoatRoughness: 0.2,
+      side: THREE.DoubleSide,
     })
 
     currentMesh = new THREE.Mesh(geometry, material)
@@ -223,6 +237,36 @@ export function useStlViewer() {
       camera.updateProjectionMatrix()
       controls.update()
     }
+  }
+
+  /**
+   * 切換至底面仰視視角（從下往上看模型底部與內部挖洞）
+   */
+  const viewBottom = () => {
+    if (!camera || !controls) return
+    const targetY = (baseHeight * (scalePercent.value / 100)) / 2
+    const maxDim = Math.max(dimensions.value.x, dimensions.value.y, dimensions.value.z, 40)
+    const distance = Math.max(maxDim * 1.8, 100)
+
+    controls.autoRotate = false
+    controls.target.set(0, targetY, 0)
+    // 仰角視角：相機置於模型下方偏前方，自下往上仰視底面與孔洞
+    camera.position.set(0, targetY - distance * 0.95, distance * 0.3)
+    controls.update()
+  }
+
+  /**
+   * 重置回預設等角斜視俯角
+   */
+  const resetCamera = () => {
+    if (!camera || !controls) return
+    const targetY = (baseHeight * (scalePercent.value / 100)) / 2
+    const maxDim = Math.max(dimensions.value.x, dimensions.value.y, dimensions.value.z, 40)
+    const distance = Math.max(maxDim * 1.8, 100)
+
+    controls.target.set(0, targetY, 0)
+    camera.position.set(distance * 0.95, targetY + distance * 0.7, distance * 1.1)
+    controls.update()
   }
 
   /**
@@ -300,6 +344,8 @@ export function useStlViewer() {
     handleResize,
     setScale,
     isOversize,
+    viewBottom,
+    resetCamera,
     cleanup,
   }
 }

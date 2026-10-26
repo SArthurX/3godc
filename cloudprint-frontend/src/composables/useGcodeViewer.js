@@ -161,12 +161,13 @@ export function useGcodeViewer() {
     controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
     controls.dampingFactor = 0.08
-    controls.maxPolarAngle = Math.PI / 2 + 0.05
+    controls.maxPolarAngle = Math.PI - 0.01
     controls.minDistance = 10
     controls.maxDistance = 800
 
     // Build plate grid: stone #C4B8A9 center line, clay #E0D5C8 grid
     gridHelper = new THREE.GridHelper(BED_SIZE, 22, 0xC4B8A9, 0xE0D5C8)
+    gridHelper.position.y = -0.1
     scene.add(gridHelper)
 
     // Nozzle marker: terracotta #C4956A
