@@ -1,0 +1,7 @@
+[
+    {
+        "id": "redeploy",
+        "execute-command": "$HOME/3godc/cloudprint-backend/ci/deploy.sh",
+        "command-working-directory": "$HOME/3godc/cloudprint-backend"
+    }
+]
