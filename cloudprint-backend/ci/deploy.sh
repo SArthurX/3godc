@@ -14,7 +14,6 @@ echo "=== [2/4] Syncing Python Environment with uv ==="
 echo "=== [3/4] Ensuring Services & Dependencies ==="
 # 自動檢測並安裝 go2rtc binary（若尚未安裝）
 if [ ! -f /usr/local/bin/go2rtc ]; then
-    echo ">>> 自動下載安裝 go2rtc (Linux ARM64)..."
     curl -L -s https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_linux_arm64 -o /tmp/go2rtc
     chmod +x /tmp/go2rtc
     sudo mv /tmp/go2rtc /usr/local/bin/go2rtc

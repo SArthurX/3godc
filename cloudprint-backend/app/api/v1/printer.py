@@ -242,7 +242,14 @@ async def print_local(req: PrintLocalRequest):
                 except Exception as e:
                     logger.warning(f"從 R2 下載 G-code 失敗: {e}")
 
-    # 若未指定或未找到，自動採用最新的一筆 gcode
+        # 若使用者指定了檔名，但本地與 R2 都找不到，直接報錯，絕不靜默調包印其他檔案！
+        if not target_path:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"找不到指定的切片檔案 '{safe_name}'，請確認檔案是否存在或 R2 設定是否正確。",
+            )
+
+    # 僅在完全未指定檔名時（如本地純測試），才自動採用最新的一筆 gcode
     if not target_path:
         all_gcodes = [p for p in gcode_dir.glob("*.gcode") if p.is_file()]
         if all_gcodes:
