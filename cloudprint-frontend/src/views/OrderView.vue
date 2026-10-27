@@ -357,7 +357,7 @@ onUnmounted(() => {
               <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">機台監控視角</span>
               <span class="text-[11px] text-light-gray tracking-wide">每 5 秒同步遙測訊號</span>
             </div>
-            <LiveStream :status="orderStatus" />
+            <LiveStream :status="orderStatus" :stream-url="streamUrl" />
           </div>
 
           <!-- Printer Status Component -->

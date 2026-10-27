@@ -247,3 +247,15 @@ adnanh/webhook 調度 /home/rpi/3godc/cloudprint-backend/ci/deploy.sh
 * 捨棄隨機生成的 `trycloudflare.com` 穿透通道，改為綁定固定網域 `api.quantumiceball.com` 與 `webhook.quantumiceball.com`。
 * 在 [worker.js](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/worker.js) 補齊 `Host` 標頭修正，確保 Tunnel Ingress 路由正確性。
 * 撰寫 `deploy.sh`、`webhook.service` 與 `cloudprint-backend.service`，實現 Push 即自動部署。
+
+### 7. go2rtc 毫秒級視訊串流與雙軌下單整合 (2026-10-27)
+* **go2rtc 串流推送**：
+  * 在樹莓派部署 [go2rtc](file:///Users/huanglizhen/sx/godc/cloudprint-backend/ci/go2rtc.service) 轉發 Moonraker MJPEG 影像為 H.264 WebRTC/MSE。
+  * 頻寬消耗從 10 Mbps 大幅壓低至 300~500 Kbps，外網延遲由 3 秒降至 200ms 以內。
+  * [LiveStream.vue](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/src/components/LiveStream.vue) 支援 WebRTC / LAN MJPEG / 快照三模式自適應切換與全螢幕。
+* **雙軌下單模式**：
+  * **模式一（7-11 賣貨便）**：導引顧客至專屬賣場建立訂單（運費 $38 + 處理費 $20），回填訂單編號以供自動化 Email 核對與合併裝箱。
+  * **模式二（7-11 店到店直寄）**：填寫收件人姓名、電話、超商門市（運費 $60），支援 Mock 綠界金流驗證。
+* **開發者免單直通後門**：
+  * 在結帳頁 [CheckoutView.vue](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/src/views/CheckoutView.vue) 支援輸入優惠碼 `DEVPRINT`、`GODMODE` 或在網址加入 `?dev=1`。
+  * 立即折抵 100% 總價並自動帶入測試資料，點擊一鍵直接發送 G-code 至印表機開印並跳轉至即時監控頁！

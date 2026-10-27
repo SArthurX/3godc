@@ -1,13 +1,82 @@
 <script setup>
-import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, onMounted } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import CheckoutForm from '../components/CheckoutForm.vue'
 import StoreSelector from '../components/StoreSelector.vue'
 
 const router = useRouter()
+const route = useRoute()
 
 const pricingData = ref(null)
 const selectedStore = ref(null)
+
+// 運送方式：'myship' (賣貨便，運費 $38 + 處理費 $20) | 'cvs' (店到店，運費 $60)
+const shippingMethod = ref('myship')
+
+// ── 優惠碼 / 開發者後門狀態 ─────────────────────────
+const promoCodeInput = ref('')
+const isDevMode = ref(false)
+const promoMessage = ref('')
+const promoError = ref('')
+
+const VALID_DEV_CODES = ['DEVPRINT', 'GODMODE', 'DEVTEST', 'TESTPRINT', 'FREE']
+
+function applyPromoCode(customCode = null) {
+  const code = (customCode || promoCodeInput.value).trim().toUpperCase()
+  promoError.value = ''
+
+  if (!code) {
+    promoError.value = '請輸入優惠碼或開發通行碼'
+    return
+  }
+
+  if (VALID_DEV_CODES.includes(code)) {
+    isDevMode.value = true
+    promoCodeInput.value = code
+    promoMessage.value = `✦ 開發特權密碼 [${code}] 已套用：金額 100% 免單直折，自動帶入測試資料！`
+    // 若尚未選取門市，自動填入測試門市
+    if (!selectedStore.value) {
+      selectedStore.value = {
+        storeId: '981245',
+        storeName: '7-ELEVEN 藝文門市',
+        storeAddress: '台北市大安區青田街 12 巷 4 號',
+      }
+    }
+  } else {
+    isDevMode.value = false
+    promoError.value = '此優惠碼無效或已過期'
+  }
+}
+
+function cancelDevMode() {
+  isDevMode.value = false
+  promoCodeInput.value = ''
+  promoMessage.value = ''
+  promoError.value = ''
+}
+
+// ── 動態費用試算 ──────────────────────────────────────
+const materialCost = computed(() => Number(pricingData.value?.material_cost || 0))
+
+const shippingFee = computed(() => {
+  return shippingMethod.value === 'myship' ? 38 : 60
+})
+
+const craftHandlingFee = computed(() => {
+  return shippingMethod.value === 'myship' ? 20 : 0
+})
+
+const subtotal = computed(() => {
+  return materialCost.value + shippingFee.value + craftHandlingFee.value
+})
+
+const discountAmount = computed(() => {
+  return isDevMode.value ? subtotal.value : 0
+})
+
+const finalTotal = computed(() => {
+  return Math.max(0, subtotal.value - discountAmount.value)
+})
 
 // ── 從 sessionStorage 讀取報價資料 ──────────────────────
 function loadStoredPricing() {
@@ -29,13 +98,10 @@ function loadStoredPricing() {
         if (parsed && (parsed.total_price !== undefined || parsed.material_cost !== undefined)) {
           return parsed
         }
-      } catch (e) {
-        // 略過解析失敗的鍵值
-      }
+      } catch (e) {}
     }
   }
 
-  // 若預設 key 未命中，掃描所有 sessionStorage 鍵值
   for (let i = 0; i < sessionStorage.length; i++) {
     const key = sessionStorage.key(i)
     try {
@@ -54,13 +120,11 @@ function loadStoredPricing() {
   return null
 }
 
-// 格式化金錢數值
 function formatCurrency(val) {
   if (val === undefined || val === null || isNaN(val)) return '0'
   return Number(val).toLocaleString('zh-TW')
 }
 
-// 產生訂單編號: CP + YYYYMMDD + 隨機3位數
 function generateOrderId() {
   const d = new Date()
   const year = d.getFullYear()
@@ -85,10 +149,6 @@ async function handleFormSubmit(formData, force = false) {
   lastFormData.value = formData
 
   const orderId = generateOrderId()
-
-  const materialCost = Number(pricingData.value?.material_cost || 0)
-  const shippingCost = Number(pricingData.value?.shipping_cost || 60)
-  const total = Number(pricingData.value?.total_price || (materialCost + shippingCost))
   const weight = pricingData.value?.model_weight_g ? `${pricingData.value.model_weight_g} g` : '50 g'
   const time = pricingData.value?.estimated_print_time_human || '約 2 小時'
   const filename = pricingData.value?.gcode_filename || pricingData.value?.stl_filename || pricingData.value?.filename || 'custom_model.stl'
@@ -106,7 +166,7 @@ async function handleFormSubmit(formData, force = false) {
         customer_email: formData.email,
         shipping_store_name: formData.storeName,
         shipping_store_id: formData.storeId,
-        total_price: total,
+        total_price: finalTotal.value,
         force: force,
       }),
     })
@@ -125,6 +185,8 @@ async function handleFormSubmit(formData, force = false) {
   }
 
   // 2. 構建訂單資料
+  const isMyship = formData.shippingMethod === 'myship'
+
   const orderData = {
     orderId,
     id: orderId,
@@ -144,10 +206,13 @@ async function handleFormSubmit(formData, force = false) {
       email: formData.email,
     },
     shipping: {
-      method: '7-ELEVEN 門市取貨 (本地跑通模式)',
-      storeName: `${formData.storeName} (店號 ${formData.storeId})`,
-      storeAddress: formData.storeAddress || '指定 7-ELEVEN 門市',
-      estimatedDelivery: '3 - 5 個工作天配送到店',
+      method: isMyship ? '7-ELEVEN 賣貨便 (專屬賣場快速下單)' : '7-ELEVEN 店到店門市取貨',
+      shippingMethod: formData.shippingMethod,
+      myshipOrderId: formData.myshipOrderId || null,
+      combineNotes: formData.combineNotes || null,
+      storeName: isMyship ? '7-11 賣貨便指定門市' : `${formData.storeName} (店號 ${formData.storeId})`,
+      storeAddress: formData.storeAddress || (isMyship ? '依賣貨便填寫之取件門市' : '指定 7-ELEVEN 門市'),
+      estimatedDelivery: isMyship ? '賣貨便確認後 2 - 3 天出貨' : '3 - 5 個工作天配送到店',
     },
     item: {
       filename,
@@ -160,23 +225,27 @@ async function handleFormSubmit(formData, force = false) {
       estimatedTime: time,
     },
     pricing: {
-      materialCost,
-      craftServiceCost: 0,
-      shippingCost,
-      total,
-      paymentMethod: '本地免付費實機測試',
+      materialCost: materialCost.value,
+      craftServiceCost: craftHandlingFee.value,
+      shippingCost: shippingFee.value,
+      discount: discountAmount.value,
+      total: finalTotal.value,
+      paymentMethod: isDevMode.value
+        ? '開發者特權免單直印'
+        : (isMyship ? '賣貨便寄件 + 綠界金流 (Mock)' : '綠界信用卡付款 (Mock)'),
       paymentStatus: '已確認派工',
       model_weight_g: pricingData.value?.model_weight_g,
       estimated_print_time_human: time,
-      material_cost: materialCost,
-      shipping_cost: shippingCost,
-      total_price: total,
+      material_cost: materialCost.value,
+      shipping_cost: shippingFee.value,
+      total_price: finalTotal.value,
+      isDevBypass: isDevMode.value,
     },
     model_weight_g: pricingData.value?.model_weight_g,
     estimated_print_time_human: time,
-    material_cost: materialCost,
-    shipping_cost: shippingCost,
-    total_price: total,
+    material_cost: materialCost.value,
+    shipping_cost: shippingFee.value,
+    total_price: finalTotal.value,
     store: {
       storeId: formData.storeId,
       storeName: formData.storeName,
@@ -217,15 +286,23 @@ function proceedOffline() {
   router.push(`/order/${orderId}`)
 }
 
-
 onMounted(() => {
   const stored = loadStoredPricing()
   if (!stored) {
-    // 若無報價資料，重導向至首頁
     router.replace('/')
     return
   }
   pricingData.value = stored
+
+  // 檢查 URL Query 是否要求直接進入開發者後門模式
+  if (
+    route.query.dev === '1' ||
+    route.query.dev === 'true' ||
+    route.query.bypass === '1' ||
+    route.query.promo === 'DEVPRINT'
+  ) {
+    applyPromoCode('DEVPRINT')
+  }
 })
 </script>
 
@@ -239,8 +316,8 @@ onMounted(() => {
 
     <!-- 結帳主要內容 -->
     <div v-else class="max-w-5xl mx-auto px-6 animate-fade-in font-body">
-      <!-- 頂部返回連結 -->
-      <div class="mb-8">
+      <!-- 頂部返回連結與快捷後門 -->
+      <div class="mb-8 flex items-center justify-between">
         <router-link
           to="/"
           class="inline-flex items-center gap-2 text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 group"
@@ -248,6 +325,35 @@ onMounted(() => {
           <span class="transition-transform duration-300 group-hover:-translate-x-1 font-body">←</span>
           <span class="tracking-wide">返回修改</span>
         </router-link>
+
+        <!-- 開發者快捷按鈕（便於單擊直接啟用免單直印） -->
+        <button
+          type="button"
+          @click="isDevMode ? cancelDevMode() : applyPromoCode('DEVPRINT')"
+          class="text-xs px-2.5 py-1 rounded border transition-colors cursor-pointer flex items-center gap-1.5"
+          :class="isDevMode ? 'bg-sage/20 border-sage text-charcoal' : 'border-clay hover:border-stone text-stone bg-linen'"
+          title="切換開發者免單後門模式"
+        >
+          <span>{{ isDevMode ? '✓ 已啟用開發直通' : '⚡ 開發後門 (DEVPRINT)' }}</span>
+        </button>
+      </div>
+
+      <!-- 開發後門成功提示橫幅 -->
+      <div
+        v-if="isDevMode"
+        class="mb-6 p-4 rounded-lg bg-sage/15 border border-sage/40 flex items-center justify-between gap-4 animate-fade-in text-xs text-charcoal"
+      >
+        <div class="flex items-center gap-2.5">
+          <span class="w-2 h-2 rounded-full bg-sage animate-ping"></span>
+          <span class="font-medium">{{ promoMessage }}</span>
+        </div>
+        <button
+          type="button"
+          @click="cancelDevMode"
+          class="text-stone hover:text-charcoal underline underline-offset-2 cursor-pointer text-[11px]"
+        >
+          還原正常計費
+        </button>
       </div>
 
       <!-- 標題區域與日系工藝微裝飾 -->
@@ -261,7 +367,6 @@ onMounted(() => {
           </h1>
         </div>
 
-        <!-- 微裝飾元素 (Atelier Craft Accent) -->
         <div class="hidden sm:flex items-center gap-3 text-stone/80">
           <span class="w-8 h-px bg-clay"></span>
           <span class="text-[11px] tracking-[0.25em] uppercase text-warm-gray/70 font-light">
@@ -271,7 +376,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- 兩欄式佈局 (桌面：左 2 欄 訂單摘要，右 3 欄 收件資訊) -->
+      <!-- 兩欄式佈局 (左 2 欄 訂單摘要，右 3 欄 收件與模式) -->
       <div class="grid grid-cols-1 lg:grid-cols-5 gap-8 lg:gap-10 items-start">
         <!-- ── 左欄 (col-span-2)：訂單摘要 ──────────────────────── -->
         <div class="lg:col-span-2">
@@ -286,7 +391,7 @@ onMounted(() => {
               </span>
             </div>
 
-            <!-- 上方模型克重與印製時間資訊 -->
+            <!-- 模型克重與印製時間資訊 -->
             <div class="bg-cream/70 border border-clay/60 rounded p-4 mb-6 space-y-2.5">
               <div class="flex items-center justify-between text-xs text-warm-gray">
                 <span class="flex items-center gap-2 font-light">
@@ -317,26 +422,71 @@ onMounted(() => {
             <div class="border-t border-clay my-6"></div>
 
             <!-- 費用明細 -->
-            <div class="space-y-3.5 text-sm font-body">
+            <div class="space-y-3 text-sm font-body">
               <div class="flex items-center justify-between text-warm-gray font-light">
                 <span class="tracking-wide">材料與工藝製作費</span>
                 <span class="text-charcoal font-normal">
-                  NT$ {{ formatCurrency(pricingData.material_cost) }}
+                  NT$ {{ formatCurrency(materialCost) }}
                 </span>
               </div>
 
               <div class="flex items-center justify-between text-warm-gray font-light">
-                <span class="tracking-wide">7-ELEVEN 取貨運費</span>
+                <span class="tracking-wide">
+                  {{ shippingMethod === 'myship' ? '7-11 賣貨便運費' : '7-11 店到店取貨運費' }}
+                </span>
                 <span class="text-charcoal font-normal">
-                  NT$ {{ formatCurrency(pricingData.shipping_cost) }}
+                  NT$ {{ formatCurrency(shippingFee) }}
                 </span>
               </div>
+
+              <div v-if="craftHandlingFee > 0" class="flex items-center justify-between text-warm-gray font-light">
+                <span class="tracking-wide">賣貨便包裝處理費</span>
+                <span class="text-charcoal font-normal">
+                  NT$ {{ formatCurrency(craftHandlingFee) }}
+                </span>
+              </div>
+
+              <!-- 優惠折扣行 -->
+              <div v-if="discountAmount > 0" class="flex items-center justify-between text-sage font-light pt-1">
+                <span class="tracking-wide flex items-center gap-1">
+                  <span>✦ 開發特權全額折抵</span>
+                </span>
+                <span class="font-medium">
+                  - NT$ {{ formatCurrency(discountAmount) }}
+                </span>
+              </div>
+            </div>
+
+            <!-- 優惠碼輸入區塊 -->
+            <div class="mt-6 pt-5 border-t border-clay/60">
+              <label class="block text-[11px] tracking-[0.15em] uppercase text-warm-gray mb-2">
+                優惠券 / 開發通行碼 (Promo Code)
+              </label>
+              <div class="flex gap-2">
+                <input
+                  v-model="promoCodeInput"
+                  type="text"
+                  placeholder="輸入 DEVPRINT 免單直印"
+                  @keydown.enter.prevent="applyPromoCode()"
+                  class="flex-1 border border-clay rounded px-3 py-2 bg-cream text-charcoal text-xs font-mono uppercase focus:outline-none focus:border-terracotta"
+                />
+                <button
+                  type="button"
+                  @click="applyPromoCode()"
+                  class="px-3.5 py-2 rounded bg-stone/20 hover:bg-stone/30 text-charcoal text-xs font-medium cursor-pointer transition-colors"
+                >
+                  套用
+                </button>
+              </div>
+              <p v-if="promoError" class="mt-1 text-[11px] text-rose">
+                {{ promoError }}
+              </p>
             </div>
 
             <!-- 分隔線 -->
             <div class="border-t border-clay my-6"></div>
 
-            <!-- 總計 (較大字體) -->
+            <!-- 總計 -->
             <div class="flex items-baseline justify-between pt-1">
               <div>
                 <span class="block text-xs tracking-[0.15em] uppercase text-warm-gray">
@@ -347,44 +497,46 @@ onMounted(() => {
                 </span>
               </div>
               <div class="text-right">
-                <span class="font-heading text-3xl sm:text-4xl text-terracotta font-medium tracking-tight">
-                  NT$ {{ formatCurrency(pricingData.total_price) }}
+                <span
+                  class="font-heading text-3xl sm:text-4xl font-medium tracking-tight"
+                  :class="isDevMode ? 'text-sage' : 'text-terracotta'"
+                >
+                  NT$ {{ formatCurrency(finalTotal) }}
                 </span>
               </div>
             </div>
 
-            <!-- 選物店質感小承諾 -->
             <div class="mt-8 pt-5 border-t border-clay/60 text-[11px] text-warm-gray leading-relaxed font-light">
               <p>✦ 每一件作品印製完成後，均由職人手作拆除支撐結構、細心修整邊緣，確認無誤後寄出。</p>
             </div>
           </div>
         </div>
 
-        <!-- ── 右欄 (col-span-3)：收件資訊 + 門市選擇 ──────────── -->
+        <!-- ── 右欄 (col-span-3)：收件資訊 + 雙軌下單表單 ──────────── -->
         <div class="lg:col-span-3">
           <div class="bg-linen border border-clay rounded-lg p-6 sm:p-8 shadow-sm">
             <!-- 區塊標題 -->
             <div class="flex items-baseline justify-between mb-8 pb-3 border-b border-clay/60">
               <div>
                 <h2 class="font-heading text-2xl text-charcoal font-medium">
-                  收件資訊
+                  寄送方式與收件資料
                 </h2>
                 <p class="text-xs text-warm-gray font-light mt-1">
-                  請填寫取件人真實姓名與電話，商品到達指定超商將發送簡訊取件通知
+                  支援 7-11 賣貨便專屬賣場快速結帳，亦可直接填寫門市由工坊安排店到店
                 </p>
               </div>
               <span class="text-[10px] tracking-[0.2em] uppercase text-warm-gray font-light">
-                Recipient
+                Shipping
               </span>
             </div>
 
-            <!-- 本地實機模式提示 -->
-            <div class="mb-6 p-3.5 bg-cream/80 border border-clay rounded flex items-center justify-between text-xs text-warm-gray">
+            <!-- 開發模式標示 -->
+            <div v-if="isDevMode" class="mb-6 p-3.5 bg-sage/15 border border-sage/40 rounded flex items-center justify-between text-xs text-charcoal">
               <span class="flex items-center gap-2">
                 <span class="w-2 h-2 rounded-full bg-sage animate-pulse"></span>
-                <span>本地實機直印模式（Ender-3 V3 KE · 免金流直接開印）</span>
+                <span>已解鎖開發者後門直通：按下方確認鍵即可直連 Ender-3 V3 KE 開印！</span>
               </span>
-              <span class="text-[10px] uppercase tracking-wider text-light-gray font-mono">Phase 1</span>
+              <span class="text-[10px] uppercase tracking-wider text-sage font-mono font-bold">BYPASS</span>
             </div>
 
             <!-- 處理中 Loading 遮罩提示 -->
@@ -439,9 +591,12 @@ onMounted(() => {
               </div>
             </div>
 
-            <!-- CheckoutForm 表單，包含 StoreSelector 插槽 -->
+            <!-- CheckoutForm 表單 -->
             <CheckoutForm
               :selected-store="selectedStore"
+              :dev-mode="isDevMode"
+              :current-shipping-method="shippingMethod"
+              @update:shipping-method="shippingMethod = $event"
               @submit="handleFormSubmit"
             >
               <StoreSelector
