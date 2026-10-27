@@ -9,5 +9,5 @@ streams:
 api:
   listen: ":1984" # API / WebRTC 協商與 Web 介面
 
-webrtc:
-  listen: ":8555"
+log:
+  level: info
