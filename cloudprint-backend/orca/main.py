@@ -26,7 +26,8 @@ DATADIR = Path(__file__).parent / "datadir"
 USER_SUBDIR = DATADIR / "user" / "28c5aa3a-2211-45f8-af3e-d834a2596f84" / "_local" / "b6dd285b-9afe-4b14-a3e7-2108cae243c1"
 MACHINE_PROFILE = USER_SUBDIR / "machine" / "Creality Ender-3 V3 KE.json"
 PROCESS_PROFILE = USER_SUBDIR / "process" / "0.20mm Standard @Ender-3 V3 KE.json"
-FILAMENT_PROFILE = USER_SUBDIR / "filament" / "Pancolour PLA-600 Matte @Ender-3 V3 KE.json"
+DEFAULT_FILAMENT = os.getenv("DEFAULT_FILAMENT", "Wellshow PETG Matte @Ender-3 V3 KE.json")
+FILAMENT_PROFILE = USER_SUBDIR / "filament" / DEFAULT_FILAMENT
 
 ORCA_BIN = os.getenv("ORCA_BIN", "/usr/local/bin/orca-slicer")
 JOBS_DIR = Path(os.getenv("JOBS_DIR", "/tmp/orca_jobs"))

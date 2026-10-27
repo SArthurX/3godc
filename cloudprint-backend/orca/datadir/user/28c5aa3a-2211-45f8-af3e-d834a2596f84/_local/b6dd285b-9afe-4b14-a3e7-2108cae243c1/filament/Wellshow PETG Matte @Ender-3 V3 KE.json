@@ -1,0 +1,37 @@
+{
+	"type": "filament",
+	"enable_pressure_advance": [
+		"1"
+	],
+	"filament_cost": [
+		"350"
+	],
+	"filament_extruder_variant": [
+		"Direct Drive Standard"
+	],
+	"filament_flow_ratio": [
+		"0.93"
+	],
+	"filament_max_volumetric_speed": [
+		"20"
+	],
+	"filament_settings_id": [
+		"Wellshow PETG Matte @Ender-3 V3 KE"
+	],
+	"filament_vendor": [
+		"Wellshow"
+	],
+	"from": "User",
+	"inherits": "Generic PETG @Creality Ender-3V3-all",
+	"name": "Wellshow PETG Matte @Ender-3 V3 KE",
+	"nozzle_temperature": [
+		"240"
+	],
+	"nozzle_temperature_initial_layer": [
+		"245"
+	],
+	"pressure_advance": [
+		"0.09"
+	],
+	"version": "2.3.2.87"
+}

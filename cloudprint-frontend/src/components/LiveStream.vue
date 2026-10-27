@@ -1,7 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 
-// Props
 const props = defineProps({
   streamUrl: {
     type: String,
@@ -13,16 +12,15 @@ const props = defineProps({
   },
 })
 
-// 串流模式：'tunnel' (Cloudflare Tunnel 雲端直連) | 'lan' (內網直連) | 'snapshot' (省流快照)
-const streamMode = ref('tunnel')
 const streamStatus = ref('connecting') // 'connecting' | 'live' | 'error'
 const imgEl = ref(null)
 const isFullscreen = ref(false)
+
 let reconnectTimer = null
 let reconnectCount = 0
 const MAX_RECONNECTS = 10
 
-// 串流端點網域偵測
+// 串流端點網域偵測 (Cloudflare Tunnel 雲端直連)
 const go2rtcHost = computed(() => {
   if (typeof window !== 'undefined' && window.location.hostname.includes('quantumiceball.com')) {
     return 'https://cam.quantumiceball.com'
@@ -30,57 +28,10 @@ const go2rtcHost = computed(() => {
   return 'http://192.168.0.156:1984'
 })
 
-// 雲端直連 URL (透過 go2rtc 純轉發，走 Cloudflare Tunnel HTTPS，0% CPU)
-const tunnelStreamUrl = computed(() => {
+// MJPEG 直連 URL (原生 img 硬體直解，0% 樹莓派 CPU 轉碼負擔)
+const streamSrc = computed(() => {
   return `${go2rtcHost.value}/api/stream.mjpeg?src=printer_cam`
 })
-
-// 內網直連 URL (直接連線 Ender-3 V3 KE)
-const lanStreamUrl = computed(() => {
-  if (props.streamUrl && !props.streamUrl.includes('1984')) {
-    return props.streamUrl
-  }
-  return 'http://192.168.0.156/webcam/?action=stream'
-})
-
-// 快照 URL
-const snapshotUrl = ref('/api/v1/printer/snapshot')
-let snapshotTimer = null
-
-// 當前生效的影像 URL
-const activeUrl = computed(() => {
-  if (streamMode.value === 'tunnel') return tunnelStreamUrl.value
-  if (streamMode.value === 'lan') return lanStreamUrl.value
-  return snapshotUrl.value
-})
-
-function switchMode(mode) {
-  streamMode.value = mode
-  streamStatus.value = 'connecting'
-  reconnectCount = 0
-  clearTimeout(reconnectTimer)
-
-  if (mode === 'snapshot') {
-    startSnapshotPolling()
-  } else {
-    stopSnapshotPolling()
-  }
-}
-
-function startSnapshotPolling() {
-  stopSnapshotPolling()
-  snapshotUrl.value = `${go2rtcHost.value}/api/frame.jpeg?src=printer_cam&_t=${Date.now()}`
-  snapshotTimer = setInterval(() => {
-    snapshotUrl.value = `${go2rtcHost.value}/api/frame.jpeg?src=printer_cam&_t=${Date.now()}`
-  }, 1500)
-}
-
-function stopSnapshotPolling() {
-  if (snapshotTimer) {
-    clearInterval(snapshotTimer)
-    snapshotTimer = null
-  }
-}
 
 function onImgLoad() {
   streamStatus.value = 'live'
@@ -89,13 +40,6 @@ function onImgLoad() {
 }
 
 function onImgError() {
-  // 如果在外網訪問，而模式誤切為 LAN，自動平滑切回 tunnel
-  if (streamMode.value === 'lan' && typeof window !== 'undefined' && !window.location.hostname.startsWith('192.168.')) {
-    console.warn('[LiveStream] 偵測到外網環境無法連線 LAN，自動切換至雲端 Tunnel 模式')
-    streamMode.value = 'tunnel'
-    return
-  }
-
   streamStatus.value = 'error'
   scheduleReconnect()
 }
@@ -109,8 +53,8 @@ function scheduleReconnect() {
   reconnectTimer = setTimeout(() => {
     streamStatus.value = 'connecting'
     if (imgEl.value) {
-      // 加上時間戳破壞瀏覽器斷線快取
-      imgEl.value.src = activeUrl.value + (activeUrl.value.includes('?') ? '&' : '?') + `_t=${Date.now()}`
+      // 加上時間戳破壞快取
+      imgEl.value.src = `${streamSrc.value}&_t=${Date.now()}`
     }
   }, delay)
 }
@@ -140,7 +84,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearTimeout(reconnectTimer)
-  stopSnapshotPolling()
   if (imgEl.value) {
     imgEl.value.src = ''
   }
@@ -158,11 +101,11 @@ onUnmounted(() => {
     <div class="absolute bottom-3 left-3 w-3 h-3 border-b border-l border-stone/40 pointer-events-none z-20"></div>
     <div class="absolute bottom-3 right-3 w-3 h-3 border-b border-r border-stone/40 pointer-events-none z-20"></div>
 
-    <!-- ── 即時串流影像 (原生 <img>，零 CPU 轉碼，硬體直解) ── -->
+    <!-- ── 即時串流影像 (原生 <img>，鏡頭倒放上下翻轉 scale-y-[-1]) ── -->
     <img
       ref="imgEl"
-      :src="activeUrl"
-      class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
+      :src="streamSrc"
+      class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 scale-y-[-1]"
       :class="streamStatus === 'live' ? 'opacity-100' : 'opacity-0'"
       @load="onImgLoad"
       @error="onImgError"
@@ -170,7 +113,7 @@ onUnmounted(() => {
       draggable="false"
     />
 
-    <!-- ── 頂部狀態與模式徽章 ──────────────────────────── -->
+    <!-- ── 頂部狀態徽章 ──────────────────────────── -->
     <div class="absolute top-4 left-4 z-30 flex items-center gap-2">
       <div class="flex items-center gap-2 px-3 py-1 rounded bg-charcoal/70 backdrop-blur-md text-[11px] tracking-[0.15em] text-cream font-body border border-white/10">
         <template v-if="streamStatus === 'live'">
@@ -186,46 +129,10 @@ onUnmounted(() => {
           <span class="uppercase">離線重試中</span>
         </template>
       </div>
-
-      <!-- 輕量標籤 -->
-      <span class="hidden sm:inline-block px-2 py-0.5 rounded bg-charcoal/50 backdrop-blur-md text-[10px] text-cream/70 font-mono tracking-wider border border-white/5 uppercase">
-        {{ streamMode === 'tunnel' ? 'HTTPS · Tunnel' : (streamMode === 'lan' ? 'LAN · Direct' : 'Snapshot') }}
-      </span>
     </div>
 
-    <!-- ── 右上：串流模式切換鈕與全螢幕 ─────────────────── -->
+    <!-- ── 右上：全螢幕切換 ───────────────────────── -->
     <div class="absolute top-4 right-4 z-30 flex items-center gap-1.5">
-      <div class="flex items-center bg-charcoal/70 backdrop-blur-md rounded border border-white/10 p-0.5 text-[10px] text-cream/80">
-        <button
-          type="button"
-          @click="switchMode('tunnel')"
-          :class="streamMode === 'tunnel' ? 'bg-terracotta text-cream font-medium shadow-xs' : 'hover:text-cream text-cream/60'"
-          class="px-2 py-1 rounded transition-colors cursor-pointer"
-          title="透過 Cloudflare Tunnel 雲端直連 (推薦，外網秒開)"
-        >
-          雲端直連
-        </button>
-        <button
-          type="button"
-          @click="switchMode('lan')"
-          :class="streamMode === 'lan' ? 'bg-terracotta text-cream font-medium shadow-xs' : 'hover:text-cream text-cream/60'"
-          class="px-2 py-1 rounded transition-colors cursor-pointer"
-          title="區域網路直連 Ender 3 KE (限同 Wi-Fi)"
-        >
-          區網直連
-        </button>
-        <button
-          type="button"
-          @click="switchMode('snapshot')"
-          :class="streamMode === 'snapshot' ? 'bg-terracotta text-cream font-medium shadow-xs' : 'hover:text-cream text-cream/60'"
-          class="px-2 py-1 rounded transition-colors cursor-pointer"
-          title="每 1.5 秒更新一張快照 (極省流量)"
-        >
-          省流快照
-        </button>
-      </div>
-
-      <!-- 全螢幕切換 -->
       <button
         type="button"
         @click="toggleFullscreen"
@@ -264,7 +171,7 @@ onUnmounted(() => {
     <!-- ── 底部機台資訊與浮水印 ────────────────────────── -->
     <div class="absolute bottom-3 left-4 z-30 flex items-center gap-3 pointer-events-none">
       <span class="text-[10px] tracking-wider text-cream/60 uppercase font-mono hidden sm:inline">
-        Ender-3 V3 KE · Passthrough
+        Ender-3 V3 KE · Live Feed
       </span>
       <span class="text-cream/30 text-[10px]">·</span>
       <span class="text-[10px] tracking-widest text-cream/40 uppercase">

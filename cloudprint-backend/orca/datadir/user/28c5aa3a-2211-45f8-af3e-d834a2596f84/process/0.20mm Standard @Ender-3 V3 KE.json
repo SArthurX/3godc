@@ -1,4 +1,5 @@
 {
+	"type": "process",
 	"from": "User",
 	"inherits": "0.20mm Standard @Creality Ender3V3KE",
 	"internal_solid_infill_speed": [

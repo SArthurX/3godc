@@ -4,18 +4,38 @@
 		"Creality Ender-3 V3 KE 0.4 nozzle"
 	],
 	"enable_pressure_advance": [
+		"1",
+		"1",
+		"1",
+		"1",
+		"1",
 		"1"
 	],
 	"filament_cost": [
 		"299"
 	],
 	"filament_extruder_variant": [
-		"Direct Drive Standard"
+		"Direct Drive Standard",
+		"Direct Drive High Flow",
+		"Direct Drive Extra High Flow",
+		"Bowden Standard",
+		"Bowden High Flow",
+		"Bowden Extra High Flow"
 	],
 	"filament_flow_ratio": [
+		"0.945",
+		"0.945",
+		"0.945",
+		"0.945",
+		"0.945",
 		"0.945"
 	],
 	"filament_max_volumetric_speed": [
+		"26",
+		"26",
+		"26",
+		"26",
+		"26",
 		"26"
 	],
 	"filament_settings_id": [
@@ -25,9 +45,19 @@
 		"Pancolour"
 	],
 	"filament_z_hop": [
+		"0.2",
+		"0.2",
+		"0.2",
+		"0.2",
+		"0.2",
 		"0.2"
 	],
 	"filament_z_hop_types": [
+		"Auto Lift",
+		"Auto Lift",
+		"Auto Lift",
+		"Auto Lift",
+		"Auto Lift",
 		"Auto Lift"
 	],
 	"from": "User",
@@ -37,15 +67,35 @@
 	"inherits": "Generic PLA High Speed @System",
 	"name": "Pancolour PLA-600 Matte @Ender-3 V3 KE",
 	"nozzle_temperature": [
+		"200",
+		"200",
+		"200",
+		"200",
+		"200",
 		"200"
 	],
 	"nozzle_temperature_initial_layer": [
+		"205",
+		"205",
+		"205",
+		"205",
+		"205",
 		"205"
 	],
 	"nozzle_temperature_range_high": [
+		"230",
+		"230",
+		"230",
+		"230",
+		"230",
 		"230"
 	],
 	"pressure_advance": [
+		"0.05",
+		"0.05",
+		"0.05",
+		"0.05",
+		"0.05",
 		"0.05"
 	],
 	"slow_down_for_layer_cooling": [
