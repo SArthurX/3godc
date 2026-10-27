@@ -1,0 +1,13 @@
+# /etc/systemd/system/go2rtc.service
+[Unit]
+Description=go2rtc WebRTC Streaming
+After=network.target
+
+[Service]
+WorkingDirectory=/home/rpi/3godc/cloudprint-backend
+ExecStart=/usr/local/bin/go2rtc -config ./ci/go2rtc.yaml
+Restart=always
+User=rpi
+
+[Install]
+WantedBy=multi-user.target
