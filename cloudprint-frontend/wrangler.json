@@ -26,6 +26,7 @@
   "vars": {
     "REMOTE_SLICER_URL": "https://cloudprint-quantumiceball.cloud.run/slice",
     "TUNNEL_BACKEND_URL": "https://api.quantumiceball.com",
-    "R2_PUBLIC_DOMAIN": "https://assets.quantumiceball.com"
+    "R2_PUBLIC_DOMAIN": "https://assets.quantumiceball.com",
+    "SLICER_CONFIG_HASH": "d8596cf2"
   }
 }

@@ -1,3 +1,29 @@
+let cachedConfigHash = null
+let lastConfigHashFetch = 0
+
+async function getConfigHash(env) {
+  if (env.SLICER_CONFIG_HASH) return env.SLICER_CONFIG_HASH
+  const now = Date.now()
+  if (cachedConfigHash && now - lastConfigHashFetch < 60000) {
+    return cachedConfigHash
+  }
+  if (env.REMOTE_SLICER_URL) {
+    try {
+      const base = env.REMOTE_SLICER_URL.replace(/\/slice\/?$/, '')
+      const resp = await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) })
+      if (resp.ok) {
+        const data = await resp.json()
+        if (data && data.config_hash) {
+          cachedConfigHash = data.config_hash
+          lastConfigHashFetch = now
+          return cachedConfigHash
+        }
+      }
+    } catch (_) {}
+  }
+  return cachedConfigHash || 'd8596cf2'
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
@@ -60,7 +86,8 @@ export default {
             .join('')
           const contentHash = hashHex.slice(0, 16)
 
-          const jobKey = `${contentHash}_${Math.round(scale)}_${orientation}`
+          const configHash = await getConfigHash(env)
+          const jobKey = `${contentHash}_${Math.round(scale)}_${orientation}_${configHash}`
           const jobKeyBuf = new TextEncoder().encode(jobKey)
           const jobHashBuf = await crypto.subtle.digest('SHA-256', jobKeyBuf)
           const jobId = Array.from(new Uint8Array(jobHashBuf))

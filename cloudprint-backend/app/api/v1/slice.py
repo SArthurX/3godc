@@ -22,6 +22,7 @@ from app.services.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
 from app.services.slicer import (
     slicer_service,
     calculate_price,
+    compute_slicer_config_hash,
     SliceTimeoutError,
     SliceFailedError,
     GcodeParseError,
@@ -158,7 +159,8 @@ async def slice_estimate(
         orientation = "original"
 
     content_hash = hashlib.sha256(content).hexdigest()[:16]
-    job_id = hashlib.sha256(f"{content_hash}_{round(scale, 2)}_{orientation}".encode()).hexdigest()[:12]
+    config_hash = compute_slicer_config_hash()
+    job_id = hashlib.sha256(f"{content_hash}_{round(scale, 2)}_{orientation}_{config_hash}".encode()).hexdigest()[:12]
     safe_name = f"{job_id}.stl"
     stl_path = settings.upload_path / safe_name
 

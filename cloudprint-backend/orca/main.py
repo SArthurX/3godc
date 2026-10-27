@@ -85,12 +85,33 @@ def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
     return weight_g, time_sec
 
 
+import hashlib
+import json
+
+
+def compute_config_hash() -> str:
+    h = hashlib.sha256()
+    for p in [MACHINE_PROFILE, PROCESS_PROFILE, FILAMENT_PROFILE]:
+        if p.exists():
+            try:
+                with open(p, "rb") as f:
+                    data = json.load(f)
+                canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                h.update(canonical)
+            except Exception:
+                h.update(p.name.encode("utf-8"))
+        else:
+            h.update(p.name.encode("utf-8"))
+    return h.hexdigest()[:8]
+
+
 class SliceResponse(BaseModel):
     job_id: str
     model_weight_g: float
     estimated_print_time_sec: int
     estimated_print_time_human: str
     gcode_filename: str
+    config_hash: str = "default"
 
 
 @app.get("/")
@@ -105,14 +126,27 @@ def root():
 
 @app.get("/health")
 def health():
+    cfg_hash = compute_config_hash()
     return {
         "status": "ok",
+        "config_hash": cfg_hash,
+        "filament": FILAMENT_PROFILE.name,
         "orca_bin_exists": Path(ORCA_BIN).exists(),
         "profiles": {
             "machine": MACHINE_PROFILE.exists(),
             "process": PROCESS_PROFILE.exists(),
             "filament": FILAMENT_PROFILE.exists(),
         },
+    }
+
+
+@app.get("/config-hash")
+def get_config_hash():
+    return {
+        "config_hash": compute_config_hash(),
+        "filament": FILAMENT_PROFILE.name,
+        "machine": MACHINE_PROFILE.name,
+        "process": PROCESS_PROFILE.name,
     }
 
 
@@ -215,6 +249,7 @@ async def slice_model(
             estimated_print_time_sec=time_sec,
             estimated_print_time_human=format_time_human(time_sec),
             gcode_filename=target_gcode.name,
+            config_hash=compute_config_hash(),
         )
 
     except HTTPException:

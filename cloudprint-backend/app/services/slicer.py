@@ -30,6 +30,55 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+import hashlib
+import json
+
+
+def compute_slicer_config_hash() -> str:
+    """計算當前使用的 OrcaSlicer 機台、工藝、線材設定檔指紋 (8 碼)。
+    只要更換線材或修改任何切片參數，雜湊即自動更新，杜絕快取誤用舊 G-code。
+    """
+    paths: list[Path] = []
+    if settings.orca_settings_paths:
+        for p in settings.orca_settings_paths.split(";"):
+            if p.strip():
+                paths.append(Path(p.strip()))
+    if settings.orca_filament_path:
+        paths.append(Path(settings.orca_filament_path.strip()))
+
+    if not paths:
+        base_dir = (
+            Path(__file__).parent.parent.parent
+            / "orca"
+            / "datadir"
+            / "user"
+            / "28c5aa3a-2211-45f8-af3e-d834a2596f84"
+            / "_local"
+            / "b6dd285b-9afe-4b14-a3e7-2108cae243c1"
+        )
+        for candidate in [
+            base_dir / "machine" / "Creality Ender-3 V3 KE.json",
+            base_dir / "process" / "0.20mm Standard @Ender-3 V3 KE.json",
+            base_dir / "filament" / "Wellshow PETG Matte @Ender-3 V3 KE.json",
+        ]:
+            if candidate.exists():
+                paths.append(candidate)
+
+    h = hashlib.sha256()
+    for p in paths:
+        if p.exists():
+            try:
+                with open(p, "rb") as f:
+                    data = json.load(f)
+                canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                h.update(canonical)
+            except Exception:
+                h.update(p.name.encode("utf-8"))
+        else:
+            h.update(p.name.encode("utf-8"))
+
+    return h.hexdigest()[:8] or "d8596cf2"
+
 
 # ── 自訂例外 ──────────────────────────────────────
 
