@@ -35,12 +35,12 @@ const isHome = computed(() => route.name === 'home')
           >
             代印服務
           </router-link>
-          <a
-            href="#"
+          <router-link
+            to="/order/search"
             class="text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
           >
             訂單查詢
-          </a>
+          </router-link>
         </nav>
       </div>
     </header>
