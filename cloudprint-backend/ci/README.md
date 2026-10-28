@@ -11,7 +11,6 @@
 將 `/etc/systemd/system/*.service` 軟連結指向本倉庫：
 ```bash
 sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/cloudprint-backend.service /etc/systemd/system/
-sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/go2rtc.service /etc/systemd/system/
 sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/webhook.service /etc/systemd/system/
 ```
 未來只要本機 `git push`：
@@ -19,7 +18,7 @@ sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/webhook.service /etc/systemd/s
 2. `git reset --hard` 更新了 `ci/*.service`，因為是軟連結，systemd 的設定檔會**自動同步更新**。
 3. `deploy.sh` 會自動執行 `systemctl daemon-reload` 並重啟服務，**完全無需手動複製或 SSH 重啟**！
 
-> ⚠️ **注意**：`deploy.sh` 腳本由 `webhook.service` 觸發，因此腳本內只重啟 `cloudprint-backend` 與 `go2rtc`，切勿重啟 `webhook.service` 本身，否則部署進程會被自己殺死。
+> ⚠️ **注意**：`deploy.sh` 腳本由 `webhook.service` 觸發，因此腳本內只重啟 `cloudprint-backend`，切勿重啟 `webhook.service` 本身，否則部署進程會被自己殺死。
 
 ---
 

@@ -12,51 +12,129 @@ const props = defineProps({
   },
 })
 
-const streamStatus = ref('connecting') // 'connecting' | 'live' | 'error'
+// 狀態：'connecting' (連線中) | 'live' (即時串流正常) | 'offline' (鏡頭離線/無訊號)
+const streamStatus = ref('connecting')
+const statusMessage = ref('正在連線機台即時影像…')
 const imgEl = ref(null)
 const isFullscreen = ref(false)
 
+let ws = null
 let reconnectTimer = null
-let reconnectCount = 0
-const MAX_RECONNECTS = 10
+let currentBlobUrl = null
+let isDestroyed = false
 
-// 串流端點網域偵測 (Cloudflare Tunnel 雲端直連)
-const go2rtcHost = computed(() => {
-  if (typeof window !== 'undefined' && window.location.hostname.includes('quantumiceball.com')) {
-    return 'https://cam.quantumiceball.com'
+// WebSocket 串流端點網址偵測
+const wsUrl = computed(() => {
+  if (typeof window === 'undefined') return ''
+  
+  // 雲端正式環境 (Cloudflare Tunnel 直通本機後端)
+  if (window.location.hostname.includes('quantumiceball.com')) {
+    return 'wss://api.quantumiceball.com/api/v1/printer/camera/ws'
   }
-  return 'http://192.168.0.156:1984'
+  
+  // 區域網或本機開發環境
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  // 若為本地前端 dev server (port 5173 / 3000 等)，後端通常在 8000
+  const host = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+    ? '127.0.0.1:8000'
+    : (window.location.port ? `${window.location.hostname}:8000` : window.location.host)
+  
+  return `${protocol}//${host}/api/v1/printer/camera/ws`
 })
 
-// MJPEG 直連 URL (原生 img 硬體直解，0% 樹莓派 CPU 轉碼負擔)
-const streamSrc = computed(() => {
-  return `${go2rtcHost.value}/api/stream.mjpeg?src=printer_cam`
-})
+function connectWebSocket() {
+  if (isDestroyed) return
+  cleanupWebSocket()
 
-function onImgLoad() {
-  streamStatus.value = 'live'
-  reconnectCount = 0
-  clearTimeout(reconnectTimer)
-}
+  const targetUrl = wsUrl.value
+  if (!targetUrl) return
 
-function onImgError() {
-  streamStatus.value = 'error'
-  scheduleReconnect()
+  try {
+    ws = new WebSocket(targetUrl)
+    ws.binaryType = 'arraybuffer'
+
+    ws.onopen = () => {
+      streamStatus.value = 'connecting'
+      statusMessage.value = '已建立連線，等待視訊影格…'
+    }
+
+    ws.onmessage = (event) => {
+      // 處理二進位 JPEG 圖片資料
+      if (event.data instanceof ArrayBuffer) {
+        streamStatus.value = 'live'
+        const blob = new Blob([event.data], { type: 'image/jpeg' })
+        const newUrl = URL.createObjectURL(blob)
+
+        if (imgEl.value) {
+          imgEl.value.src = newUrl
+        }
+
+        // 立即釋放上一張圖片的記憶體，防止前端累積 Memory Leak
+        if (currentBlobUrl) {
+          URL.revokeObjectURL(currentBlobUrl)
+        }
+        currentBlobUrl = newUrl
+      } 
+      // 處理後端推送的狀態訊息 (如鏡頭未開機/未連線)
+      else if (typeof event.data === 'string') {
+        try {
+          const payload = JSON.parse(event.data)
+          if (payload.type === 'status') {
+            if (payload.connected === false) {
+              streamStatus.value = 'offline'
+              statusMessage.value = payload.message || '攝影機未連線或關閉中'
+            } else if (payload.connected === true) {
+              streamStatus.value = 'connecting'
+              statusMessage.value = '訊號接收中…'
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    ws.onerror = () => {
+      if (streamStatus.value !== 'live') {
+        streamStatus.value = 'offline'
+        statusMessage.value = '無法連線至視訊服務，正在自動重連…'
+      }
+    }
+
+    ws.onclose = () => {
+      if (isDestroyed) return
+      if (streamStatus.value !== 'offline') {
+        streamStatus.value = 'offline'
+        statusMessage.value = '視訊訊號中斷，正在自動重連…'
+      }
+      scheduleReconnect()
+    }
+  } catch (err) {
+    streamStatus.value = 'offline'
+    statusMessage.value = '攝影機連線失敗'
+    scheduleReconnect()
+  }
 }
 
 function scheduleReconnect() {
   clearTimeout(reconnectTimer)
-  if (reconnectCount >= MAX_RECONNECTS) return
+  if (isDestroyed) return
 
-  reconnectCount++
-  const delay = Math.min(3000 * reconnectCount, 10000)
   reconnectTimer = setTimeout(() => {
-    streamStatus.value = 'connecting'
-    if (imgEl.value) {
-      // 加上時間戳破壞快取
-      imgEl.value.src = `${streamSrc.value}&_t=${Date.now()}`
-    }
-  }, delay)
+    connectWebSocket()
+  }, 2500)
+}
+
+function cleanupWebSocket() {
+  clearTimeout(reconnectTimer)
+  if (ws) {
+    ws.onopen = null
+    ws.onmessage = null
+    ws.onerror = null
+    ws.onclose = null
+    try {
+      ws.close()
+    } catch (_) {}
+    ws = null
+  }
 }
 
 function toggleFullscreen() {
@@ -80,10 +158,16 @@ onMounted(() => {
   document.addEventListener('fullscreenchange', () => {
     isFullscreen.value = !!document.fullscreenElement
   })
+  connectWebSocket()
 })
 
 onUnmounted(() => {
-  clearTimeout(reconnectTimer)
+  isDestroyed = true
+  cleanupWebSocket()
+  if (currentBlobUrl) {
+    URL.revokeObjectURL(currentBlobUrl)
+    currentBlobUrl = null
+  }
   if (imgEl.value) {
     imgEl.value.src = ''
   }
@@ -104,11 +188,8 @@ onUnmounted(() => {
     <!-- ── 即時串流影像 (原生 <img>，鏡頭倒放上下翻轉 scale-y-[-1]) ── -->
     <img
       ref="imgEl"
-      :src="streamSrc"
       class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 scale-y-[-1]"
       :class="streamStatus === 'live' ? 'opacity-100' : 'opacity-0'"
-      @load="onImgLoad"
-      @error="onImgError"
       alt="列印機即時視訊影像"
       draggable="false"
     />
@@ -125,8 +206,8 @@ onUnmounted(() => {
           <span class="uppercase">訊號連接中...</span>
         </template>
         <template v-else>
-          <span class="w-1.5 h-1.5 rounded-full bg-rose"></span>
-          <span class="uppercase">離線重試中</span>
+          <span class="w-1.5 h-1.5 rounded-full bg-rose/80"></span>
+          <span class="uppercase text-rose/90">離線重試中</span>
         </template>
       </div>
     </div>
@@ -148,22 +229,29 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- ── 載入中 / 錯誤覆蓋層 ──────────────────────────── -->
+    <!-- ── 離線 / 斷線提示畫面 (提示無畫面) ──────────────── -->
     <div
       v-if="streamStatus !== 'live'"
-      class="absolute inset-0 flex flex-col items-center justify-center text-center px-6 pointer-events-none"
+      class="absolute inset-0 flex flex-col items-center justify-center text-center px-6 pointer-events-none bg-charcoal/85 backdrop-blur-xs transition-opacity duration-300"
     >
-      <div class="relative z-10 flex flex-col items-center">
-        <div class="relative mb-3 flex items-center justify-center">
-          <div v-if="streamStatus === 'connecting'" class="w-10 h-10 rounded-full border-2 border-terracotta border-t-transparent animate-spin"></div>
-          <div v-else class="w-10 h-10 rounded-full bg-cream/10 flex items-center justify-center text-rose">
-            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
-              <path stroke-linecap="round" stroke-linejoin="round" d="m15.75 10.5 4.72-4.72a.75.75 0 0 1 1.28.53v11.38a.75.75 0 0 1-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 0 0 2.25-2.25v-9a2.25 2.25 0 0 0-2.25-2.25h-9A2.25 2.25 0 0 0 2.25 7.5v9a2.25 2.25 0 0 0 2.25 2.25Z" />
+      <div class="relative z-10 flex flex-col items-center max-w-xs">
+        <!-- 狀態圖標 -->
+        <div class="relative mb-3.5 flex items-center justify-center">
+          <div v-if="streamStatus === 'connecting'" class="w-12 h-12 rounded-full border-2 border-terracotta border-t-transparent animate-spin"></div>
+          <div v-else class="w-12 h-12 rounded-full bg-cream/5 border border-white/10 flex items-center justify-center text-rose">
+            <!-- 攝影機離線斜線 Icon -->
+            <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="m15.75 10.5 4.72-4.72a.75.75 0 0 1 1.28.53v11.38a.75.75 0 0 1-1.28.53l-4.72-4.72M12 18.75H4.5a2.25 2.25 0 0 1-2.25-2.25V9m12.841 9.091L3 3.75m18 16.5-4.159-4.159m0 0A2.25 2.25 0 0 1 13.5 16.5H9.75m3.75-2.25V7.5a2.25 2.25 0 0 0-2.25-2.25H6.75" />
             </svg>
           </div>
         </div>
-        <p class="text-xs text-cream/70 font-light tracking-wide">
-          {{ streamStatus === 'error' ? '視訊訊號暫時中斷，正在自動重連…' : '正在連線機台即時影像…' }}
+
+        <!-- 標題與說明文字 -->
+        <h3 class="text-sm font-medium text-cream tracking-wide mb-1">
+          {{ streamStatus === 'offline' ? '攝影機未連線' : '正在連接機台影像' }}
+        </h3>
+        <p class="text-xs text-cream/50 font-light tracking-wide leading-relaxed">
+          {{ statusMessage }}
         </p>
       </div>
     </div>

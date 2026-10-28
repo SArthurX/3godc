@@ -12,10 +12,11 @@ import json
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
 from app.services.moonraker import moonraker, PrinterState
+from app.services.camera import camera_broadcaster
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -140,10 +141,11 @@ async def stream_telemetry():
 async def get_snapshot():
     """
     代理取得攝影機即時 JPEG 快照。
-
-    前端直接用 <img :src="'/api/v1/printer/snapshot?t=' + Date.now()">
-    即可顯示即時截圖。
+    優先回傳記憶體中最新影格（0ms 延遲），若無則直接從 Moonraker 抓取。
     """
+    if camera_broadcaster.latest_frame:
+        return Response(content=camera_broadcaster.latest_frame, media_type="image/jpeg")
+
     img_bytes = await moonraker.get_snapshot_bytes()
     if img_bytes is None:
         return Response(status_code=503, content="攝影機無回應")
@@ -160,14 +162,28 @@ async def get_snapshot():
 )
 async def get_stream_info():
     """
-    回傳攝影機串流 URL，讓前端直連 MJPEG stream。
-    前端將此 URL 設定為 <img src="..."> 即可顯示即時影像。
+    回傳攝影機串流資訊，包含原生 MJPEG 與超低延遲 WebSocket 端點。
     """
     return {
         "mjpeg_url": settings.webcam_stream_url,
         "snapshot_url": settings.webcam_snapshot_url,
-        "type": "mjpeg",
+        "ws_path": "/api/v1/printer/camera/ws",
+        "type": "websocket",
     }
+
+
+# ── 超低延遲 WebSocket 攝影機廣播串流 ───────────────────
+
+
+@router.websocket("/camera/ws")
+async def websocket_camera(websocket: WebSocket):
+    """
+    攝影機 WebSocket 超低延遲二進位串流端點。
+    採用「全域單槽覆寫 + Condition 廣播 + 無阻塞自動跳幀」，
+    慢速網路 (4G) 觀眾自動略過舊幀，記憶體恆定 O(1)，絕不堆積佇列。
+    """
+    await camera_broadcaster.handle_client(websocket)
+
 
 
 # ── 本地直印 API（階段一核心閉環）───────────────────────

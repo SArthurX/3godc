@@ -1,0 +1,213 @@
+"""
+CloudPrint Backend — 輕量 WebSocket 攝影機中繼廣播服務 (Camera Stream Broadcaster)
+
+架構特色：
+1. 【二進位標記掃描】：直接在位元組緩衝區尋找 JPEG SOI (0xFF 0xD8) 與 EOI (0xFF 0xD9)，
+   完全不依賴非標準的 HTTP multipart boundary 或 Content-Length 文字標頭，相容各種嵌入式鏡頭。
+2. 【連貫平滑串流 (Smooth FIFO Queue)】：
+   為每位觀眾配置帶有安全上限的定長佇列 (預設 30 幀，約 1~2 秒平滑緩衝)。
+   確保每一影格皆能連貫播放，維持視覺的絲滑流暢度，避免生硬跳幀。
+3. 【滑動溢出保護 (Sliding Window Drop)】：
+   若觀眾端嚴重斷網導致佇列積滿 30 幀，自動滑動擠掉最舊的 1 幀騰出空間，
+   單一客戶端記憶體佔用嚴格鎖定在 ~1.5MB 上限，徹底杜絕 512MB RAM 溢出 (OOM)。
+4. 【按需啟動 (On-Demand)】：
+   有觀眾連入時才與印表機 ustreamer 建立連線；無人觀看時自動斷開休眠，節省頻寬與樹莓派 CPU。
+"""
+
+import asyncio
+import json
+import logging
+from typing import Dict, Optional
+
+import httpx
+from fastapi import WebSocket, WebSocketDisconnect
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+# JPEG 二進位關鍵標記
+JPEG_SOI = b"\xff\xd8"  # Start of Image
+JPEG_EOI = b"\xff\xd9"  # End of Image
+
+# 每個觀眾的流暢平滑緩衝區容量（影格數，約 1~2 秒）
+MAX_QUEUE_FRAMES = 30
+
+
+class CameraBroadcaster:
+    """兼顧影像流暢度與記憶體安全上限的 WebSocket 攝影機廣播器。"""
+
+    def __init__(self):
+        # 每位觀眾的專屬有界佇列：WebSocket -> asyncio.Queue
+        self.subscribers: Dict[WebSocket, asyncio.Queue] = {}
+        self.latest_frame: Optional[bytes] = None
+        self.is_camera_online: bool = False
+        self.status_message: str = "攝影機未連線"
+
+        self._reader_task: Optional[asyncio.Task] = None
+        self._lock = asyncio.Lock()
+
+    async def handle_client(self, websocket: WebSocket):
+        """處理單一客戶端的 WebSocket 生命週期與流暢發送迴圈。"""
+        await websocket.accept()
+
+        # 為該觀眾建立平滑有界佇列
+        client_queue: asyncio.Queue = asyncio.Queue(maxsize=MAX_QUEUE_FRAMES)
+
+        async with self._lock:
+            self.subscribers[websocket] = client_queue
+            active_count = len(self.subscribers)
+            logger.info(f"📹 攝影機觀看者連入 (當前線上: {active_count})")
+
+            # 若有現成最新影格，第一時間放入佇列秒開
+            if self.latest_frame:
+                await client_queue.put(self.latest_frame)
+
+            # 推送目前連線狀態
+            try:
+                await websocket.send_text(
+                    json.dumps({
+                        "type": "status",
+                        "connected": self.is_camera_online,
+                        "message": self.status_message,
+                    })
+                )
+            except Exception:
+                pass
+
+            # 若尚未啟動背景拉流任務，立即按需啟動
+            if self._reader_task is None or self._reader_task.done():
+                self._reader_task = asyncio.create_task(self._upstream_reader_loop())
+
+        # 建立客戶端心跳維持子任務
+        keepalive_task = asyncio.create_task(self._client_keepalive(websocket))
+
+        try:
+            # 流暢連續發送迴圈：幀幀平滑播放
+            while True:
+                frame_data = await client_queue.get()
+                await websocket.send_bytes(frame_data)
+                client_queue.task_done()
+
+        except (WebSocketDisconnect, ConnectionResetError):
+            pass
+        except Exception as e:
+            logger.debug(f"觀看者連線中斷: {e}")
+        finally:
+            keepalive_task.cancel()
+            async with self._lock:
+                self.subscribers.pop(websocket, None)
+                remaining = len(self.subscribers)
+                logger.info(f"📹 攝影機觀看者離開 (剩餘線上: {remaining})")
+
+                # 若所有觀眾皆已離開，休眠上游拉流以節省系統資源
+                if remaining == 0 and self._reader_task and not self._reader_task.done():
+                    self._reader_task.cancel()
+                    self._reader_task = None
+                    self.latest_frame = None
+                    logger.info("💤 所有觀眾離線，攝影機拉流服務休眠")
+
+    async def _client_keepalive(self, websocket: WebSocket):
+        """維持與客戶端的心跳避免中間代理斷線。"""
+        try:
+            while True:
+                msg = await websocket.receive_text()
+                if msg == "ping":
+                    await websocket.send_text("pong")
+        except Exception:
+            pass
+
+    async def _broadcast_status(self, connected: bool, message: str):
+        """狀態變更時通知所有線上觀眾。"""
+        self.is_camera_online = connected
+        self.status_message = message
+        payload = json.dumps({"type": "status", "connected": connected, "message": message})
+
+        async with self._lock:
+            for ws in list(self.subscribers.keys()):
+                try:
+                    await ws.send_text(payload)
+                except Exception:
+                    pass
+
+    async def _dispatch_frame(self, frame: bytes):
+        """將新切出的 JPEG 影格推入每位觀眾的佇列（滑動溢出保護）。"""
+        self.latest_frame = frame
+
+        async with self._lock:
+            for ws, q in list(self.subscribers.items()):
+                # 若佇列已滿（觀眾網路嚴重卡頓），滑動擠掉最舊的一張，騰出空間給新圖
+                if q.full():
+                    try:
+                        q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    q.put_nowait(frame)
+                except asyncio.QueueFull:
+                    pass
+
+    async def _upstream_reader_loop(self):
+        """背景持續從 Moonraker/ustreamer 拉取串流，採用二進位 SOI/EOI 標記掃描。"""
+        logger.info(f"🚀 啟動攝影機上游抓流任務: {settings.webcam_stream_url}")
+
+        while len(self.subscribers) > 0:
+            try:
+                # 建立無讀取逾時的 HTTP 串流客戶端
+                timeout_cfg = httpx.Timeout(connect=5.0, read=None, write=5.0, pool=None)
+                async with httpx.AsyncClient(timeout=timeout_cfg) as client:
+                    async with client.stream("GET", settings.webcam_stream_url) as response:
+                        if response.status_code != 200:
+                            raise ConnectionError(f"攝影機回傳 HTTP {response.status_code}")
+
+                        await self._broadcast_status(True, "攝影機已連線")
+                        logger.info("🟢 攝影機訊號源已連線並開始推流")
+
+                        buffer = bytearray()
+                        # 以 8KB-16KB 為單位持續消化串流
+                        async for chunk in response.aiter_bytes():
+                            if len(self.subscribers) == 0:
+                                break
+
+                            buffer.extend(chunk)
+
+                            # ── 二進位標記掃描 (SOI: 0xFF 0xD8 / EOI: 0xFF 0xD9) ──
+                            while True:
+                                soi = buffer.find(JPEG_SOI)
+                                if soi == -1:
+                                    # 找不到檔頭，丟棄無效資料避免記憶體膨脹
+                                    if len(buffer) > 256 * 1024:
+                                        buffer.clear()
+                                    break
+
+                                eoi = buffer.find(JPEG_EOI, soi)
+                                if eoi == -1:
+                                    # 檔尾尚未接收完整，等待後續 chunk
+                                    break
+
+                                # 提取純淨完整的單張 JPEG 圖檔
+                                frame = bytes(buffer[soi : eoi + 2])
+                                del buffer[: eoi + 2]
+
+                                # ── 分發影格至每位觀眾的流暢平滑佇列 ──
+                                await self._dispatch_frame(frame)
+
+            except asyncio.CancelledError:
+                logger.info("🛑 攝影機串流任務取消")
+                break
+            except Exception as e:
+                logger.warning(f"⚠️ 攝影機連線異常: {e}，3 秒後自動重試...")
+                self.latest_frame = None
+                await self._broadcast_status(False, "攝影機未連線或關閉中")
+
+                try:
+                    await asyncio.sleep(3)
+                except asyncio.CancelledError:
+                    break
+
+        self.latest_frame = None
+        self.is_camera_online = False
+        self.status_message = "攝影機未連線"
+
+
+camera_broadcaster = CameraBroadcaster()
