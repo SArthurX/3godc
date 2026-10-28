@@ -104,6 +104,9 @@ export function useSliceEstimate() {
 
       const response = await fetch('/api/v1/slice-estimate', {
         method: 'POST',
+        headers: {
+          'X-CloudPrint-Client': '1',
+        },
         body: formData,
         signal,
       })

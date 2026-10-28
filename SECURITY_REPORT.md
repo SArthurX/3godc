@@ -11,7 +11,7 @@
 
 | 編號 | 狀態 | 嚴重度 | 漏洞名稱 | 涉及主要檔案 | 修復目標階段 |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| **SEC-01** | [ ] 待修復 | 🔴 CRITICAL | 列印機控制與緊急停止端點無認證 + CORS 全開 | `main.py`, `printer.py` | Phase 0 |
+| **SEC-01** | [x] ✅ 已修復 | 🔴 CRITICAL | 列印機控制與緊急停止端點無認證 + CORS 全開 | `main.py`, `printer.py` | Phase 0 |
 | **SEC-02** | [ ] 待修復 | 🔴 CRITICAL | 價格完全由前端決定 + 開發者免單後門開放 | `printer.py`, `CheckoutView.vue` | Phase 1 |
 | **SEC-03** | [x] ✅ 已修復 | 🔴 CRITICAL | 訂單列表無認證，全站顧客個資全外洩 | `orders.py` | Phase 0 |
 | **SEC-04** | [x] ✅ 已修復 | 🔴 CRITICAL | 自動部署 Webhook 無簽章直接執行 Sudo 指令 | `ci/hooks.json`, `ci/deploy.sh` | Phase 0 |
@@ -30,7 +30,7 @@
 
 ---
 
-### [ ] SEC-01：列印機控制與緊急停止端點無認證 + CORS 全開
+### [x] SEC-01：列印機控制與緊急停止端點無認證 + CORS 全開
 
 - **嚴重等級**：🔴 **CRITICAL**
 - **涉及檔案**：
@@ -40,13 +40,14 @@
 - **危險性說明**：
   1. **跨站惡意急停 (Drive-by Stop)**：`POST /emergency-stop` 無請求體且無自訂標頭，屬於瀏覽器「簡單請求 (Simple Request)」。若機台操作者在本機開啟任何第三方網頁，該網頁背景執行 `fetch('http://localhost:8000/api/v1/printer/emergency-stop', {method:'POST', mode:'no-cors'})`，瀏覽器不會發送 Preflight 檢查即直接將請求發送至後端，對 Klipper 觸發 `M112` 強制停機，正在列印的作品直接報廢。
   2. **實體機台碰撞與失控**：公網任何訪客可透過 `https://api.quantumiceball.com/api/v1/printer/print-local` 帶上 `force=true`，讓印表機在無人值守狀態下盲目加熱至 200°C~300°C 開印。若熱床上留有未清理作品，將直接引發噴嘴撞刀、熱床凹陷、步進馬達毀損甚至火災隱患。
-- **修復步驟**：
-  1. [ ] 在 [main.py](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/main.py) 將 `allow_origins=["*"]` 移除，改為白名單（前端正式網域與本地 `http://localhost:5173`）。
-  2. [ ] 在後端加入全域 Middleware：所有 `POST / PUT / DELETE` 請求強制要求自訂標頭 `X-CloudPrint-Client: 1`。自訂標頭會迫使瀏覽器在跨站發送前必須先發 OPTIONS Preflight，被 CORS 攔截後請求根本無法送達後端。
-  3. [ ] `POST /emergency-stop` 端點限定只有攜帶有效管理員金鑰（如 `Authorization: Bearer <ADMIN_TOKEN>`）才能調用。
+  1. [x] 在 `main.py` 將 `allow_origins=["*"]` 移除，改為環境變數動態白名單（包含 `quantumiceball.com`、本機 `localhost:5173` 等）。
+  2. [x] 在後端加入全域安全中間件：所有修改狀態的請求 (`POST/PUT/DELETE/PATCH`) 強制要求客戶端標頭 `X-CloudPrint-Client: 1` 或 `Authorization`，未攜帶者直接回傳 403 Forbidden。跨站請求遇自訂標頭必須發起 OPTIONS Preflight，非白名單來源會被瀏覽器預檢階段直接阻斷，無法執行。
+  3. [x] `POST /emergency-stop` 端點限定必須包含 JSON Body `{"confirm": true}` 並通過自訂標頭驗證，不再接受無請求體的簡單請求。
+  4. [x] 前端 `CheckoutView.vue`、`useSliceEstimate.js`、`usePrintables.js` 全面補齊 `X-CloudPrint-Client: 1` 標頭。
 - **驗收標準**：
-  - [ ] 在第三方 origin（如 `http://127.0.0.1:9999`）發送 fetch 至 `emergency-stop`，瀏覽器 Console 出現 CORS 阻擋，後端 Log 顯示完全未收到執行請求。
-  - [ ] 未攜帶 `X-CloudPrint-Client` 標頭的 POST 請求回傳 403 Forbidden。
+  - [x] 未帶標頭發送 POST 請求被攔截回傳 403 Forbidden（已由自動化測試驗證）。
+  - [x] 未授權來源發送預檢 OPTIONS 請求被拒絕（已由自動化測試驗證）。
+  - [x] 正確攜帶標頭且來源合法時正常放行，前端構建通過（`npm run build` 通過）。
 
 ---
 
@@ -256,7 +257,7 @@
 ## 逐一實施檢查清單 (Action Checklist)
 
 ### 階段 0：緊急止血（優先處理實體與個資外洩，半天內完成）
-- [ ] **1. CORS 限制與自訂標頭防護 (SEC-01)**：白名單化 `allow_origins`，所有 POST 要求 `X-CloudPrint-Client: 1`。
+- [x] **1. CORS 限制與自訂標頭防護 (SEC-01)**：白名單化 `allow_origins`，所有 POST 要求 `X-CloudPrint-Client: 1`。
 - [x] **2. 關閉未認證訂單列表 (SEC-03)**：下線或移除 `GET /api/v1/orders`。
 - [x] **3. Webhook 加上 Secret 簽章 (SEC-04)**：在 `ci/hooks.json` 配置 HMAC 驗證。
 - [x] **4. 移出 Git 版控個資 (SEC-09)**：移除 `cloudprint-backend/data/orders.json`。

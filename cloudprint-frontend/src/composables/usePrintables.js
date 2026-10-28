@@ -40,7 +40,10 @@ export function usePrintables() {
     try {
       const resp = await fetch('/api/v1/printables/resolve', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CloudPrint-Client': '1',
+        },
         body: JSON.stringify({ url: trimmed }),
       })
       if (!resp.ok) {

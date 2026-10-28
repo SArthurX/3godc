@@ -21,6 +21,22 @@ class Settings(BaseSettings):
     # ── Server ──────────────────────────────────
     port: int = 8000
 
+    # ── 安全與 CORS 白名單 ───────────────────────
+    # 允許跨站請求的來源（逗號分隔）
+    allowed_origins: str = (
+        "https://quantumiceball.com,"
+        "https://api.quantumiceball.com,"
+        "http://localhost:5173,"
+        "http://127.0.0.1:5173,"
+        "http://localhost:3000"
+    )
+    # 管理員金鑰（用於緊急停止與後續管理 API）
+    admin_token: str = ""
+
+    @property
+    def allowed_origins_list(self) -> list[str]:
+        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+
     # ── OrcaSlicer CLI ──────────────────────────
     # 設為 True 時不呼叫真實 OrcaSlicer，回傳模擬數據（開發/測試用）
     mock_slicer: bool = False

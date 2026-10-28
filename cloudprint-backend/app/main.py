@@ -12,7 +12,7 @@ API 文件：
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
@@ -71,14 +71,33 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# ── CORS（MVP 階段允許所有來源）────────────────────
+# ── CORS 白名單 ──────────────────────────────────────
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.allowed_origins_list,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-CloudPrint-Client"],
 )
+
+# ── 安全防禦：自訂標頭驗證（防範跨站簡單請求直接攻擊）───────
+@app.middleware("http")
+async def verify_custom_header(request: Request, call_next):
+    """
+    對所有修改狀態的 HTTP 方法 (POST/PUT/DELETE/PATCH) 要求自訂標頭或 Authorization。
+    瀏覽器發送自訂標頭時強制發起 OPTIONS Preflight，被 CORS 攔截後請求根本無法送達後端。
+    """
+    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        if request.url.path.startswith("/api/"):
+            client_header = request.headers.get("x-cloudprint-client")
+            auth_header = request.headers.get("authorization")
+            if client_header != "1" and not auth_header:
+                return Response(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content='{"error":"FORBIDDEN","detail":"缺少必要的客戶端安全標頭 (X-CloudPrint-Client)。"}',
+                    media_type="application/json",
+                )
+    return await call_next(request)
 
 # ── 壓縮（G-code 預覽檔較大）
 app.add_middleware(GZipMiddleware, minimum_size=1024)

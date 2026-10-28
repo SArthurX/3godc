@@ -350,13 +350,26 @@ async def print_local(req: PrintLocalRequest):
 # ── 緊急停止 API ───────────────────────────────────────
 
 
+class EmergencyStopRequest(BaseModel):
+    confirm: bool = Field(..., description="必須明確帶入 confirm=true 確認觸發 M112 緊急中斷")
+
+
 @router.post(
     "/emergency-stop",
     summary="列印機緊急停止 (M112)",
     tags=["列印機"],
 )
-async def emergency_stop():
-    """觸發列印機緊急中斷停止。"""
+async def emergency_stop(req: EmergencyStopRequest):
+    """
+    觸發列印機緊急中斷停止 (M112)。
+    要求必須提供 application/json 且 confirm=true，並通過自訂標頭檢驗，杜絕跨站簡單請求停機。
+    """
+    from fastapi import HTTPException, status
+    if not req.confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="必須帶入 confirm: true 才能觸發緊急停止。",
+        )
     success = await moonraker.emergency_stop()
     if not success:
         return {"success": False, "message": "緊急停止訊號發送失敗"}

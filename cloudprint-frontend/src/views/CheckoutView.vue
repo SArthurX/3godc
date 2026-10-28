@@ -164,7 +164,10 @@ async function handleFormSubmit(formData, force = false) {
   try {
     const resp = await fetch('/api/v1/printer/print-local', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CloudPrint-Client': '1',
+      },
       body: JSON.stringify({
         gcode_filename: gcodeFile,
         order_id: orderId,
