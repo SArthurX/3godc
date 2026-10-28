@@ -424,6 +424,8 @@ export default {
       const targetUrl = new URL(url.pathname + url.search, backendBase)
       const newHeaders = new Headers(request.headers)
       newHeaders.set('host', targetUrl.host)
+      // 確保所有經由 Worker 代理轉發的請求均附帶客戶端自訂安全標頭，防止快取舊前端被 403 阻擋
+      newHeaders.set('X-CloudPrint-Client', '1')
 
       let orderPayload = null
       if (url.pathname === '/api/v1/printer/print-local' && request.method === 'POST') {
