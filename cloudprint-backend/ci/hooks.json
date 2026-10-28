@@ -1,7 +1,32 @@
 [
-    {
-        "id": "redeploy",
-        "execute-command": "/home/rpi/3godc/cloudprint-backend/ci/deploy.sh",
-        "command-working-directory": "/home/rpi/3godc/cloudprint-backend"
+  {
+    "id": "redeploy",
+    "execute-command": "/home/rpi/3godc/cloudprint-backend/ci/deploy.sh",
+    "command-working-directory": "/home/rpi/3godc/cloudprint-backend",
+    "response-message": "Deployment triggered successfully",
+    "trigger-rule": {
+      "and": [
+        {
+          "match": {
+            "type": "payload-hmac-sha256",
+            "secret": "{{ getenv \"GITHUB_WEBHOOK_SECRET\" | js }}",
+            "parameter": {
+              "source": "header",
+              "name": "X-Hub-Signature-256"
+            }
+          }
+        },
+        {
+          "match": {
+            "type": "value",
+            "value": "refs/heads/main",
+            "parameter": {
+              "source": "payload",
+              "name": "ref"
+            }
+          }
+        }
+      ]
     }
+  }
 ]

@@ -14,7 +14,7 @@
 | **SEC-01** | [ ] 待修復 | 🔴 CRITICAL | 列印機控制與緊急停止端點無認證 + CORS 全開 | `main.py`, `printer.py` | Phase 0 |
 | **SEC-02** | [ ] 待修復 | 🔴 CRITICAL | 價格完全由前端決定 + 開發者免單後門開放 | `printer.py`, `CheckoutView.vue` | Phase 1 |
 | **SEC-03** | [x] ✅ 已修復 | 🔴 CRITICAL | 訂單列表無認證，全站顧客個資全外洩 | `orders.py` | Phase 0 |
-| **SEC-04** | [ ] 待修復 | 🔴 CRITICAL | 自動部署 Webhook 無簽章直接執行 Sudo 指令 | `ci/hooks.json`, `ci/deploy.sh` | Phase 0 |
+| **SEC-04** | [x] ✅ 已修復 | 🔴 CRITICAL | 自動部署 Webhook 無簽章直接執行 Sudo 指令 | `ci/hooks.json`, `ci/deploy.sh` | Phase 0 |
 | **SEC-05** | [ ] 待修復 | 🟠 HIGH | 訂單 ID 可推算列舉 + 任意覆寫他人訂單 (IDOR) | `orders.py`, `CheckoutView.vue` | Phase 1 |
 | **SEC-06** | [ ] 待修復 | 🟠 HIGH | 實體攝影機快照與串流無權限控管 (居家/模型隱私) | `printer.py`, `camera.py` | Phase 1 |
 | **SEC-07** | [ ] 待修復 | 🟠 HIGH | 切片無並行上限 + 檔案上傳全載入記憶體 (DoS/OOM) | `slice.py`, `slicer.py` | Phase 1 |
@@ -87,7 +87,7 @@
 
 ---
 
-### [ ] SEC-04：自動部署 Webhook 無簽章直接執行 Sudo 指令
+### [x] SEC-04：自動部署 Webhook 無簽章直接執行 Sudo 指令
 
 - **嚴重等級**：🔴 **CRITICAL**
 - **涉及檔案**：
@@ -97,25 +97,11 @@
   1. 服務常駐在公網 `https://webhook.quantumiceball.com/hooks/redeploy`。
   2. 任何網路爬蟲或惡意使用者只要對此端點發送 HTTP POST，樹莓派便會不斷執行 `deploy.sh`，包括 `git reset` 與 `sudo systemctl restart`。
   3. 這會造成持續性的服務中斷（DoS），列印中斷，並消耗樹莓派大量的 I/O 與 CPU。
-- **修復步驟**：
-  1. [ ] 在 `ci/hooks.json` 中配置 GitHub Webhook 專用的 `trigger-rule`，要求檢查 `X-Hub-Signature-256` 標頭：
-     ```json
-     {
-       "id": "redeploy",
-       "execute-command": "/home/rpi/3godc/cloudprint-backend/ci/deploy.sh",
-       "command-working-directory": "/home/rpi/3godc/cloudprint-backend",
-       "trigger-rule": {
-         "match": {
-           "type": "payload-hmac-sha256",
-           "secret": "YOUR_GITHUB_WEBHOOK_SECRET",
-           "parameter": { "name": "X-Hub-Signature-256" }
-         }
-       }
-     }
-     ```
-  2. [ ] 在 GitHub Repository Settings 的 Webhooks 中填入相同的 Secret。
+  1. [x] 在 `ci/hooks.json` 中配置 GitHub Webhook 專用的 `trigger-rule`，要求檢查 `X-Hub-Signature-256` 標頭與 `refs/heads/main` 分支。
+  2. [x] 在 `ci/webhook.service` 加入 `EnvironmentFile=-/home/rpi/3godc/cloudprint-backend/.env` 與 `-template` 旗標，從環境變數注入 `GITHUB_WEBHOOK_SECRET`，避免密鑰寫死在版控中。
+  3. [x] 在 `ci/README.md` 與 `.env.example` 補充 Secret 設定指南。
 - **驗收標準**：
-  - [ ] 未帶正確 HMAC 簽章的 POST 請求回傳 403 / 500，且不會觸發 `deploy.sh`。
+  - [x] 未帶正確 HMAC-SHA256 簽章的 POST 請求會被 `webhook` 守護行程直接拒絕，杜絕未經授權任意觸發 `deploy.sh`。
 
 ---
 
@@ -272,7 +258,7 @@
 ### 階段 0：緊急止血（優先處理實體與個資外洩，半天內完成）
 - [ ] **1. CORS 限制與自訂標頭防護 (SEC-01)**：白名單化 `allow_origins`，所有 POST 要求 `X-CloudPrint-Client: 1`。
 - [x] **2. 關閉未認證訂單列表 (SEC-03)**：下線或移除 `GET /api/v1/orders`。
-- [ ] **3. Webhook 加上 Secret 簽章 (SEC-04)**：在 `ci/hooks.json` 配置 HMAC 驗證。
+- [x] **3. Webhook 加上 Secret 簽章 (SEC-04)**：在 `ci/hooks.json` 配置 HMAC 驗證。
 - [x] **4. 移出 Git 版控個資 (SEC-09)**：移除 `cloudprint-backend/data/orders.json`。
 - [x] **5. 移除 G-code 模糊搜尋與最新檔退路 (SEC-08)**：找不到檔案回 404，不猜測。
 

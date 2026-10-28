@@ -44,5 +44,8 @@ bash ci/deploy.sh
 進入 GitHub 專案 `Settings` -> `Webhooks` -> `Add webhook`：
 * **Payload URL**: `https://webhook.quantumiceball.com/hooks/redeploy`
 * **Content type**: `application/json`
+* **Secret**: 設定一組高強度的密碼（並同步寫入樹莓派 `cloudprint-backend/.env` 的 `GITHUB_WEBHOOK_SECRET`）
 * **Which events would you like to trigger this webhook?**: `Just the push event`
 * 點擊 **Add webhook**
+
+> 🛡️ **資安防禦說明**：`hooks.json` 已啟用 `payload-hmac-sha256` 簽章校驗與 `refs/heads/main` 分支檢查。任何未攜帶正確 `X-Hub-Signature-256` 簽章或非 main 分支的請求都會被 `webhook` 服務直接丟棄拒絕，杜絕公網任意觸發重啟攻擊。

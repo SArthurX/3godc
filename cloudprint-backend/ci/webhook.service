@@ -6,7 +6,8 @@ After=network.target
 Type=simple
 User=rpi
 WorkingDirectory=/home/rpi/3godc/cloudprint-backend
-ExecStart=/usr/bin/webhook -hooks /home/rpi/3godc/cloudprint-backend/ci/hooks.json -port 9000 -verbose
+EnvironmentFile=-/home/rpi/3godc/cloudprint-backend/.env
+ExecStart=/usr/bin/webhook -hooks /home/rpi/3godc/cloudprint-backend/ci/hooks.json -template -port 9000 -verbose
 Restart=always
 RestartSec=5
 
