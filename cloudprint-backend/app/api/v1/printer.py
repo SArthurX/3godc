@@ -12,7 +12,7 @@ import json
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect, Query, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
 
 from app.services.moonraker import moonraker, PrinterState
@@ -129,6 +129,37 @@ async def stream_telemetry():
     )
 
 
+# ── 攝影機存取授權校驗 ──────────────────────────────────
+
+
+def verify_camera_access(token: str | None, authorization: str | None = None) -> bool:
+    """
+    驗證攝影機快照與即時串流之存取權限。
+    放行條件：
+    1. 管理員持有合法 admin_token (透過 token 參數或 Authorization Header: Bearer <token>)
+    2. 客戶持有目前系統中已登記訂單之有效 access_token
+    """
+    if not token and not authorization:
+        return False
+
+    # 1. 管理員憑證比對
+    if settings.admin_token:
+        if token == settings.admin_token:
+            return True
+        if authorization:
+            clean_auth = authorization.replace("Bearer ", "").strip()
+            if clean_auth == settings.admin_token:
+                return True
+
+    # 2. 客戶 access_token 比對（需關聯至真實訂單）
+    if token:
+        order = order_store.get_by_token(token)
+        if order:
+            return True
+
+    return False
+
+
 # ── 攝影機快照代理 ────────────────────────────────────
 
 
@@ -138,11 +169,20 @@ async def stream_telemetry():
     tags=["列印機"],
     responses={200: {"content": {"image/jpeg": {}}}},
 )
-async def get_snapshot():
+async def get_snapshot(
+    token: str | None = Query(None, description="訂單 access_token 或管理員 Token"),
+    authorization: str | None = Header(None),
+):
     """
     代理取得攝影機即時 JPEG 快照。
-    優先回傳記憶體中最新影格（0ms 延遲），若無則直接從 Moonraker 抓取。
+    必須出示訂單之 access_token 或管理員憑證。
     """
+    if not verify_camera_access(token, authorization):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="存取攝影機快照需提供有效管理員權杖或訂單之 access_token 憑證。",
+        )
+
     if camera_broadcaster.latest_frame:
         return Response(content=camera_broadcaster.latest_frame, media_type="image/jpeg")
 
@@ -160,10 +200,20 @@ async def get_snapshot():
     summary="取得攝影機串流資訊",
     tags=["列印機"],
 )
-async def get_stream_info():
+async def get_stream_info(
+    token: str | None = Query(None, description="訂單 access_token 或管理員 Token"),
+    authorization: str | None = Header(None),
+):
     """
     回傳攝影機串流資訊，包含原生 MJPEG 與超低延遲 WebSocket 端點。
+    需提供有效授權憑證。
     """
+    if not verify_camera_access(token, authorization):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="查詢攝影機串流端點需提供有效管理員權杖或訂單之 access_token 憑證。",
+        )
+
     return {
         "mjpeg_url": settings.webcam_stream_url,
         "snapshot_url": settings.webcam_snapshot_url,
@@ -176,12 +226,20 @@ async def get_stream_info():
 
 
 @router.websocket("/camera/ws")
-async def websocket_camera(websocket: WebSocket):
+async def websocket_camera(
+    websocket: WebSocket,
+    token: str | None = Query(None),
+):
     """
     攝影機 WebSocket 超低延遲二進位串流端點。
-    採用「全域單槽覆寫 + Condition 廣播 + 無阻塞自動跳幀」，
-    慢速網路 (4G) 觀眾自動略過舊幀，記憶體恆定 O(1)，絕不堆積佇列。
+    連線前嚴格驗證訂單 access_token 或管理員 Token，未授權者立即拒絕連線 (WS 1008)。
     """
+    auth_header = websocket.headers.get("authorization")
+    client_token = token or websocket.query_params.get("token")
+    if not verify_camera_access(client_token, auth_header):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized camera access")
+        return
+
     await camera_broadcaster.handle_client(websocket)
 
 

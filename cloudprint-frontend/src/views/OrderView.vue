@@ -41,6 +41,7 @@ const orderProgress = computed(() => {
 const nozzleTemp = computed(() => telemetry.value.nozzle_temp || orderData.value?.nozzleTemp || 0)
 const bedTemp = computed(() => telemetry.value.bed_temp || orderData.value?.bedTemp || 0)
 const streamUrl = computed(() => telemetry.value.stream_url || '')
+const orderToken = computed(() => orderData.value?.access_token || route.query.token || '')
 
 // Helper to construct realistic artisan mock order
 function generateMockOrder(id) {
@@ -397,7 +398,7 @@ onUnmounted(() => {
               <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">機台監控視角</span>
               <span class="text-[11px] text-light-gray tracking-wide">每 5 秒同步遙測訊號</span>
             </div>
-            <LiveStream :status="orderStatus" :stream-url="streamUrl" />
+            <LiveStream :status="orderStatus" :stream-url="streamUrl" :token="orderToken" />
           </div>
 
           <!-- Printer Status Component -->

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 
 const props = defineProps({
   streamUrl: {
@@ -9,6 +9,10 @@ const props = defineProps({
   status: {
     type: String,
     default: 'printing',
+  },
+  token: {
+    type: String,
+    default: '',
   },
 })
 
@@ -26,21 +30,34 @@ let isDestroyed = false
 // WebSocket 串流端點網址偵測
 const wsUrl = computed(() => {
   if (typeof window === 'undefined') return ''
-  
+  const queryStr = props.token ? `?token=${encodeURIComponent(props.token)}` : ''
+
   // 雲端正式環境 (Cloudflare Tunnel 直通本機後端)
   if (window.location.hostname.includes('quantumiceball.com')) {
-    return 'wss://api.quantumiceball.com/api/v1/printer/camera/ws'
+    return `wss://api.quantumiceball.com/api/v1/printer/camera/ws${queryStr}`
   }
-  
+
   // 區域網或本機開發環境
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   // 若為本地前端 dev server (port 5173 / 3000 等)，後端通常在 8000
-  const host = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-    ? '127.0.0.1:8000'
-    : (window.location.port ? `${window.location.hostname}:8000` : window.location.host)
-  
-  return `${protocol}//${host}/api/v1/printer/camera/ws`
+  const host =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+      ? '127.0.0.1:8000'
+      : window.location.port
+        ? `${window.location.hostname}:8000`
+        : window.location.host
+
+  return `${protocol}//${host}/api/v1/printer/camera/ws${queryStr}`
 })
+
+watch(
+  () => props.token,
+  (newTok) => {
+    if (newTok) {
+      connectWebSocket()
+    }
+  }
+)
 
 function connectWebSocket() {
   if (isDestroyed) return
