@@ -298,6 +298,11 @@ class SlicerService:
 
     def __init__(self) -> None:
         self._cache: dict[str, SliceResult] = {}
+        # 限制本機同時並行執行的 OrcaSlicer 密集計算上限為 2 個行程
+        # 避免 CPU/RAM 100% 導致樹莓派 Klipper 步進計時器斷訊 ("Timer too close")
+        self._real_slice_semaphore = asyncio.Semaphore(2)
+        # 限制遠端 Cloud Run 同時呼叫並行上限為 5（保護遠端帳單與防護請求風暴）
+        self._remote_slice_semaphore = asyncio.Semaphore(5)
 
     def get_cached(self, job_id: str) -> SliceResult | None:
         """檢查記憶體或本地磁碟是否已有切片結果。"""
@@ -411,141 +416,143 @@ class SlicerService:
         )
 
     async def _run_remote_slice(self, stl_path: Path, orientation: str = "original") -> SliceResult:
-        """呼叫遠端 OrcaSlicer 雲端微服務執行切片。"""
-        logger.info(f"🌐 呼叫遠端切片伺服器: {settings.remote_slicer_url} (擺放策略: {orientation})")
-        try:
-            async with httpx.AsyncClient(timeout=float(settings.slice_timeout_sec)) as client:
-                with open(stl_path, "rb") as f:
-                    files = {"file": (stl_path.name, f, "application/octet-stream")}
-                    data = {"orientation": orientation}
-                    resp = await client.post(settings.remote_slicer_url, files=files, data=data)
+        """呼叫遠端 OrcaSlicer 雲端微服務執行切片（透過 Semaphore 限制並行防刷）。"""
+        async with self._remote_slice_semaphore:
+            logger.info(f"🌐 呼叫遠端切片伺服器: {settings.remote_slicer_url} (擺放策略: {orientation})")
+            try:
+                async with httpx.AsyncClient(timeout=float(settings.slice_timeout_sec)) as client:
+                    with open(stl_path, "rb") as f:
+                        files = {"file": (stl_path.name, f, "application/octet-stream")}
+                        data = {"orientation": orientation}
+                        resp = await client.post(settings.remote_slicer_url, files=files, data=data)
 
-                if resp.status_code == 504:
-                    raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
+                    if resp.status_code == 504:
+                        raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
 
-                if resp.status_code != 200:
-                    err_detail = resp.text
-                    try:
-                        err_detail = resp.json().get("detail", err_detail)
-                    except Exception:
-                        pass
-                    raise SliceFailedError(f"遠端切片失敗: {err_detail}", stderr=err_detail)
+                    if resp.status_code != 200:
+                        err_detail = resp.text
+                        try:
+                            err_detail = resp.json().get("detail", err_detail)
+                        except Exception:
+                            pass
+                        raise SliceFailedError(f"遠端切片失敗: {err_detail}", stderr=err_detail)
 
-                data = resp.json()
-                weight_g = float(data.get("model_weight_g", 0.0))
-                time_sec = int(data.get("estimated_print_time_sec", 0))
-                time_human = data.get("estimated_print_time_human") or format_time_human(time_sec)
+                    data = resp.json()
+                    weight_g = float(data.get("model_weight_g", 0.0))
+                    time_sec = int(data.get("estimated_print_time_sec", 0))
+                    time_human = data.get("estimated_print_time_human") or format_time_human(time_sec)
 
-                # 下載遠端切片產出的 G-code 到本地 gcodes/ 目錄（供「切片預覽」與「Moonraker 列印」使用）
-                local_gcode = settings.gcode_path / f"{stl_path.stem}.gcode"
-                remote_job_id = data.get("job_id")
-                if remote_job_id:
-                    try:
-                        base_url = settings.remote_slicer_url.rstrip("/")
-                        if base_url.endswith("/slice"):
-                            base_url = base_url[:-6]
-                        download_url = f"{base_url}/download/{remote_job_id}"
-                        gcode_resp = await client.get(download_url)
-                        if gcode_resp.status_code == 200:
-                            settings.gcode_path.mkdir(parents=True, exist_ok=True)
-                            local_gcode.write_bytes(gcode_resp.content)
-                            logger.info(f"💾 已從雲端下載 G-code: {local_gcode.name} ({len(gcode_resp.content)/1024:.1f} KB)")
-                        else:
-                            logger.warning(f"⚠️ 下載遠端 G-code 失敗: HTTP {gcode_resp.status_code}")
-                    except Exception as e:
-                        logger.warning(f"⚠️ 下載遠端 G-code 失敗（不影響估價）: {e}")
+                    # 下載遠端切片產出的 G-code 到本地 gcodes/ 目錄（供「切片預覽」與「Moonraker 列印」使用）
+                    local_gcode = settings.gcode_path / f"{stl_path.stem}.gcode"
+                    remote_job_id = data.get("job_id")
+                    if remote_job_id:
+                        try:
+                            base_url = settings.remote_slicer_url.rstrip("/")
+                            if base_url.endswith("/slice"):
+                                base_url = base_url[:-6]
+                            download_url = f"{base_url}/download/{remote_job_id}"
+                            gcode_resp = await client.get(download_url)
+                            if gcode_resp.status_code == 200:
+                                settings.gcode_path.mkdir(parents=True, exist_ok=True)
+                                local_gcode.write_bytes(gcode_resp.content)
+                                logger.info(f"💾 已從雲端下載 G-code: {local_gcode.name} ({len(gcode_resp.content)/1024:.1f} KB)")
+                            else:
+                                logger.warning(f"⚠️ 下載遠端 G-code 失敗: HTTP {gcode_resp.status_code}")
+                        except Exception as e:
+                            logger.warning(f"⚠️ 下載遠端 G-code 失敗（不影響估價）: {e}")
 
-                return SliceResult(
-                    weight_g=weight_g,
-                    print_time_sec=time_sec,
-                    print_time_human=time_human,
-                    gcode_path=local_gcode if local_gcode.exists() else None,
-                    remote_job_id=remote_job_id,
-                )
-        except httpx.TimeoutException:
-            raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
-        except httpx.RequestError as e:
-            raise SliceFailedError(f"無法連線至遠端切片伺服器: {e}")
+                    return SliceResult(
+                        weight_g=weight_g,
+                        print_time_sec=time_sec,
+                        print_time_human=time_human,
+                        gcode_path=local_gcode if local_gcode.exists() else None,
+                        remote_job_id=remote_job_id,
+                    )
+            except httpx.TimeoutException:
+                raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
+            except httpx.RequestError as e:
+                raise SliceFailedError(f"無法連線至遠端切片伺服器: {e}")
 
     async def _run_real_slice(self, stl_path: Path, orientation: str = "original") -> SliceResult:
-        """呼叫真實 OrcaSlicer CLI 執行切片。"""
-        # 確保 gcode 輸出目錄存在
-        output_dir = settings.gcode_path
-        output_dir.mkdir(parents=True, exist_ok=True)
+        """呼叫真實 OrcaSlicer CLI 執行切片（透過 Semaphore 限制並行上限以防止 CPU 耗盡）。"""
+        async with self._real_slice_semaphore:
+            # 確保 gcode 輸出目錄存在
+            output_dir = settings.gcode_path
+            output_dir.mkdir(parents=True, exist_ok=True)
 
-        # 組裝 CLI 指令
-        cmd = self._build_command(stl_path, output_dir, orientation=orientation)
-        logger.info(f"🔧 執行 OrcaSlicer: {' '.join(cmd)}")
+            # 組裝 CLI 指令
+            cmd = self._build_command(stl_path, output_dir, orientation=orientation)
+            logger.info(f"🔧 執行 OrcaSlicer: {' '.join(cmd)}")
 
-        try:
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(),
-                timeout=settings.slice_timeout_sec,
-            )
-
-        except asyncio.TimeoutError:
-            # 超時時強制終止子程序
             try:
-                process.kill()
-                await process.wait()
-            except ProcessLookupError:
-                pass
-            raise SliceTimeoutError(
-                f"切片超時：超過 {settings.slice_timeout_sec} 秒。"
-                "模型可能過於複雜，請嘗試簡化後重新上傳。"
+                process = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(),
+                    timeout=settings.slice_timeout_sec,
+                )
+
+            except asyncio.TimeoutError:
+                # 超時時強制終止子程序
+                try:
+                    process.kill()
+                    await process.wait()
+                except ProcessLookupError:
+                    pass
+                raise SliceTimeoutError(
+                    f"切片超時：超過 {settings.slice_timeout_sec} 秒。"
+                    "模型可能過於複雜，請嘗試簡化後重新上傳。"
+                )
+            except FileNotFoundError:
+                raise SliceFailedError(
+                    f"找不到 OrcaSlicer 執行檔: {settings.orca_slicer_path}。"
+                    "請確認 ORCA_SLICER_PATH 環境變數設定正確。"
+                )
+
+            # 檢查結束碼
+            if process.returncode != 0:
+                stderr_text = (
+                    stderr.decode("utf-8", errors="replace").strip()
+                    + "\n"
+                    + stdout.decode("utf-8", errors="replace").strip()
+                ).strip()
+                logger.error(f"OrcaSlicer 錯誤 (exit={process.returncode}): {stderr_text}")
+                raise SliceFailedError(
+                    f"OrcaSlicer 切片失敗 (exit code: {process.returncode})。"
+                    "STL 檔案可能損毀或包含不支援的幾何結構。",
+                    stderr=stderr_text,
+                )
+
+            # 找到產出的 gcode 檔案
+            gcode_path = self._find_gcode(output_dir, stl_path)
+
+            # 為了 Moonraker 端容易辨識且避免 plate_1.gcode 被覆寫，複製為專屬檔名
+            named_gcode = output_dir / f"{stl_path.stem}.gcode"
+            if gcode_path != named_gcode and gcode_path.exists():
+                try:
+                    import shutil
+                    shutil.copy2(gcode_path, named_gcode)
+                    gcode_path = named_gcode
+                except Exception as e:
+                    logger.warning(f"複製命名 gcode 失敗，保留原路徑: {e}")
+
+            # 解析 gcode metadata
+            weight_g, print_time_sec = parse_gcode_metadata(gcode_path)
+
+            logger.info(
+                f"✅ 切片完成: {weight_g}g, {format_time_human(print_time_sec)}, 檔案: {gcode_path.name}"
             )
-        except FileNotFoundError:
-            raise SliceFailedError(
-                f"找不到 OrcaSlicer 執行檔: {settings.orca_slicer_path}。"
-                "請確認 ORCA_SLICER_PATH 環境變數設定正確。"
+
+            return SliceResult(
+                weight_g=weight_g,
+                print_time_sec=print_time_sec,
+                print_time_human=format_time_human(print_time_sec),
+                gcode_path=gcode_path,
             )
-
-        # 檢查結束碼
-        if process.returncode != 0:
-            stderr_text = (
-                stderr.decode("utf-8", errors="replace").strip()
-                + "\n"
-                + stdout.decode("utf-8", errors="replace").strip()
-            ).strip()
-            logger.error(f"OrcaSlicer 錯誤 (exit={process.returncode}): {stderr_text}")
-            raise SliceFailedError(
-                f"OrcaSlicer 切片失敗 (exit code: {process.returncode})。"
-                "STL 檔案可能損毀或包含不支援的幾何結構。",
-                stderr=stderr_text,
-            )
-
-        # 找到產出的 gcode 檔案
-        gcode_path = self._find_gcode(output_dir, stl_path)
-
-        # 為了 Moonraker 端容易辨識且避免 plate_1.gcode 被覆寫，複製為專屬檔名
-        named_gcode = output_dir / f"{stl_path.stem}.gcode"
-        if gcode_path != named_gcode and gcode_path.exists():
-            try:
-                import shutil
-                shutil.copy2(gcode_path, named_gcode)
-                gcode_path = named_gcode
-            except Exception as e:
-                logger.warning(f"複製命名 gcode 失敗，保留原路徑: {e}")
-
-        # 解析 gcode metadata
-        weight_g, print_time_sec = parse_gcode_metadata(gcode_path)
-
-        logger.info(
-            f"✅ 切片完成: {weight_g}g, {format_time_human(print_time_sec)}, 檔案: {gcode_path.name}"
-        )
-
-        return SliceResult(
-            weight_g=weight_g,
-            print_time_sec=print_time_sec,
-            print_time_human=format_time_human(print_time_sec),
-            gcode_path=gcode_path,
-        )
 
     def _build_command(self, stl_path: Path, output_dir: Path, orientation: str = "original") -> list[str]:
         """組裝 OrcaSlicer CLI 指令。

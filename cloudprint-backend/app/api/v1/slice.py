@@ -96,11 +96,35 @@ async def slice_estimate(
             },
         )
 
-    # ── 2. 讀取並驗證檔案大小 ────────────────────
+    # ── 2. 分塊流式讀取並驗證檔案大小（防止惡意大檔案造成記憶體溢出 OOM）────
+    chunk_size = 1024 * 1024  # 1MB chunk
+    max_bytes = settings.max_upload_bytes
+    total_bytes = 0
+    chunks = []
+
     try:
-        content = await file.read()
+        while True:
+            chunk = await file.read(chunk_size)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                chunks.clear()
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail={
+                        "error": "FILE_TOO_LARGE",
+                        "detail": (
+                            f"檔案大小超過上限 {settings.max_upload_size_mb}MB。"
+                        ),
+                    },
+                )
+            chunks.append(chunk)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"讀取上傳檔案失敗: {e}")
+        chunks.clear()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
@@ -109,19 +133,7 @@ async def slice_estimate(
             },
         )
 
-    if len(content) > settings.max_upload_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail={
-                "error": "FILE_TOO_LARGE",
-                "detail": (
-                    f"檔案大小 {len(content) / 1024 / 1024:.1f}MB "
-                    f"超過上限 {settings.max_upload_size_mb}MB。"
-                ),
-            },
-        )
-
-    if len(content) == 0:
+    if total_bytes == 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
@@ -129,6 +141,9 @@ async def slice_estimate(
                 "detail": "上傳的檔案為空，請重新選擇檔案。",
             },
         )
+
+    content = b"".join(chunks)
+    chunks.clear()
 
     # ── 2.1 如果是 .3mf，萃取為純幾何 Binary STL ─────
     if lower_name.endswith(".3mf") and content.startswith(b"PK\x03\x04"):
