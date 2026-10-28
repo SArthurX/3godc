@@ -11,6 +11,8 @@ const router = useRouter()
 
 // ── 訂單與 UI 狀態 ────────────────────────────────────
 const searchQuery = ref('')
+const searchPhone = ref('')
+const searchError = ref('')
 const hasOrderData = ref(false)
 const orderData = ref(null)
 const orderQueuePos = ref(0)
@@ -86,19 +88,24 @@ function generateMockOrder(id) {
 // 檢查訂單資料：優先 sessionStorage，若無則非同步請求後端 API
 async function checkOrderSource() {
   const currentId = route.params.id
+  const token = route.query.token
+  const phone = route.query.phone
 
   // If route is explicitly 'search', force search form view
   if (currentId === 'search') {
     hasOrderData.value = false
     orderData.value = null
     searchQuery.value = ''
+    searchPhone.value = ''
+    searchError.value = ''
     return
   }
 
   // 1. 優先從 sessionStorage 讀取
   const storedById = currentId ? sessionStorage.getItem(`order_${currentId}`) : null
+  const storedByToken = token ? sessionStorage.getItem(`order_${token}`) : null
   const storedGeneral = sessionStorage.getItem('cloudprint_order')
-  const raw = storedById || storedGeneral
+  const raw = storedById || storedByToken || storedGeneral
 
   if (raw) {
     try {
@@ -115,13 +122,20 @@ async function checkOrderSource() {
   // 2. 若有特定 ID 且 sessionStorage 沒有，嘗試從後端 API 取得
   if (currentId && currentId !== 'search') {
     try {
-      const resp = await fetch(`/api/v1/orders/${currentId}`)
+      const params = new URLSearchParams()
+      if (token) params.set('token', token)
+      if (phone) params.set('phone', phone)
+      const q = params.toString() ? `?${params.toString()}` : ''
+      const resp = await fetch(`/api/v1/orders/${currentId}${q}`)
       if (resp.ok) {
         const data = await resp.json()
         orderData.value = data
         hasOrderData.value = true
         orderQueuePos.value = 0
         return
+      } else if (resp.status === 403) {
+        const err = await resp.json().catch(() => ({}))
+        searchError.value = err.detail || '查詢此訂單需提供正確的存取權杖 (access_token) 或訂單聯絡電話。'
       }
     } catch (e) {
       console.warn('從後端載入訂單失敗:', e)
@@ -138,37 +152,47 @@ async function checkOrderSource() {
 
 // Search / Load Order handler
 async function handleSearch(customId) {
-  const targetId = (customId || searchQuery.value || 'CP-20261017-0842').trim()
+  searchError.value = ''
+  const targetId = (customId || searchQuery.value || '').trim()
+  if (!targetId) return
+
+  const params = new URLSearchParams()
+  if (route.query.token) params.set('token', route.query.token)
+  if (searchPhone.value.trim()) params.set('phone', searchPhone.value.trim())
+  const q = params.toString() ? `?${params.toString()}` : ''
 
   // 嘗試從後端 API 查詢
   try {
-    const resp = await fetch(`/api/v1/orders/${targetId}`)
+    const resp = await fetch(`/api/v1/orders/${targetId}${q}`)
     if (resp.ok) {
       const data = await resp.json()
       orderData.value = data
       hasOrderData.value = true
       sessionStorage.setItem(`order_${targetId}`, JSON.stringify(data))
-      if (route.params.id !== targetId) {
-        router.push(`/order/${targetId}`)
-      }
+      router.push(`/order/${targetId}${q}`)
+      return
+    } else if (resp.status === 403) {
+      const err = await resp.json().catch(() => ({}))
+      searchError.value = err.detail || '查詢此訂單需提供正確的存取權杖 (access_token) 或訂單聯絡電話。'
       return
     }
   } catch (e) {
     // 忽略後端未找到
   }
 
-  // 回退至產生演示訂單
-  const newOrder = generateMockOrder(targetId)
-  sessionStorage.setItem('cloudprint_order', JSON.stringify(newOrder))
-  sessionStorage.setItem(`order_${targetId}`, JSON.stringify(newOrder))
-
-  orderData.value = newOrder
-  hasOrderData.value = true
-  orderQueuePos.value = newOrder.queuePosition ?? 0
-
-  if (route.params.id !== targetId) {
+  // 若為示範訂單
+  if (targetId === 'CP-20261017-0842') {
+    const newOrder = generateMockOrder(targetId)
+    sessionStorage.setItem('cloudprint_order', JSON.stringify(newOrder))
+    sessionStorage.setItem(`order_${targetId}`, JSON.stringify(newOrder))
+    orderData.value = newOrder
+    hasOrderData.value = true
+    orderQueuePos.value = newOrder.queuePosition ?? 0
     router.push(`/order/${targetId}`)
+    return
   }
+
+  searchError.value = '查無此訂單或身分驗證未通過，請確認訂單編號或手機號碼。'
 }
 
 // Reset to search form
@@ -240,15 +264,31 @@ onUnmounted(() => {
         <form @submit.prevent="handleSearch()" class="space-y-4">
           <div class="relative text-left">
             <label class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2 font-body">
-              訂單編號 (Order ID)
+              訂單編號或存取代碼 (Order ID / Access Token)
             </label>
             <input
               v-model="searchQuery"
               type="text"
-              placeholder="輸入訂單編號"
+              placeholder="例如 CP20261029-xxxx 或專屬 Access Token"
               class="w-full border border-clay rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta transition-colors text-sm font-body tracking-wider"
               required
             />
+          </div>
+
+          <div class="relative text-left">
+            <label class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2 font-body">
+              訂購人手機號碼 (輔助驗證)
+            </label>
+            <input
+              v-model="searchPhone"
+              type="tel"
+              placeholder="訂單聯絡手機（例：0912345678）"
+              class="w-full border border-clay rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta transition-colors text-sm font-body tracking-wider"
+            />
+          </div>
+
+          <div v-if="searchError" class="p-3 bg-rose/10 border border-rose/30 rounded text-xs text-rose text-left">
+            {{ searchError }}
           </div>
 
           <button

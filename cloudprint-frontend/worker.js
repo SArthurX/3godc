@@ -309,30 +309,68 @@ export default {
       const orderId = url.pathname.split('/').pop()
       if (orderId) {
         try {
+          // 嘗試向樹莓派取得 Moonraker 即時進度與溫度 (若樹莓派離線則回傳 D1 基礎結構)
+          let enriched = null
+          if (env.TUNNEL_BACKEND_URL) {
+            try {
+              const targetUrl = new URL(url.pathname + url.search, env.TUNNEL_BACKEND_URL)
+              const rpiResp = await fetch(targetUrl.toString(), {
+                headers: { host: targetUrl.host },
+                signal: AbortSignal.timeout(3000),
+              })
+              if (rpiResp.status === 403) {
+                return rpiResp
+              }
+              if (rpiResp.ok) {
+                enriched = await rpiResp.json()
+              }
+            } catch (_) {}
+          }
+
+          if (enriched) {
+            return new Response(JSON.stringify(enriched), {
+              headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+            })
+          }
+
           const row = await env.DB.prepare('SELECT * FROM orders WHERE order_id = ?').bind(orderId).first()
           if (row) {
-            // 嘗試向樹莓派取得 Moonraker 即時進度與溫度 (若樹莓派離線則回傳 D1 基礎結構)
-            let enriched = null
-            if (env.TUNNEL_BACKEND_URL) {
-              try {
-                const targetUrl = new URL(url.pathname, env.TUNNEL_BACKEND_URL)
-                const rpiResp = await fetch(targetUrl.toString(), {
-                  headers: { host: targetUrl.host },
-                  signal: AbortSignal.timeout(3000),
-                })
-                if (rpiResp.ok) {
-                  enriched = await rpiResp.json()
-                }
-              } catch (_) {}
+            // 驗證 access_token 或電話
+            const reqToken = url.searchParams.get('token')
+            const reqPhone = url.searchParams.get('phone')?.replace(/\D/g, '')
+            let d1Raw = null
+            try {
+              d1Raw = JSON.parse(row.raw_order_json || '{}')
+            } catch (_) {}
+            const expectedToken = d1Raw?.access_token
+            const storedPhone = (row.customer_phone || '').replace(/\D/g, '')
+
+            const isAuthed =
+              (reqToken && expectedToken && reqToken === expectedToken) ||
+              (reqPhone && storedPhone && reqPhone === storedPhone)
+
+            if (!isAuthed) {
+              return new Response(
+                JSON.stringify({ detail: '查詢此訂單詳情需提供專屬存取權杖 (access_token) 或訂單聯絡電話進行身分驗證。' }),
+                { status: 403, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+              )
             }
 
-            if (enriched) {
-              return new Response(JSON.stringify(enriched), {
-                headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
-              })
+            const maskPhone = (p) => {
+              const d = (p || '').replace(/\D/g, '')
+              return d.length >= 10 ? `${d.slice(0, 4)}-***-${d.slice(-3)}` : '***'
+            }
+            const maskName = (n) => {
+              if (!n) return ''
+              return n.length <= 1 ? n : n.length === 2 ? n[0] + '*' : n[0] + '*'.repeat(n.length - 2) + n[n.length - 1]
+            }
+            const maskEmail = (e) => {
+              if (!e || !e.includes('@')) return ''
+              const [local, dom] = e.split('@')
+              return (local.length <= 2 ? local[0] + '*' : local[0] + '***' + local.slice(-1)) + '@' + dom
             }
 
-            // 樹莓派離線時，直接回傳 D1 儲存的歷史訂單
+            // 樹莓派離線時，回傳 D1 儲存並去識別化後的訂單
             return new Response(
               JSON.stringify({
                 id: row.order_id,
@@ -342,9 +380,9 @@ export default {
                 filename: `${row.job_id}.gcode`,
                 created_at: row.created_at,
                 customer: {
-                  name: row.customer_name || '顧客',
-                  phone: row.customer_phone || '',
-                  email: row.customer_email || '',
+                  name: maskName(row.customer_name || '顧客'),
+                  phone: maskPhone(row.customer_phone || ''),
+                  email: maskEmail(row.customer_email || ''),
                 },
                 shipping: {
                   method: row.shipping_method || '7-ELEVEN 門市取貨',

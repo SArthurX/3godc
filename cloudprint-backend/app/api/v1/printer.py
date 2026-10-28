@@ -191,6 +191,7 @@ async def websocket_camera(websocket: WebSocket):
 
 from pydantic import BaseModel, Field
 import re
+import secrets
 from pathlib import Path
 from app.services.orders import order_store
 from app.services.slicer import calculate_price, parse_gcode_metadata, slicer_service
@@ -345,10 +346,19 @@ async def print_local(req: PrintLocalRequest):
     final_total = max(raw_ship, calculated_total - discount_amount)
 
     now = datetime.now()
-    order_id = req.order_id or f"CP{now.strftime('%Y%m%d')}{now.strftime('%H%M%S')[-3:]}"
+    if req.order_id and order_store.exists(req.order_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"訂單編號 '{req.order_id}' 已存在，無法重複建立或覆蓋已有訂單。",
+        )
+
+    order_id = req.order_id or f"CP{now.strftime('%Y%m%d')}-{secrets.token_hex(2)}"
+    access_token = secrets.token_urlsafe(24)
+
     order_record = {
         "id": order_id,
         "orderId": order_id,
+        "access_token": access_token,
         "status": "printing",
         "progress": 0,
         "filename": target_path.name,
@@ -372,11 +382,20 @@ async def print_local(req: PrintLocalRequest):
             "total": final_total,
         },
     }
-    order_store.create(order_record)
+
+    try:
+        order_store.create(order_record)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e),
+        )
 
     return {
         "success": True,
         "order_id": order_id,
+        "access_token": access_token,
+        "tracking_url": f"/order/{order_id}?token={access_token}",
         "filename": target_path.name,
         "message": f"檔案 {target_path.name} 已成功發送至 Ender-3 V3 KE，機台已開始運作！",
         "printer_state": "printing",

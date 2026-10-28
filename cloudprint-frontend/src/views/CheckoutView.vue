@@ -159,6 +159,7 @@ async function handleFormSubmit(formData, force = false) {
   }
 
   // 1. 呼叫後端本地直印 API
+  let printResult = null
   try {
     const resp = await fetch('/api/v1/printer/print-local', {
       method: 'POST',
@@ -186,7 +187,7 @@ async function handleFormSubmit(formData, force = false) {
       return
     }
 
-    const printResult = await resp.json().catch(() => ({}))
+    printResult = await resp.json().catch(() => ({}))
   } catch (err) {
     console.warn('呼叫本地開印 API 失敗:', err)
     submitError.value = '無法連線到本地後端伺服器 (http://localhost:8000)，請確認後端運行中。'
@@ -194,12 +195,17 @@ async function handleFormSubmit(formData, force = false) {
     return
   }
 
-  // 2. 構建訂單資料（以伺服器端回傳之權威計價為準）
+  // 2. 構建訂單資料（以伺服器端回傳之權威計價與身分代碼為準）
   const isMyship = formData.shippingMethod === 'myship'
+  const finalOrderId = printResult?.order_id || orderId
+  const accessToken = printResult?.access_token || null
+  const trackingUrl = printResult?.tracking_url || `/order/${finalOrderId}${accessToken ? '?token=' + accessToken : ''}`
 
   const orderData = {
-    orderId,
-    id: orderId,
+    orderId: finalOrderId,
+    id: finalOrderId,
+    access_token: accessToken,
+    tracking_url: trackingUrl,
     createdAt: new Date().toLocaleDateString('zh-TW', {
       year: 'numeric',
       month: 'long',
@@ -235,12 +241,12 @@ async function handleFormSubmit(formData, force = false) {
       estimatedTime: time,
     },
     pricing: {
-      materialCost: materialCost.value,
+      materialCost: printResult?.pricing?.material_cost ?? materialCost.value,
       craftServiceCost: craftHandlingFee.value,
-      shippingCost: shippingFee.value,
-      discount: discountAmount.value,
-      coupon_code: appliedCoupon.value ? appliedCoupon.value.code : null,
-      total: finalTotal.value,
+      shippingCost: printResult?.pricing?.shipping_cost ?? shippingFee.value,
+      discount: printResult?.pricing?.discount ?? discountAmount.value,
+      coupon_code: printResult?.pricing?.coupon_code ?? (appliedCoupon.value ? appliedCoupon.value.code : null),
+      total: printResult?.pricing?.total_price ?? finalTotal.value,
       paymentMethod: isMyship ? '賣貨便寄件 + 綠界金流 (Mock)' : '綠界信用卡付款 (Mock)',
       paymentStatus: '已確認派工',
       model_weight_g: pricingData.value?.model_weight_g,
@@ -262,13 +268,16 @@ async function handleFormSubmit(formData, force = false) {
     formData,
   }
 
-  // 儲存訂單至 sessionStorage
+  // 儲存訂單至 sessionStorage（同時以 orderId 與 accessToken 索引）
   sessionStorage.setItem('cloudprint_order', JSON.stringify(orderData))
-  sessionStorage.setItem(`order_${orderId}`, JSON.stringify(orderData))
-  sessionStorage.setItem('latest_order_id', orderId)
+  sessionStorage.setItem(`order_${finalOrderId}`, JSON.stringify(orderData))
+  if (accessToken) {
+    sessionStorage.setItem(`order_${accessToken}`, JSON.stringify(orderData))
+  }
+  sessionStorage.setItem('latest_order_id', finalOrderId)
 
-  // 導向訂單確認頁面 /order/:id
-  router.push(`/order/${orderId}`)
+  // 導向訂單確認頁面
+  router.push(trackingUrl)
 }
 
 // 略過機台錯誤、僅建立展示訂單（容錯備用）
