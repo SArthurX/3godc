@@ -13,7 +13,7 @@
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | **SEC-01** | [ ] 待修復 | 🔴 CRITICAL | 列印機控制與緊急停止端點無認證 + CORS 全開 | `main.py`, `printer.py` | Phase 0 |
 | **SEC-02** | [ ] 待修復 | 🔴 CRITICAL | 價格完全由前端決定 + 開發者免單後門開放 | `printer.py`, `CheckoutView.vue` | Phase 1 |
-| **SEC-03** | [ ] 待修復 | 🔴 CRITICAL | 訂單列表無認證，全站顧客個資全外洩 | `orders.py` | Phase 0 |
+| **SEC-03** | [x] ✅ 已修復 | 🔴 CRITICAL | 訂單列表無認證，全站顧客個資全外洩 | `orders.py` | Phase 0 |
 | **SEC-04** | [ ] 待修復 | 🔴 CRITICAL | 自動部署 Webhook 無簽章直接執行 Sudo 指令 | `ci/hooks.json`, `ci/deploy.sh` | Phase 0 |
 | **SEC-05** | [ ] 待修復 | 🟠 HIGH | 訂單 ID 可推算列舉 + 任意覆寫他人訂單 (IDOR) | `orders.py`, `CheckoutView.vue` | Phase 1 |
 | **SEC-06** | [ ] 待修復 | 🟠 HIGH | 實體攝影機快照與串流無權限控管 (居家/模型隱私) | `printer.py`, `camera.py` | Phase 1 |
@@ -71,7 +71,7 @@
 
 ---
 
-### [ ] SEC-03：訂單列表無認證，全站顧客個資全外洩
+### [x] SEC-03：訂單列表無認證，全站顧客個資全外洩
 
 - **嚴重等級**：🔴 **CRITICAL**
 - **涉及檔案**：
@@ -80,10 +80,10 @@
   1. 任何人只要以瀏覽器瀏覽 `https://api.quantumiceball.com/api/v1/orders`，不需任何密碼與驗證，後端即吐出所有客戶的姓名、電話號碼、Email 與 7-11 取貨門市。
   2. 構成嚴重的個資外洩事件，違反《個人資料保護法》。
 - **修復步驟**：
-  1. [ ] 立即下線公開的 `GET /api/v1/orders` 端點。
-  2. [ ] 若管理人員需要查看訂單列表，將該端點遷移至後台管理路由 `/api/v1/admin/orders`，並強制要求管理員身份驗證（Bearer Token）。
+  1. [x] 立即下線公開的 `GET /api/v1/orders` 端點（已自 `orders.py` 移除）。
+  2. [ ] 若管理人員需要查看訂單列表，將該端點遷移至後台管理路由 `/api/v1/admin/orders`，並強制要求管理員身份驗證（Bearer Token）。→ 待後台認證機制（Phase 3）完成後再提供。
 - **驗收標準**：
-  - [ ] 訪客未帶 Token 請求 `GET /api/v1/orders` 回傳 401 Unauthorized 或 404 Not Found。
+  - [x] 訪客請求 `GET /api/v1/orders` 回傳 404 Not Found（已用 TestClient 驗證）。
 
 ---
 
@@ -271,7 +271,7 @@
 
 ### 階段 0：緊急止血（優先處理實體與個資外洩，半天內完成）
 - [ ] **1. CORS 限制與自訂標頭防護 (SEC-01)**：白名單化 `allow_origins`，所有 POST 要求 `X-CloudPrint-Client: 1`。
-- [ ] **2. 關閉未認證訂單列表 (SEC-03)**：下線或移除 `GET /api/v1/orders`。
+- [x] **2. 關閉未認證訂單列表 (SEC-03)**：下線或移除 `GET /api/v1/orders`。
 - [ ] **3. Webhook 加上 Secret 簽章 (SEC-04)**：在 `ci/hooks.json` 配置 HMAC 驗證。
 - [x] **4. 移出 Git 版控個資 (SEC-09)**：移除 `cloudprint-backend/data/orders.json`。
 - [ ] **5. 移除 G-code 模糊搜尋與最新檔退路 (SEC-08)**：找不到檔案回 404，不猜測。

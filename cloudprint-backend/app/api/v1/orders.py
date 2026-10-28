@@ -60,11 +60,5 @@ async def get_order_by_id(order_id: str):
     return enriched
 
 
-@router.get(
-    "",
-    summary="取得所有本地訂單列表",
-    tags=["訂單"],
-)
-async def list_orders():
-    """取得最近建立的本地訂單。"""
-    return order_store.list_all()
+# 注意：不提供「列出所有訂單」的公開端點（會洩漏全部顧客個資）。
+# 管理員訂單列表待後台認證機制完成後，以 /api/v1/admin/orders 提供。
