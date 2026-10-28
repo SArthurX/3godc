@@ -33,3 +33,5 @@ Thumbs.db
 00000.log
 
 nohup.out
+# 本地訂單資料（含顧客個資，禁止進入版控）
+data/

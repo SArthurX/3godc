@@ -5,7 +5,8 @@
 > 讓設計系女生、手作愛好者，能輕鬆將數位模型化為花瓶、戒指架、香氛座等觸手可及的日常美物。
 
 > 📘 **最新系統架構與完整工作流程文件**：請參閱 [SYSTEM_WORKFLOW.md](SYSTEM_WORKFLOW.md)  
-> 🗄️ **資料庫架構、多機台農場調度與未來擴展手冊**：請參閱 [DATABASE_AND_FLEET_DESIGN.md](DATABASE_AND_FLEET_DESIGN.md)
+> 🗄️ **資料庫架構、多機台農場調度與未來擴展手冊**：請參閱 [DATABASE_AND_FLEET_DESIGN.md](DATABASE_AND_FLEET_DESIGN.md)  
+> 🛡️ **系統資安漏洞審計與追蹤修復報告**：請參閱 [SECURITY_REPORT.md](SECURITY_REPORT.md)
 
 
 ---
