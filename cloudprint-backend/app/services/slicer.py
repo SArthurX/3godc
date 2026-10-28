@@ -617,21 +617,8 @@ class SlicerService:
         if plate_default.exists():
             return plate_default
 
-        # 退而求其次：搜尋任何包含 stem 的 .gcode
-        matches = list(output_dir.glob(f"*{stem}*.gcode"))
-        if matches:
-            # 取最新的
-            return max(matches, key=lambda p: p.stat().st_mtime)
-
-        # 最後手段：找目錄中最新的 .gcode
-        all_gcodes = list(output_dir.glob("*.gcode"))
-        if all_gcodes:
-            latest = max(all_gcodes, key=lambda p: p.stat().st_mtime)
-            logger.warning(
-                f"⚠️ 找不到精確匹配的 gcode，使用最新檔案: {latest.name}"
-            )
-            return latest
-
+        # 不再「猜測」：不做模糊比對、也不退而求其次取目錄中最新檔，
+        # 否則併發切片時可能拿到他人的 G-code，算出別人的價格。
         raise GcodeParseError(
             f"切片完成但找不到 gcode 檔案。"
             f"已搜尋目錄: {output_dir}"

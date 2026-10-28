@@ -190,12 +190,18 @@ async def websocket_camera(websocket: WebSocket):
 
 
 from pydantic import BaseModel, Field
+import re
 from pathlib import Path
 from app.services.orders import order_store
 
 
+# G-code 檔名必須是切片產物 `{job_id}.gcode`（job_id 為 12 碼小寫十六進位）。
+# 嚴格比對可避免路徑穿越、萬用字元，以及誤印他人模型。
+_GCODE_NAME_RE = re.compile(r"^[0-9a-f]{12}\.gcode$")
+
+
 class PrintLocalRequest(BaseModel):
-    gcode_filename: str | None = Field(default=None, description="要列印的 gcode 檔名（留空則使用最新切片檔）")
+    gcode_filename: str = Field(..., description="要列印的切片產物檔名，格式為 `{job_id}.gcode`")
     order_id: str | None = Field(default=None, description="訂單代號")
     customer_name: str | None = Field(default="本地測試用戶")
     customer_phone: str | None = Field(default="")
@@ -217,7 +223,7 @@ async def print_local(req: PrintLocalRequest):
     將本地切片生成的 G-code 檔案上傳至 Ender 3 V3 KE (Moonraker) 並啟動列印。
 
     流程：
-    1. 尋找指定的 G-code 檔案（或目錄中最新的一筆）
+    1. 以 `{job_id}.gcode` 精確尋找 G-code（找不到回 404，絕不猜測或改印其他檔案）
     2. 檢查機台連線與當前狀態（防重複列印衝突）
     3. 呼叫 Moonraker API 上傳並啟動列印
     4. 登記本地簡易訂單記錄
@@ -231,50 +237,39 @@ async def print_local(req: PrintLocalRequest):
     gcode_dir = settings.gcode_path
     target_path: Path | None = None
 
-    # 1. 尋找 G-code 檔案：優先自 /tmp (RAM 記憶體) 或本地快取，若無則從 Cloudflare R2 下載至 /tmp (零 SD 卡磨損)
-    if req.gcode_filename:
-        safe_name = Path(req.gcode_filename).name
-        if (tmp_dir / safe_name).exists():
-            target_path = tmp_dir / safe_name
-        elif (gcode_dir / safe_name).exists():
-            target_path = gcode_dir / safe_name
-        else:
-            # 嘗試模糊搜尋本地目錄
-            matches = list(gcode_dir.glob(f"*{Path(safe_name).stem}*.gcode"))
-            if matches:
-                target_path = max(matches, key=lambda p: p.stat().st_mtime)
-            elif settings.r2_public_domain:
-                # 本地無快取，從 R2 邊緣儲存下載至 /tmp (RAM tmpfs)
-                r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{safe_name}"
-                try:
-                    import httpx
-                    async with httpx.AsyncClient(timeout=30.0) as client:
-                        r2_resp = await client.get(r2_url)
-                        if r2_resp.status_code == 200:
-                            candidate = tmp_dir / safe_name
-                            candidate.write_bytes(r2_resp.content)
-                            target_path = candidate
-                            logger.info(f"📥 已從 Cloudflare R2 即時抓取 G-code 至記憶體 (/tmp): {safe_name} ({len(r2_resp.content)/1024:.1f} KB)")
-                except Exception as e:
-                    logger.warning(f"從 R2 下載 G-code 失敗: {e}")
-
-        # 若使用者指定了檔名，但本地與 R2 都找不到，直接報錯，絕不靜默調包印其他檔案！
-        if not target_path:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"找不到指定的切片檔案 '{safe_name}'，請確認檔案是否存在或 R2 設定是否正確。",
-            )
-
-    # 僅在完全未指定檔名時（如本地純測試），才自動採用最新的一筆 gcode
-    if not target_path:
-        all_gcodes = [p for p in gcode_dir.glob("*.gcode") if p.is_file()]
-        if all_gcodes:
-            target_path = max(all_gcodes, key=lambda p: p.stat().st_mtime)
-
-    if not target_path or not target_path.exists():
+    # 1. 尋找 G-code 檔案：嚴格比對檔名格式，只做精確路徑查找（不使用萬用字元、不回退到最新檔）。
+    #    優先自 /tmp (RAM 記憶體) 或本地快取，若無則從 Cloudflare R2 下載至 /tmp (零 SD 卡磨損)
+    safe_name = req.gcode_filename
+    if not _GCODE_NAME_RE.fullmatch(safe_name):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="找不到可列印的 G-code 檔案，請先上傳 STL 模型進行切片試算。",
+            detail="找不到指定的切片檔案，請重新切片後再試。",
+        )
+
+    if (tmp_dir / safe_name).is_file():
+        target_path = tmp_dir / safe_name
+    elif (gcode_dir / safe_name).is_file():
+        target_path = gcode_dir / safe_name
+    elif settings.r2_public_domain:
+        # 本地無快取，從 R2 邊緣儲存下載至 /tmp (RAM tmpfs)
+        r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{safe_name}"
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                r2_resp = await client.get(r2_url)
+                if r2_resp.status_code == 200:
+                    candidate = tmp_dir / safe_name
+                    candidate.write_bytes(r2_resp.content)
+                    target_path = candidate
+                    logger.info(f"📥 已從 Cloudflare R2 即時抓取 G-code 至記憶體 (/tmp): {safe_name} ({len(r2_resp.content)/1024:.1f} KB)")
+        except Exception as e:
+            logger.warning(f"從 R2 下載 G-code 失敗: {e}")
+
+    # 指定的檔案本地與 R2 都找不到：直接報錯，絕不靜默調包印其他檔案！
+    if not target_path:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="找不到指定的切片檔案，請重新切片後再試。",
         )
 
     logger.info(f"🚀 準備本地直印: {target_path.name}")

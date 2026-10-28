@@ -18,7 +18,7 @@
 | **SEC-05** | [ ] 待修復 | 🟠 HIGH | 訂單 ID 可推算列舉 + 任意覆寫他人訂單 (IDOR) | `orders.py`, `CheckoutView.vue` | Phase 1 |
 | **SEC-06** | [ ] 待修復 | 🟠 HIGH | 實體攝影機快照與串流無權限控管 (居家/模型隱私) | `printer.py`, `camera.py` | Phase 1 |
 | **SEC-07** | [ ] 待修復 | 🟠 HIGH | 切片無並行上限 + 檔案上傳全載入記憶體 (DoS/OOM) | `slice.py`, `slicer.py` | Phase 1 |
-| **SEC-08** | [ ] 待修復 | 🟠 HIGH | G-code 模糊搜尋退路（找不到會自動印出他人最新模型） | `printer.py`, `slicer.py` | Phase 0 |
+| **SEC-08** | [x] ✅ 已修復 | 🟠 HIGH | G-code 模糊搜尋退路（找不到會自動印出他人最新模型） | `printer.py`, `slicer.py` | Phase 0 |
 | **SEC-09** | [x] ✅ 已修復 | 🟡 MEDIUM | 顧客測試個資已被永久提交至 Git 版本歷史 | `cloudprint-backend/data/orders.json` | Phase 0 |
 | **SEC-10** | [ ] 待修復 | 🟡 MEDIUM | 系統錯誤訊息外洩內部 IP、主機路徑與軟體架構 | `printer.py`, `moonraker.py`, `slicer.py` | Phase 1 |
 | **SEC-11** | [ ] 待修復 | 🟡 MEDIUM | 未來後台 `.orca_printer` 匯入潛在 Zip Slip 任意路徑覆寫 | `ADMIN_CONFIGURATION_SYSTEM.md` | Phase 3 |
@@ -179,7 +179,7 @@
 
 ---
 
-### [ ] SEC-08：G-code 模糊搜尋退路（找不到會自動印出他人最新模型）
+### [x] SEC-08：G-code 模糊搜尋退路（找不到會自動印出他人最新模型）
 
 - **嚴重等級**：🟠 **HIGH**
 - **涉及檔案**：
@@ -190,10 +190,10 @@
   - 若請求未帶檔名、帶有萬用字元（`*`）、或檔名不存在，系統退路會「自動抓取目錄中最新的一筆 G-code 檔案」。
   - 這意味著如果 A 剛切好模型但未印，B 發送一個空檔名請求，系統會自動開印 A 的模型，造成嚴重隱私洩露與列印混亂。
 - **修復步驟**：
-  1. [ ] 徹底刪除所有「找最新檔」與「萬用字元模糊比對」邏輯。
-  2. [ ] 嚴格以 `job_id`（格式 `^[0-9a-f]{12}$`）尋找 G-code。若檔案不存在一律回傳 `404 Not Found`，絕不猜測。
+  1. [x] 徹底刪除所有「找最新檔」與「萬用字元模糊比對」邏輯（`printer.py` 與 `slicer.py`）。
+  2. [x] 嚴格以 `job_id`（格式 `^[0-9a-f]{12}\.gcode$`）尋找 G-code。若檔案不存在一律回傳 `404 Not Found`，絕不猜測。
 - **驗收標準**：
-  - [ ] `POST /print-local` 帶入不存在檔名或萬用字元時回傳 404，機台完全不動作。
+  - [x] `POST /print-local` 帶入不存在檔名、萬用字元、未指定檔名或路徑穿越檔名時回傳 404/422，機台完全不動作（已由自動化測試驗證）。
 
 ---
 
@@ -274,7 +274,7 @@
 - [x] **2. 關閉未認證訂單列表 (SEC-03)**：下線或移除 `GET /api/v1/orders`。
 - [ ] **3. Webhook 加上 Secret 簽章 (SEC-04)**：在 `ci/hooks.json` 配置 HMAC 驗證。
 - [x] **4. 移出 Git 版控個資 (SEC-09)**：移除 `cloudprint-backend/data/orders.json`。
-- [ ] **5. 移除 G-code 模糊搜尋與最新檔退路 (SEC-08)**：找不到檔案回 404，不猜測。
+- [x] **5. 移除 G-code 模糊搜尋與最新檔退路 (SEC-08)**：找不到檔案回 404，不猜測。
 
 ### 階段 1：核心架構與存取控制（預計 1 週）
 - [ ] **6. 後端全權掌握計價 (SEC-02)**：結帳端點只收 `job_id`，移除前端免單特權代碼。

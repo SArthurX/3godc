@@ -153,13 +153,20 @@ async function handleFormSubmit(formData, force = false) {
   const time = pricingData.value?.estimated_print_time_human || '約 2 小時'
   const filename = pricingData.value?.gcode_filename || pricingData.value?.stl_filename || pricingData.value?.filename || 'custom_model.stl'
 
+  const gcodeFile = pricingData.value?.gcode_filename || (pricingData.value?.job_id ? `${pricingData.value.job_id}.gcode` : null)
+  if (!gcodeFile) {
+    submitError.value = '找不到切片資訊，請先返回首頁重新上傳模型。'
+    isSubmitting.value = false
+    return
+  }
+
   // 1. 呼叫後端本地直印 API
   try {
     const resp = await fetch('/api/v1/printer/print-local', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        gcode_filename: pricingData.value?.gcode_filename,
+        gcode_filename: gcodeFile,
         order_id: orderId,
         customer_name: formData.name,
         customer_phone: formData.phone,
