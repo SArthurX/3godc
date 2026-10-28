@@ -406,10 +406,18 @@ export default {
 
       // 5.1 若下單實體列印成功，非同步寫入 Cloudflare D1 orders 資料庫！
       if (url.pathname === '/api/v1/printer/print-local' && response.ok && env.DB && orderPayload) {
+        const clonedResp = response.clone()
         const saveOrderD1Task = async () => {
           try {
-            const orderId = orderPayload.order_id || `CP${Date.now()}`
+            let backendData = null
+            try {
+              backendData = await clonedResp.json()
+            } catch (_) {}
+            const orderId = backendData?.order_id || orderPayload.order_id || `CP${Date.now()}`
             const jobId = orderPayload.job_id || ''
+            const matCost = backendData?.pricing?.material_cost ?? 80
+            const shipCost = backendData?.pricing?.shipping_cost ?? 60
+            const totalPrice = backendData?.pricing?.total_price ?? (matCost + shipCost)
             await env.DB.prepare(`
               INSERT OR REPLACE INTO orders (
                 order_id, job_id, status, customer_name, customer_phone,
@@ -424,10 +432,10 @@ export default {
               orderPayload.customer_email || '',
               orderPayload.shipping_store_name || '',
               orderPayload.shipping_store_id || '',
-              Math.max(0, (orderPayload.total_price || 140) - 60),
-              60,
-              orderPayload.total_price || 140,
-              JSON.stringify(orderPayload)
+              matCost,
+              shipCost,
+              totalPrice,
+              JSON.stringify(backendData || orderPayload)
             ).run()
             console.log(`[D1] 訂單 ${orderId} 成功同步至 D1 資料庫`)
           } catch (err) {

@@ -48,21 +48,6 @@ const touched = reactive({
   myshipOrderId: false,
 })
 
-// 當開發模式啟用時，自動填入測試數據
-watch(
-  () => props.devMode,
-  (isDev) => {
-    if (isDev) {
-      name.value = '林測試 (Dev Tester)'
-      phone.value = '0912345678'
-      email.value = 'tester@cloudprint.tw'
-      myshipOrderId.value = 'GM2610248501710'
-      combineNotes.value = '【開發測試後門單】跳過金流與下單審核'
-    }
-  },
-  { immediate: true }
-)
-
 // ── 欄位驗證邏輯 ──────────────────────────────
 const errors = computed(() => {
   const errs = {}
@@ -109,14 +94,11 @@ const errors = computed(() => {
 // 門市是否已選取 (僅店到店模式需要)
 const hasStore = computed(() => {
   if (shippingMethod.value === 'myship') return true
-  if (props.devMode) return true
   return !!(props.selectedStore && props.selectedStore.storeId)
 })
 
 // 全表單驗證狀態
 const isFormValid = computed(() => {
-  if (props.devMode) return true
-
   if (shippingMethod.value === 'myship') {
     return !errors.value.myshipOrderId && !errors.value.email
   }
@@ -135,18 +117,18 @@ function handleSubmit() {
   touched.email = true
   touched.myshipOrderId = true
 
-  if (!isFormValid.value && !props.devMode) return
+  if (!isFormValid.value) return
 
   emit('submit', {
     shippingMethod: shippingMethod.value,
-    name: name.value.trim() || (shippingMethod.value === 'myship' ? '賣貨便客戶' : '測試收件人'),
-    phone: phone.value.trim() || (shippingMethod.value === 'myship' ? '0900000000' : '0912345678'),
+    name: name.value.trim(),
+    phone: phone.value.trim(),
     email: email.value.trim(),
     myshipOrderId: myshipOrderId.value.trim(),
     combineNotes: combineNotes.value.trim(),
-    storeId: props.selectedStore?.storeId || (props.devMode ? '981245' : ''),
-    storeName: props.selectedStore?.storeName || (props.devMode ? '7-ELEVEN 藝文門市' : ''),
-    storeAddress: props.selectedStore?.storeAddress || props.selectedStore?.address || (props.devMode ? '台北市大安區青田街 12 巷 4 號' : ''),
+    storeId: props.selectedStore?.storeId || '',
+    storeName: props.selectedStore?.storeName || '',
+    storeAddress: props.selectedStore?.storeAddress || props.selectedStore?.address || '',
   })
 }
 </script>
@@ -371,7 +353,7 @@ function handleSubmit() {
         </label>
         <slot></slot>
         <p
-          v-if="!hasStore && !devMode && (touched.name || touched.phone || touched.email)"
+          v-if="!hasStore && (touched.name || touched.phone || touched.email)"
           class="mt-2 text-xs text-warm-gray font-light flex items-center gap-1.5"
         >
           <span class="inline-block w-1.5 h-1.5 rounded-full bg-terracotta shrink-0"></span>
@@ -387,11 +369,10 @@ function handleSubmit() {
         :disabled="!isFormValid"
         class="w-full rounded px-6 py-3.5 text-sm tracking-[0.15em] uppercase font-body font-normal transition-all duration-300 flex items-center justify-center gap-2"
         :class="isFormValid
-          ? (devMode ? 'bg-sage text-charcoal hover:bg-sage/80 cursor-pointer shadow-md font-medium' : 'bg-terracotta text-cream hover:bg-copper cursor-pointer shadow-sm active:scale-[0.99]')
+          ? 'bg-terracotta text-cream hover:bg-copper cursor-pointer shadow-sm active:scale-[0.99]'
           : 'bg-clay/60 text-light-gray cursor-not-allowed opacity-60'"
       >
-        <span v-if="devMode">⚡ 開發特權直印 · 一鍵開印 (免付款)</span>
-        <span v-else-if="shippingMethod === 'myship'">送出賣貨便訂單並付款</span>
+        <span v-if="shippingMethod === 'myship'">送出賣貨便訂單並付款</span>
         <span v-else>確認付款</span>
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
           <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
@@ -399,7 +380,7 @@ function handleSubmit() {
       </button>
 
       <p class="text-center text-[11px] text-light-gray tracking-wide mt-3 font-light">
-        {{ devMode ? '✦ 開發者後門直通已就緒，按下即可直連 Ender-3 V3 KE 開印。' : '按下送出即代表您已閱讀並同意 CloudPrint 工藝代印服務條款' }}
+        按下送出即代表您已閱讀並同意 CloudPrint 工藝代印服務條款
       </p>
     </div>
   </form>

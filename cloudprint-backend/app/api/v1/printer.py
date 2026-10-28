@@ -193,6 +193,8 @@ from pydantic import BaseModel, Field
 import re
 from pathlib import Path
 from app.services.orders import order_store
+from app.services.slicer import calculate_price, parse_gcode_metadata, slicer_service
+from app.services.coupons import validate_coupon
 
 
 # G-code 檔名必須是切片產物 `{job_id}.gcode`（job_id 為 12 碼小寫十六進位）。
@@ -201,14 +203,18 @@ _GCODE_NAME_RE = re.compile(r"^[0-9a-f]{12}\.gcode$")
 
 
 class PrintLocalRequest(BaseModel):
-    gcode_filename: str = Field(..., description="要列印的切片產物檔名，格式為 `{job_id}.gcode`")
+    gcode_filename: str = Field(
+        ...,
+        pattern=r"^[0-9a-f]{12}\.gcode$",
+        description="要列印的切片產物檔名，格式為 `{job_id}.gcode`",
+    )
     order_id: str | None = Field(default=None, description="訂單代號")
     customer_name: str | None = Field(default="本地測試用戶")
     customer_phone: str | None = Field(default="")
     customer_email: str | None = Field(default="")
     shipping_store_name: str | None = Field(default="7-ELEVEN 藝文門市")
     shipping_store_id: str | None = Field(default="981245")
-    total_price: int | None = Field(default=None)
+    coupon_code: str | None = Field(default=None, description="可選折扣優惠碼（例如 WELCOME20）")
     force: bool = Field(default=False, description="若機台處於列印中是否強制覆蓋啟動")
 
 
@@ -312,7 +318,32 @@ async def print_local(req: PrintLocalRequest):
         except Exception:
             pass
 
-    # 4. 登記本地訂單
+    # 4. 登記本地訂單（伺服器端全權計算真實物理計價與優惠折扣，絕不採納前端自定義金額）
+    weight_g = 50.0
+    try:
+        weight_g, _ = parse_gcode_metadata(target_path)
+    except Exception:
+        cached = slicer_service.get_cached(Path(safe_name).stem)
+        if cached:
+            weight_g = cached.weight_g
+
+    raw_mat, raw_ship, calculated_total = calculate_price(weight_g)
+
+    discount_amount = 0
+    applied_coupon: str | None = None
+    if req.coupon_code:
+        coupon = validate_coupon(req.coupon_code)
+        if not coupon:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"無效或已過期的優惠碼: '{req.coupon_code}'",
+            )
+        discount_amount = coupon.discount
+        applied_coupon = coupon.code
+
+    # 最終總金額（扣抵後保證不低於基本物流費）
+    final_total = max(raw_ship, calculated_total - discount_amount)
+
     now = datetime.now()
     order_id = req.order_id or f"CP{now.strftime('%Y%m%d')}{now.strftime('%H%M%S')[-3:]}"
     order_record = {
@@ -333,7 +364,12 @@ async def print_local(req: PrintLocalRequest):
             "storeId": req.shipping_store_id or "981245",
         },
         "pricing": {
-            "total": req.total_price or 140,
+            "weight_g": round(weight_g, 2),
+            "material_cost": raw_mat,
+            "shipping_cost": raw_ship,
+            "discount": discount_amount,
+            "coupon_code": applied_coupon,
+            "total": final_total,
         },
     }
     order_store.create(order_record)
@@ -344,6 +380,14 @@ async def print_local(req: PrintLocalRequest):
         "filename": target_path.name,
         "message": f"檔案 {target_path.name} 已成功發送至 Ender-3 V3 KE，機台已開始運作！",
         "printer_state": "printing",
+        "pricing": {
+            "weight_g": round(weight_g, 2),
+            "material_cost": raw_mat,
+            "shipping_cost": raw_ship,
+            "discount": discount_amount,
+            "coupon_code": applied_coupon,
+            "total_price": final_total,
+        },
     }
 
 
