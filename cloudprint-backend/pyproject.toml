@@ -11,4 +11,5 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "python-multipart>=0.0.32",
     "uvicorn>=0.54.0",
+    "websockets>=17.3",
 ]
