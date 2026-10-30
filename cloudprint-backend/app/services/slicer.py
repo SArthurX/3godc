@@ -21,6 +21,8 @@ import asyncio
 import logging
 import math
 import re
+import secrets
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -476,12 +478,15 @@ class SlicerService:
     async def _run_real_slice(self, stl_path: Path, orientation: str = "original") -> SliceResult:
         """呼叫真實 OrcaSlicer CLI 執行切片（透過 Semaphore 限制並行上限以防止 CPU 耗盡）。"""
         async with self._real_slice_semaphore:
-            # 確保 gcode 輸出目錄存在
-            output_dir = settings.gcode_path
-            output_dir.mkdir(parents=True, exist_ok=True)
+            # 確保正式 gcode 儲存目錄存在
+            settings.gcode_path.mkdir(parents=True, exist_ok=True)
+
+            # 建立每個切片任務獨立專屬的臨時輸出目錄，杜絕並發切片時 plate_1.gcode 覆寫或互換
+            job_temp_dir = settings.gcode_path / f"tmp_{stl_path.stem}_{secrets.token_hex(4)}"
+            job_temp_dir.mkdir(parents=True, exist_ok=True)
 
             # 組裝 CLI 指令
-            cmd = self._build_command(stl_path, output_dir, orientation=orientation)
+            cmd = self._build_command(stl_path, job_temp_dir, orientation=orientation)
             logger.info(f"🔧 執行 OrcaSlicer: {' '.join(cmd)}")
 
             try:
@@ -503,11 +508,13 @@ class SlicerService:
                     await process.wait()
                 except ProcessLookupError:
                     pass
+                shutil.rmtree(job_temp_dir, ignore_errors=True)
                 raise SliceTimeoutError(
                     f"切片超時：超過 {settings.slice_timeout_sec} 秒。"
                     "模型可能過於複雜，請嘗試簡化後重新上傳。"
                 )
             except FileNotFoundError:
+                shutil.rmtree(job_temp_dir, ignore_errors=True)
                 raise SliceFailedError(
                     f"找不到 OrcaSlicer 執行檔: {settings.orca_slicer_path}。"
                     "請確認 ORCA_SLICER_PATH 環境變數設定正確。"
@@ -521,37 +528,35 @@ class SlicerService:
                     + stdout.decode("utf-8", errors="replace").strip()
                 ).strip()
                 logger.error(f"OrcaSlicer 錯誤 (exit={process.returncode}): {stderr_text}")
+                shutil.rmtree(job_temp_dir, ignore_errors=True)
                 raise SliceFailedError(
                     f"OrcaSlicer 切片失敗 (exit code: {process.returncode})。"
                     "STL 檔案可能損毀或包含不支援的幾何結構。",
                     stderr=stderr_text,
                 )
 
-            # 找到產出的 gcode 檔案
-            gcode_path = self._find_gcode(output_dir, stl_path)
+            # 在該任務的專屬目錄中找到產出的 gcode 檔案
+            raw_gcode = self._find_gcode(job_temp_dir, stl_path)
 
-            # 為了 Moonraker 端容易辨識且避免 plate_1.gcode 被覆寫，複製為專屬檔名
-            named_gcode = output_dir / f"{stl_path.stem}.gcode"
-            if gcode_path != named_gcode and gcode_path.exists():
-                try:
-                    import shutil
-                    shutil.copy2(gcode_path, named_gcode)
-                    gcode_path = named_gcode
-                except Exception as e:
-                    logger.warning(f"複製命名 gcode 失敗，保留原路徑: {e}")
+            # 移動並命名為正式的 {stem}.gcode，放置於正式目錄中
+            final_gcode = settings.gcode_path / f"{stl_path.stem}.gcode"
+            shutil.move(str(raw_gcode), str(final_gcode))
+
+            # 清理該任務的臨時切片目錄
+            shutil.rmtree(job_temp_dir, ignore_errors=True)
 
             # 解析 gcode metadata
-            weight_g, print_time_sec = parse_gcode_metadata(gcode_path)
+            weight_g, print_time_sec = parse_gcode_metadata(final_gcode)
 
             logger.info(
-                f"✅ 切片完成: {weight_g}g, {format_time_human(print_time_sec)}, 檔案: {gcode_path.name}"
+                f"✅ 切片完成: {weight_g}g, {format_time_human(print_time_sec)}, 檔案: {final_gcode.name}"
             )
 
             return SliceResult(
                 weight_g=weight_g,
                 print_time_sec=print_time_sec,
                 print_time_human=format_time_human(print_time_sec),
-                gcode_path=gcode_path,
+                gcode_path=final_gcode,
             )
 
     def _build_command(self, stl_path: Path, output_dir: Path, orientation: str = "original") -> list[str]:

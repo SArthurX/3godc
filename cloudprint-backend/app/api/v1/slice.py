@@ -12,8 +12,9 @@ import re
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile, File, status
+from fastapi import APIRouter, Form, HTTPException, UploadFile, File, Request, status
 from fastapi.responses import FileResponse
+import tempfile
 
 from app.config import settings
 from app.schemas.slice import SliceEstimateResponse, SliceErrorResponse
@@ -70,6 +71,7 @@ def _oversize_error(dims: tuple[float, float, float]) -> HTTPException:
     },
 )
 async def slice_estimate(
+    request: Request,
     file: UploadFile = File(..., description="STL 3D 模型檔案（≤ 50MB）"),
     scale: float = Form(100, ge=1, le=1000, description="等比例縮放百分比"),
     orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
@@ -77,13 +79,26 @@ async def slice_estimate(
     """上傳 STL 檔案，執行 OrcaSlicer 切片試算。
 
     流程：
-    1. 驗證檔案副檔名為 .stl
-    2. 驗證檔案大小 ≤ 50MB
+    0. 檢查 Content-Length 標頭
+    1. 驗證檔案副檔名為 .stl 或 .3mf
+    2. 分塊流式驗證檔案大小 ≤ 50MB 並防範記憶體重複複製
     3. 儲存至臨時目錄
     4. 呼叫 OrcaSlicer CLI 切片
     5. 解析 gcode，計算報價
     6. 回傳 SliceEstimateResponse
     """
+    # ── 0. 檢查 Content-Length 標頭 ────────────
+    cl_header = request.headers.get("content-length")
+    if cl_header and cl_header.isdigit():
+        if int(cl_header) > settings.max_upload_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail={
+                    "error": "FILE_TOO_LARGE",
+                    "detail": f"檔案大小超過上限 {settings.max_upload_size_mb}MB。",
+                },
+            )
+
     # ── 1. 驗證副檔名 ──────────────────────────
     filename = file.filename or "unknown"
     lower_name = filename.lower()
@@ -100,7 +115,7 @@ async def slice_estimate(
     chunk_size = 1024 * 1024  # 1MB chunk
     max_bytes = settings.max_upload_bytes
     total_bytes = 0
-    chunks = []
+    spooled = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024)
 
     try:
         while True:
@@ -109,7 +124,7 @@ async def slice_estimate(
                 break
             total_bytes += len(chunk)
             if total_bytes > max_bytes:
-                chunks.clear()
+                spooled.close()
                 raise HTTPException(
                     status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                     detail={
@@ -119,12 +134,13 @@ async def slice_estimate(
                         ),
                     },
                 )
-            chunks.append(chunk)
+            spooled.write(chunk)
     except HTTPException:
+        spooled.close()
         raise
     except Exception as e:
+        spooled.close()
         logger.error(f"讀取上傳檔案失敗: {e}")
-        chunks.clear()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
@@ -134,6 +150,7 @@ async def slice_estimate(
         )
 
     if total_bytes == 0:
+        spooled.close()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
@@ -142,8 +159,9 @@ async def slice_estimate(
             },
         )
 
-    content = b"".join(chunks)
-    chunks.clear()
+    spooled.seek(0)
+    content = spooled.read()
+    spooled.close()
 
     # ── 2.1 如果是 .3mf，萃取為純幾何 Binary STL ─────
     if lower_name.endswith(".3mf") and content.startswith(b"PK\x03\x04"):

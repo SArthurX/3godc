@@ -60,7 +60,11 @@ async def lifespan(app: FastAPI):
 
 
 
+import secrets
+
 # ── FastAPI App ───────────────────────────────────
+_is_dev = settings.environment == "development" or settings.enable_docs
+
 app = FastAPI(
     title="CloudPrint 3D 列印自動化平台",
     description=(
@@ -69,6 +73,9 @@ app = FastAPI(
     ),
     version="0.1.0-mvp",
     lifespan=lifespan,
+    docs_url="/docs" if _is_dev else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if _is_dev else None,
 )
 
 # ── CORS 白名單 ──────────────────────────────────────
@@ -80,21 +87,28 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization", "X-CloudPrint-Client"],
 )
 
-# ── 安全防禦：自訂標頭驗證（防範跨站簡單請求直接攻擊）───────
+# ── 安全防禦：自訂標頭與認證驗證（防範跨站簡單請求直接攻擊）───────
 @app.middleware("http")
 async def verify_custom_header(request: Request, call_next):
     """
-    對所有修改狀態的 HTTP 方法 (POST/PUT/DELETE/PATCH) 要求自訂標頭或 Authorization。
+    對所有修改狀態的 HTTP 方法 (POST/PUT/DELETE/PATCH) 要求自訂標頭或合法管理員 Authorization。
     瀏覽器發送自訂標頭時強制發起 OPTIONS Preflight，被 CORS 攔截後請求根本無法送達後端。
     """
     if request.method in ("POST", "PUT", "DELETE", "PATCH"):
         if request.url.path.startswith("/api/"):
             client_header = request.headers.get("x-cloudprint-client")
             auth_header = request.headers.get("authorization")
-            if client_header != "1" and not auth_header:
+
+            is_valid_admin = False
+            if auth_header and settings.admin_token:
+                parts = auth_header.strip().split()
+                if len(parts) == 2 and parts[0].lower() == "bearer":
+                    is_valid_admin = secrets.compare_digest(parts[1], settings.admin_token)
+
+            if client_header != "1" and not is_valid_admin:
                 return Response(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    content='{"error":"FORBIDDEN","detail":"缺少必要的客戶端安全標頭 (X-CloudPrint-Client)。"}',
+                    content='{"error":"FORBIDDEN","detail":"缺少有效的客戶端安全標頭 (X-CloudPrint-Client) 或授權憑證。"}',
                     media_type="application/json",
                 )
     return await call_next(request)
