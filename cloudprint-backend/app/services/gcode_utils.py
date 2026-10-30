@@ -6,7 +6,7 @@ CloudPrint Backend — G-code 安全檢查工具
 import re
 from pathlib import Path
 
-# 禁止的危險指令
+# 禁止的危險指令（含標準 RepRap 與 Klipper 特有擴充巨集）
 _DANGEROUS_COMMANDS = {
     "M112": "緊急強制停止 (Emergency Stop)",
     "M81": "切斷機台主電源 (Power Off)",
@@ -14,6 +14,11 @@ _DANGEROUS_COMMANDS = {
     "M29": "停止寫入 SD 卡檔案",
     "M30": "刪除 SD 卡檔案 (Delete SD File)",
     "M999": "重啟/重置韌體 (Restart / Firmware Reset)",
+    "FIRMWARE_RESTART": "Klipper 韌體強制重置",
+    "RESTART": "Klipper 服務強制重啟",
+    "SAVE_CONFIG": "Klipper 寫入覆寫主機設定檔",
+    "SHUTDOWN": "主機關機指令",
+    "RUN_SHELL_COMMAND": "Klipper 擴充 Shell 執行指令",
 }
 
 # 溫度上限限制
@@ -22,6 +27,7 @@ MAX_BED_TEMP = 115.0       # 熱床最高 115°C
 
 _M104_RE = re.compile(r"^\s*M10[49]\s+[^;]*S([0-9.]+)", re.IGNORECASE)
 _M140_RE = re.compile(r"^\s*M1[49]0\s+[^;]*S([0-9.]+)", re.IGNORECASE)
+_SET_HEATER_RE = re.compile(r"^\s*SET_HEATER_TEMPERATURE\s+[^;]*TARGET=([0-9.]+)", re.IGNORECASE)
 
 
 def scan_gcode_safety(gcode_path: Path) -> tuple[bool, str]:
@@ -47,19 +53,26 @@ def scan_gcode_safety(gcode_path: Path) -> tuple[bool, str]:
                 if cmd in _DANGEROUS_COMMANDS:
                     return False, f"第 {line_no} 行包含受禁止的危險指令 '{cmd}': {_DANGEROUS_COMMANDS[cmd]}"
 
-                # 檢查噴嘴目標溫度
+                # 檢查噴嘴目標溫度 (M104 / M109)
                 m_nozzle = _M104_RE.match(line)
                 if m_nozzle:
                     temp = float(m_nozzle.group(1))
                     if temp > MAX_EXTRUDER_TEMP:
                         return False, f"第 {line_no} 行噴嘴溫度 {temp}°C 超過安全上限 ({MAX_EXTRUDER_TEMP}°C)"
 
-                # 檢查熱床目標溫度
+                # 檢查熱床目標溫度 (M140 / M190)
                 m_bed = _M140_RE.match(line)
                 if m_bed:
                     temp = float(m_bed.group(1))
                     if temp > MAX_BED_TEMP:
                         return False, f"第 {line_no} 行熱床溫度 {temp}°C 超過安全上限 ({MAX_BED_TEMP}°C)"
+
+                # 檢查 Klipper 特有 SET_HEATER_TEMPERATURE 指令
+                m_klipper_heater = _SET_HEATER_RE.match(line)
+                if m_klipper_heater:
+                    temp = float(m_klipper_heater.group(1))
+                    if temp > MAX_EXTRUDER_TEMP:
+                        return False, f"第 {line_no} 行 SET_HEATER_TEMPERATURE 溫度 {temp}°C 超過安全上限 ({MAX_EXTRUDER_TEMP}°C)"
 
         return True, ""
     except Exception as e:

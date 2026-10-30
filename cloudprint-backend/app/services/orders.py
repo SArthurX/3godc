@@ -121,13 +121,15 @@ class LocalOrderStore:
             self._tokens = {}
 
     def _save(self):
-        """將訂單數據持久化至 orders.json。"""
+        """將訂單數據以原子操作持久化至 orders.json，防止突發斷電造成檔案截斷損毀。"""
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
-            ORDERS_FILE.write_text(
+            tmp_file = DATA_DIR / f"orders.json.tmp.{secrets.token_hex(4)}"
+            tmp_file.write_text(
                 json.dumps(self._orders, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            tmp_file.replace(ORDERS_FILE)
         except Exception as e:
             logger.error(f"❌ 儲存 orders.json 失敗: {e}")
 
