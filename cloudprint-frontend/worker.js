@@ -28,6 +28,30 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
 
+    // ── 0. 邊緣安全防禦：Content-Length 與內部端點阻斷 ──────────────────────
+    const clHeader = request.headers.get('content-length')
+    if (clHeader) {
+      const clBytes = parseInt(clHeader, 10)
+      if (!isNaN(clBytes) && clBytes > 50 * 1024 * 1024) {
+        return new Response(
+          JSON.stringify({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳檔案大小超過 50MB 上限' }),
+          { status: 413, headers: { 'Content-Type': 'application/json' } }
+        )
+      }
+    }
+
+    if (
+      url.pathname.startsWith('/docs') ||
+      url.pathname.startsWith('/openapi.json') ||
+      url.pathname.startsWith('/redoc') ||
+      url.pathname.startsWith('/api/v1/admin/')
+    ) {
+      return new Response(JSON.stringify({ error: 'NOT_FOUND', detail: '找不到指定的端點' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+
     // ── 1. G-code 切片檔直出 (/api/v1/gcode/:jobId) ──────────────────────────
     // 優先從 Cloudflare R2 邊緣儲存直接串流回傳 (零佔用樹莓派頻寬)
     if (url.pathname.startsWith('/api/v1/gcode/')) {
@@ -345,13 +369,22 @@ export default {
             const expectedToken = d1Raw?.access_token
             const storedPhone = (row.customer_phone || '').replace(/\D/g, '')
 
-            const isAuthed =
-              (reqToken && expectedToken && reqToken === expectedToken) ||
-              (reqPhone && storedPhone && reqPhone === storedPhone)
+            function safeCompare(a, b) {
+              if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
+              let diff = 0
+              for (let i = 0; i < a.length; i++) {
+                diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+              }
+              return diff === 0
+            }
+
+            const tokenMatch = reqToken && expectedToken && safeCompare(reqToken, expectedToken)
+            const phoneMatch = reqPhone && storedPhone && (reqPhone === storedPhone || (reqPhone.length >= 3 && storedPhone.endsWith(reqPhone)))
+            const isAuthed = tokenMatch || phoneMatch
 
             if (!isAuthed) {
               return new Response(
-                JSON.stringify({ detail: '查詢此訂單詳情需提供專屬存取權杖 (access_token) 或訂單聯絡電話進行身分驗證。' }),
+                JSON.stringify({ detail: '查詢此訂單詳情需提供專屬存取權杖 (access_token) 或訂單編號搭配登記電話末三碼驗證。' }),
                 { status: 403, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
               )
             }
@@ -377,7 +410,7 @@ export default {
                 orderId: row.order_id,
                 status: row.status,
                 progress: row.status === 'completed' ? 100 : row.status === 'printing' ? 15 : 0,
-                filename: `${row.job_id}.gcode`,
+                filename: 'model_print.gcode',
                 created_at: row.created_at,
                 customer: {
                   name: maskName(row.customer_name || '顧客'),
@@ -424,8 +457,24 @@ export default {
       const targetUrl = new URL(url.pathname + url.search, backendBase)
       const newHeaders = new Headers(request.headers)
       newHeaders.set('host', targetUrl.host)
-      // 確保所有經由 Worker 代理轉發的請求均附帶客戶端自訂安全標頭，防止快取舊前端被 403 阻擋
-      newHeaders.set('X-CloudPrint-Client', '1')
+
+      // 若有配置 Cloudflare Access 服務憑證，注入專用鑑別標頭保護 Tunnel 入口
+      if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+        newHeaders.set('CF-Access-Client-Id', env.CF_ACCESS_CLIENT_ID)
+        newHeaders.set('CF-Access-Client-Secret', env.CF_ACCESS_CLIENT_SECRET)
+      }
+
+      // 緊急停止端點必須帶有管理員授權或訂單 Token，邊緣層先行防禦
+      if (url.pathname === '/api/v1/printer/emergency-stop') {
+        const auth = request.headers.get('authorization')
+        const orderTok = request.headers.get('x-order-token') || url.searchParams.get('token')
+        if (!auth && !orderTok) {
+          return new Response(
+            JSON.stringify({ error: 'FORBIDDEN', detail: '緊急停止端點需要有效管理員憑證或進行中訂單 Token。' }),
+            { status: 403, headers: { 'Content-Type': 'application/json' } }
+          )
+        }
+      }
 
       let orderPayload = null
       if (url.pathname === '/api/v1/printer/print-local' && request.method === 'POST') {
@@ -444,7 +493,7 @@ export default {
 
       const response = await fetch(newRequest)
 
-      // 5.1 若下單實體列印成功，非同步寫入 Cloudflare D1 orders 資料庫！
+      // 5.1 若下單實體列印成功，非同步寫入 Cloudflare D1 orders 資料庫（杜絕覆寫已有訂單）
       if (url.pathname === '/api/v1/printer/print-local' && response.ok && env.DB && orderPayload) {
         const clonedResp = response.clone()
         const saveOrderD1Task = async () => {
@@ -459,11 +508,12 @@ export default {
             const shipCost = backendData?.pricing?.shipping_cost ?? 60
             const totalPrice = backendData?.pricing?.total_price ?? (matCost + shipCost)
             await env.DB.prepare(`
-              INSERT OR REPLACE INTO orders (
+              INSERT INTO orders (
                 order_id, job_id, status, customer_name, customer_phone,
                 customer_email, shipping_method, shipping_store_name, shipping_store_id,
                 material_cost, shipping_cost, total_price, raw_order_json
               ) VALUES (?, ?, 'printing', ?, ?, ?, '7-ELEVEN', ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(order_id) DO NOTHING
             `).bind(
               orderId,
               jobId,

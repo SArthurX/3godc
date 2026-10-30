@@ -123,15 +123,6 @@ function formatCurrency(val) {
   return Number(val).toLocaleString('zh-TW')
 }
 
-function generateOrderId() {
-  const d = new Date()
-  const year = d.getFullYear()
-  const month = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  const random3 = String(Math.floor(Math.random() * 900) + 100)
-  return `CP${year}${month}${day}${random3}`
-}
-
 function handleStoreSelected(store) {
   selectedStore.value = store
 }
@@ -141,12 +132,11 @@ const isSubmitting = ref(false)
 const submitError = ref('')
 const lastFormData = ref(null)
 
-async function handleFormSubmit(formData, force = false) {
+async function handleFormSubmit(formData) {
   isSubmitting.value = true
   submitError.value = ''
   lastFormData.value = formData
 
-  const orderId = generateOrderId()
   const weight = pricingData.value?.model_weight_g ? `${pricingData.value.model_weight_g} g` : '50 g'
   const time = pricingData.value?.estimated_print_time_human || '約 2 小時'
   const filename = pricingData.value?.gcode_filename || pricingData.value?.stl_filename || pricingData.value?.filename || 'custom_model.stl'
@@ -158,7 +148,7 @@ async function handleFormSubmit(formData, force = false) {
     return
   }
 
-  // 1. 呼叫後端本地直印 API
+  // 1. 呼叫後端本地直印 API（由後端權威生成訂單編號與存取權杖，禁止前端偽造）
   let printResult = null
   try {
     const resp = await fetch('/api/v1/printer/print-local', {
@@ -169,14 +159,12 @@ async function handleFormSubmit(formData, force = false) {
       },
       body: JSON.stringify({
         gcode_filename: gcodeFile,
-        order_id: orderId,
         customer_name: formData.name,
         customer_phone: formData.phone,
         customer_email: formData.email,
         shipping_store_name: formData.storeName,
         shipping_store_id: formData.storeId,
         coupon_code: appliedCoupon.value ? appliedCoupon.value.code : null,
-        force: force,
       }),
     })
 
@@ -195,9 +183,9 @@ async function handleFormSubmit(formData, force = false) {
     return
   }
 
-  // 2. 構建訂單資料（以伺服器端回傳之權威計價與身分代碼為準）
+  // 2. 構建訂單資料（以伺服器端回傳之權威編號、計價與隨機身分代碼為準）
   const isMyship = formData.shippingMethod === 'myship'
-  const finalOrderId = printResult?.order_id || orderId
+  const finalOrderId = printResult?.order_id || `CP${Date.now()}`
   const accessToken = printResult?.access_token || null
   const trackingUrl = printResult?.tracking_url || `/order/${finalOrderId}${accessToken ? '?token=' + accessToken : ''}`
 
@@ -564,17 +552,10 @@ onMounted(() => {
               <div class="flex flex-wrap items-center gap-2.5 pt-2 border-t border-rose/20 text-xs">
                 <button
                   type="button"
-                  @click="handleFormSubmit(lastFormData, false)"
-                  class="px-3 py-1.5 rounded bg-cream border border-clay text-charcoal hover:bg-linen transition-colors cursor-pointer"
-                >
-                  重試連線
-                </button>
-                <button
-                  type="button"
-                  @click="handleFormSubmit(lastFormData, true)"
+                  @click="handleFormSubmit(lastFormData)"
                   class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors cursor-pointer"
                 >
-                  強制執行開印
+                  重試連線
                 </button>
                 <button
                   type="button"
