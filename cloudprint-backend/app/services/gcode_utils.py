@@ -1,0 +1,66 @@
+"""
+CloudPrint Backend — G-code 安全檢查工具
+防止惡意注入破壞性指令（如 M112 急停、M81 切斷電源、M28 覆寫檔案）或極端危險溫度。
+"""
+
+import re
+from pathlib import Path
+
+# 禁止的危險指令
+_DANGEROUS_COMMANDS = {
+    "M112": "緊急強制停止 (Emergency Stop)",
+    "M81": "切斷機台主電源 (Power Off)",
+    "M28": "開始寫入/覆寫 SD 卡檔案 (Begin Write to SD)",
+    "M29": "停止寫入 SD 卡檔案",
+    "M30": "刪除 SD 卡檔案 (Delete SD File)",
+    "M999": "重啟/重置韌體 (Restart / Firmware Reset)",
+}
+
+# 溫度上限限制
+MAX_EXTRUDER_TEMP = 300.0  # 噴嘴最高 300°C
+MAX_BED_TEMP = 115.0       # 熱床最高 115°C
+
+_M104_RE = re.compile(r"^\s*M10[49]\s+[^;]*S([0-9.]+)", re.IGNORECASE)
+_M140_RE = re.compile(r"^\s*M1[49]0\s+[^;]*S([0-9.]+)", re.IGNORECASE)
+
+
+def scan_gcode_safety(gcode_path: Path) -> tuple[bool, str]:
+    """
+    掃描 G-code 檔案內容，檢測是否包含危險指令或超出物理限制的溫度。
+    回傳 (is_safe, error_message)。
+    """
+    if not gcode_path.exists():
+        return False, "G-code 檔案不存在"
+
+    try:
+        with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line_no, raw_line in enumerate(f, start=1):
+                # 移除註解與首尾空白
+                line = raw_line.split(";", 1)[0].strip()
+                if not line:
+                    continue
+
+                # 檢查指令代碼
+                parts = line.split()
+                cmd = parts[0].upper()
+
+                if cmd in _DANGEROUS_COMMANDS:
+                    return False, f"第 {line_no} 行包含受禁止的危險指令 '{cmd}': {_DANGEROUS_COMMANDS[cmd]}"
+
+                # 檢查噴嘴目標溫度
+                m_nozzle = _M104_RE.match(line)
+                if m_nozzle:
+                    temp = float(m_nozzle.group(1))
+                    if temp > MAX_EXTRUDER_TEMP:
+                        return False, f"第 {line_no} 行噴嘴溫度 {temp}°C 超過安全上限 ({MAX_EXTRUDER_TEMP}°C)"
+
+                # 檢查熱床目標溫度
+                m_bed = _M140_RE.match(line)
+                if m_bed:
+                    temp = float(m_bed.group(1))
+                    if temp > MAX_BED_TEMP:
+                        return False, f"第 {line_no} 行熱床溫度 {temp}°C 超過安全上限 ({MAX_BED_TEMP}°C)"
+
+        return True, ""
+    except Exception as e:
+        return False, f"掃描 G-code 檔案時發生錯誤: {e}"
