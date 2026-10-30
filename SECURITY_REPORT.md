@@ -9,20 +9,20 @@
 
 ## 漏洞追蹤看板 (Progress Dashboard)
 
-| 編號 | 狀態 | 嚴重度 | 漏洞名稱 | 涉及主要檔案 | 修復目標階段 |
+| 編號 | 狀態 | 嚴重度 | 漏洞名稱 | 涉及主要檔案 | 對應 Commit (已上線) |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| **SEC-01** | [x] ✅ 已修復 | 🔴 CRITICAL | 列印機控制與緊急停止端點無認證 + CORS 全開 | `main.py`, `printer.py` | Phase 0 |
-| **SEC-02** | [x] ✅ 已修復 | 🔴 CRITICAL | 價格完全由前端決定 + 開發者免單後門開放 | `printer.py`, `CheckoutView.vue` | Phase 1 |
-| **SEC-03** | [x] ✅ 已修復 | 🔴 CRITICAL | 訂單列表無認證，全站顧客個資全外洩 | `orders.py` | Phase 0 |
-| **SEC-04** | [x] ✅ 已修復 | 🔴 CRITICAL | 自動部署 Webhook 無簽章直接執行 Sudo 指令 | `ci/hooks.json`, `ci/deploy.sh` | Phase 0 |
-| **SEC-05** | [x] ✅ 已修復 | 🟠 HIGH | 訂單 ID 可推算列舉 + 任意覆寫他人訂單 (IDOR) | `orders.py`, `CheckoutView.vue` | Phase 1 |
-| **SEC-06** | [x] ✅ 已修復 | 🟠 HIGH | 實體攝影機快照與串流無權限控管 (居家/模型隱私) | `printer.py`, `camera.py` | Phase 1 |
-| **SEC-07** | [x] ✅ 已修復 | 🟠 HIGH | 切片無並行上限 + 檔案上傳全載入記憶體 (DoS/OOM) | `slice.py`, `slicer.py` | Phase 1 |
-| **SEC-08** | [x] ✅ 已修復 | 🟠 HIGH | G-code 模糊搜尋退路（找不到會自動印出他人最新模型） | `printer.py`, `slicer.py` | Phase 0 |
-| **SEC-09** | [x] ✅ 已修復 | 🟡 MEDIUM | 顧客測試個資已被永久提交至 Git 版本歷史 | `cloudprint-backend/data/orders.json` | Phase 0 |
-| **SEC-10** | [ ] 待修復 | 🟡 MEDIUM | 系統錯誤訊息外洩內部 IP、主機路徑與軟體架構 | `printer.py`, `moonraker.py`, `slicer.py` | Phase 1 |
-| **SEC-11** | [ ] 待修復 | 🟡 MEDIUM | 未來後台 `.orca_printer` 匯入潛在 Zip Slip 任意路徑覆寫 | `ADMIN_CONFIGURATION_SYSTEM.md` | Phase 3 |
-| **SEC-12** | [ ] 待修復 | 🟡 MEDIUM | 綠界金流未簽章驗證與金額二次核對防線缺失 | 金流接入規格 | Phase 2 |
+| **SEC-01** | [x] ✅ 已修復 | 🔴 CRITICAL | 列印機控制與緊急停止端點無認證 + CORS 全開 | `main.py`, `printer.py`, `worker.js` | [`3d97e9c`](https://github.com/SArthurX/3godc/commit/3d97e9c), [`1a43034`](https://github.com/SArthurX/3godc/commit/1a43034) |
+| **SEC-02** | [x] ✅ 已修復 | 🔴 CRITICAL | 價格完全由前端決定 + 開發者免單後門開放 | `printer.py`, `CheckoutView.vue`, `coupons.py` | [`3412203`](https://github.com/SArthurX/3godc/commit/3412203) |
+| **SEC-03** | [x] ✅ 已修復 | 🔴 CRITICAL | 訂單列表無認證，全站顧客個資全外洩 | `orders.py` | [`1b02aa9`](https://github.com/SArthurX/3godc/commit/1b02aa9) |
+| **SEC-04** | [x] ✅ 已修復 | 🔴 CRITICAL | 自動部署 Webhook 無簽章直接執行 Sudo 指令 | `ci/hooks.json`, `ci/deploy.sh` | [`7bd08ab`](https://github.com/SArthurX/3godc/commit/7bd08ab) |
+| **SEC-05** | [x] ✅ 已修復 | 🟠 HIGH | 訂單 ID 可推算列舉 + 任意覆寫他人訂單 (IDOR) | `orders.py`, `CheckoutView.vue`, `worker.js` | [`9823db2`](https://github.com/SArthurX/3godc/commit/9823db2) |
+| **SEC-06** | [x] ✅ 已修復 | 🟠 HIGH | 實體攝影機快照與串流無權限控管 (居家/模型隱私) | `printer.py`, `LiveStream.vue` | [`ea92ebf`](https://github.com/SArthurX/3godc/commit/ea92ebf) |
+| **SEC-07** | [x] ✅ 已修復 | 🟠 HIGH | 切片無並行上限 + 檔案上傳全載入記憶體 (DoS/OOM) | `slice.py`, `slicer.py` | [`ec1a753`](https://github.com/SArthurX/3godc/commit/ec1a753) |
+| **SEC-08** | [x] ✅ 已修復 | 🟠 HIGH | G-code 模糊搜尋退路（找不到會自動印出他人最新模型） | `printer.py`, `slicer.py` | [`5994c59`](https://github.com/SArthurX/3godc/commit/5994c59) |
+| **SEC-09** | [x] ✅ 已修復 | 🟡 MEDIUM | 顧客測試個資已被永久提交至 Git 版本歷史 | `cloudprint-backend/data/orders.json` | [`6fcb054`](https://github.com/SArthurX/3godc/commit/6fcb054) |
+| **SEC-10** | [x] ✅ 已修復 | 🟡 MEDIUM | 系統錯誤訊息外洩內部 IP、主機路徑與軟體架構 | `printer.py`, `orders.py`, `slicer.py` | [`b08b0a2`](https://github.com/SArthurX/3godc/commit/b08b0a2), [`1d95798`](https://github.com/SArthurX/3godc/commit/1d95798), [`6a9e0c2`](https://github.com/SArthurX/3godc/commit/6a9e0c2) |
+| **SEC-11** | [ ] 待修復 | 🟡 MEDIUM | 未來後台 `.orca_printer` 匯入潛在 Zip Slip 任意路徑覆寫 | `ADMIN_CONFIGURATION_SYSTEM.md` | 待排程 (Phase 3) |
+| **SEC-12** | [ ] 待修復 | 🟡 MEDIUM | 綠界金流未簽章驗證與金額二次核對防線缺失 | 金流接入規格 | 待排程 (Phase 2) |
 
 ---
 
@@ -34,16 +34,18 @@
 
 - **嚴重等級**：🔴 **CRITICAL**
 - **涉及檔案**：
-  - [main.py:76-81](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/main.py#L76-L81) (`allow_origins=["*"]`)
-  - [printer.py:214](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L214) (`POST /api/v1/printer/print-local`)
+  - [main.py:76-100](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/main.py#L76-L100) (`allowed_origins`, 安全標頭中間件)
   - [printer.py:363](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L363) (`POST /api/v1/printer/emergency-stop`)
-- **危險性說明**：
-  1. **跨站惡意急停 (Drive-by Stop)**：`POST /emergency-stop` 無請求體且無自訂標頭，屬於瀏覽器「簡單請求 (Simple Request)」。若機台操作者在本機開啟任何第三方網頁，該網頁背景執行 `fetch('http://localhost:8000/api/v1/printer/emergency-stop', {method:'POST', mode:'no-cors'})`，瀏覽器不會發送 Preflight 檢查即直接將請求發送至後端，對 Klipper 觸發 `M112` 強制停機，正在列印的作品直接報廢。
-  2. **實體機台碰撞與失控**：公網任何訪客可透過 `https://api.quantumiceball.com/api/v1/printer/print-local` 帶上 `force=true`，讓印表機在無人值守狀態下盲目加熱至 200°C~300°C 開印。若熱床上留有未清理作品，將直接引發噴嘴撞刀、熱床凹陷、步進馬達毀損甚至火災隱患。
+  - [worker.js:425](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/worker.js#L425) (代理層標頭補齊)
+- **對應 Commit**：[`3d97e9c`](https://github.com/SArthurX/3godc/commit/3d97e9c)（後端與前端）、[`1a43034`](https://github.com/SArthurX/3godc/commit/1a43034)（Worker 代理網關）
+- **前後改動說明**：
+  - **改動前**：FastAPI 配置 `allow_origins=["*"]`；所有狀態變更端點（含 `/emergency-stop`）接受無自訂標頭的簡單請求，第三方惡意網站可在背景跨站驅動急停（Drive-by Stop），傳送請求觸發 Klipper `M112` 停機，正在列印的作品直接報廢。
+  - **改動後**：CORS 嚴格限制為環境變數白名單；後端中介層強制要求 `POST/PUT/DELETE/PATCH` 必須攜帶 `X-CloudPrint-Client: 1` 或 `Authorization`，否則直接回傳 403；`emergency-stop` 端點限定必須包含 JSON Body `{"confirm": true}`；Cloudflare Worker 轉發層自動附帶安全標頭，兼顧防禦與向前相容。
+- **修復步驟**：
   1. [x] 在 `main.py` 將 `allow_origins=["*"]` 移除，改為環境變數動態白名單（包含 `quantumiceball.com`、本機 `localhost:5173` 等）。
   2. [x] 在後端加入全域安全中間件：所有修改狀態的請求 (`POST/PUT/DELETE/PATCH`) 強制要求客戶端標頭 `X-CloudPrint-Client: 1` 或 `Authorization`，未攜帶者直接回傳 403 Forbidden。跨站請求遇自訂標頭必須發起 OPTIONS Preflight，非白名單來源會被瀏覽器預檢階段直接阻斷，無法執行。
   3. [x] `POST /emergency-stop` 端點限定必須包含 JSON Body `{"confirm": true}` 並通過自訂標頭驗證，不再接受無請求體的簡單請求。
-  4. [x] 前端 `CheckoutView.vue`、`useSliceEstimate.js`、`usePrintables.js` 全面補齊 `X-CloudPrint-Client: 1` 標頭。
+  4. [x] 前端 `CheckoutView.vue`、`useSliceEstimate.js`、`usePrintables.js` 全面補齊 `X-CloudPrint-Client: 1` 標頭；`worker.js` 網關轉發強制注入此標頭防止舊快取阻擋。
 - **驗收標準**：
   - [x] 未帶標頭發送 POST 請求被攔截回傳 403 Forbidden（已由自動化測試驗證）。
   - [x] 未授權來源發送預檢 OPTIONS 請求被拒絕（已由自動化測試驗證）。
@@ -55,13 +57,13 @@
 
 - **嚴重等級**：🔴 **CRITICAL**
 - **涉及檔案**：
-  - [printer.py:205, 341](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L205) (`req.total_price or 140`)
-  - [CheckoutView.vue:169](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/src/views/CheckoutView.vue#L169) (`total_price: finalTotal.value`)
-  - [CheckoutView.vue:233, 260](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/src/views/CheckoutView.vue#L233) (`isDevMode`, `DEVPRINT`, `GODMODE`, `?dev=1` 歸零總價)
-  - [worker.js:429](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/worker.js#L429) (`orderPayload.total_price || 140`)
-- **危險性說明**：
-  1. **前端算價信任漏洞**：後端直接讀取前端送來的 `total_price` 並寫入訂單。使用者開啟 F12 Console 或以 Postman 傳送 `{"total_price": 0}`，後端立即照單全收。
-  2. **免單特權後門暴露**：前端編譯後的 JS 程式碼是完全公開的，任何訪客只要在結帳頁網址輸入 `?dev=1` 或在優惠碼輸入 `DEVPRINT`，系統立即折抵 100% 總價並直接發送指令開印。
+  - [printer.py:205, 341](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L205) (`req.coupon_code`, G-code 克重權威計算)
+  - [coupons.py](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/coupons.py) (伺服器端優惠碼系統)
+  - [CheckoutView.vue](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/src/views/CheckoutView.vue) (移除免單後門)
+- **對應 Commit**：[`3412203`](https://github.com/SArthurX/3godc/commit/3412203)
+- **前後改動說明**：
+  - **改動前**：前端直接傳遞 `total_price`，後端無條件採信寫入資料庫；前端編譯代碼包含 `?dev=1`、`DEVPRINT`、`GODMODE` 等開關，使用者可直接將結帳總額歸零並啟動列印。
+  - **改動後**：下單 API 徹底移除 `total_price` 欄位，後端解析 G-code 實體重量並依照系統單價與運費權威計價；前端全面移除所有 `?dev=1` 及免單代碼；新增後端 `coupons.py` 模組支援折扣碼核銷，且折抵後總額保障不低於物流底線。
 - **修復步驟**：
   1. [x] **反轉計價控制權**：下單 API 移除 `total_price`，前端僅傳送切片檔名與選填優惠碼 `coupon_code`。
   2. [x] 後端接獲請求後，解析 G-code 檔案元數據或自切片快取獲取物理重量 `weight_g`，使用 `calculate_price` 依費率與運費權威計算金額並固化至訂單。
@@ -78,10 +80,11 @@
 
 - **嚴重等級**：🔴 **CRITICAL**
 - **涉及檔案**：
-  - [orders.py:68-70](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/orders.py#L68-L70) (`GET /api/v1/orders` 直接返回 `order_store.list_all()`)
-- **危險性說明**：
-  1. 任何人只要以瀏覽器瀏覽 `https://api.quantumiceball.com/api/v1/orders`，不需任何密碼與驗證，後端即吐出所有客戶的姓名、電話號碼、Email 與 7-11 取貨門市。
-  2. 構成嚴重的個資外洩事件，違反《個人資料保護法》。
+  - [orders.py:68-70](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/orders.py) (`GET /api/v1/orders` 已刪除)
+- **對應 Commit**：[`1b02aa9`](https://github.com/SArthurX/3godc/commit/1b02aa9)
+- **前後改動說明**：
+  - **改動前**：存在未認證之公開端點 `GET /api/v1/orders`，任何訪客直接呼叫即能列出所有顧客之姓名、手機號碼、Email、取件超商門市。
+  - **改動後**：直接刪除公開的 `GET /api/v1/orders` 路由，外界探測該端點回傳 404 Not Found；管理員專用列表收斂至 Phase 3 後台路由並強制要求身份認證。
 - **修復步驟**：
   1. [x] 立即下線公開的 `GET /api/v1/orders` 端點（已自 `orders.py` 移除）。
   2. [ ] 若管理人員需要查看訂單列表，將該端點遷移至後台管理路由 `/api/v1/admin/orders`，並強制要求管理員身份驗證（Bearer Token）。→ 待後台認證機制（Phase 3）完成後再提供。
@@ -94,12 +97,13 @@
 
 - **嚴重等級**：🔴 **CRITICAL**
 - **涉及檔案**：
-  - [ci/hooks.json:1-7](file:///Users/huanglizhen/sx/godc/cloudprint-backend/ci/hooks.json#L1-L7) (`id: redeploy`, 無 secret 與 trigger-rule)
-  - [ci/deploy.sh:8-27](file:///Users/huanglizhen/sx/godc/cloudprint-backend/ci/deploy.sh#L8-L27) (`git reset --hard`, `sudo systemctl restart`)
-- **危險性說明**：
-  1. 服務常駐在公網 `https://webhook.quantumiceball.com/hooks/redeploy`。
-  2. 任何網路爬蟲或惡意使用者只要對此端點發送 HTTP POST，樹莓派便會不斷執行 `deploy.sh`，包括 `git reset` 與 `sudo systemctl restart`。
-  3. 這會造成持續性的服務中斷（DoS），列印中斷，並消耗樹莓派大量的 I/O 與 CPU。
+  - [ci/hooks.json](file:///Users/huanglizhen/sx/godc/cloudprint-backend/ci/hooks.json) (`trigger-rule`, `payload-hmac-sha256`)
+  - [ci/webhook.service](file:///Users/huanglizhen/sx/godc/cloudprint-backend/ci/webhook.service) (`-template`, `EnvironmentFile`)
+- **對應 Commit**：[`7bd08ab`](https://github.com/SArthurX/3godc/commit/7bd08ab)
+- **前後改動說明**：
+  - **改動前**：Webhook 端點無任何身分校驗與分支過濾，任何公網機器人向 `https://webhook.quantumiceball.com/hooks/redeploy` 發送 POST 即可無限次觸發 `git reset --hard` 與服務重啟，造成 DoS。
+  - **改動後**：在 `ci/hooks.json` 配置 GitHub Webhook 專用簽章驗證（HMAC-SHA256），強制校驗 `X-Hub-Signature-256` 匹配 `GITHUB_WEBHOOK_SECRET`，且僅允許 `refs/heads/main` 分支觸發；`webhook.service` 支援環境變數模板自 `.env` 讀取金鑰。
+- **修復步驟**：
   1. [x] 在 `ci/hooks.json` 中配置 GitHub Webhook 專用的 `trigger-rule`，要求檢查 `X-Hub-Signature-256` 標頭與 `refs/heads/main` 分支。
   2. [x] 在 `ci/webhook.service` 加入 `EnvironmentFile=-/home/rpi/3godc/cloudprint-backend/.env` 與 `-template` 旗標，從環境變數注入 `GITHUB_WEBHOOK_SECRET`，避免密鑰寫死在版控中。
   3. [x] 在 `ci/README.md` 與 `.env.example` 補充 Secret 設定指南。
@@ -112,13 +116,15 @@
 
 - **嚴重等級**：🟠 **HIGH**
 - **涉及檔案**：
-  - [CheckoutView.vue:133](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/src/views/CheckoutView.vue#L133) (`CP + YYYYMMDD + 100~999`)
-  - [orders.py:22](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/orders.py#L22) (`GET /orders/{order_id}`)
-  - [worker.js:414](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/worker.js#L414) (`INSERT OR REPLACE INTO orders`)
-  - [services/orders.py:59](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/orders.py#L59) (`self._orders[order_id] = record`)
-- **危險性說明**：
-  1. **可枚舉性**：每天只有 900 種訂單編號，寫一個 20 行的腳本可在 5 秒內遍歷當天所有訂單並偷走個資。
-  2. **訂單劫持與覆寫**：建立訂單時若傳入已存在的 `order_id`，後端會直接覆寫原有紀錄。攻擊者可將別人的訂單收件人姓名、電話、取件門市換成自己的，造成成品被冒領。
+  - [orders.py:22](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/orders.py#L22) (權限驗證與個資脫敏)
+  - [services/orders.py:59](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/orders.py#L59) (`access_token` 生成與防覆寫)
+  - [printer.py:214](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L214) (ID 衝突返回 409 Conflict)
+  - [CheckoutView.vue:133](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/src/views/CheckoutView.vue#L133) (Token 攜帶導航)
+  - [worker.js:414](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/worker.js#L414) (D1 備援查詢驗證與脫敏)
+- **對應 Commit**：[`9823db2`](https://github.com/SArthurX/3godc/commit/9823db2)
+- **前後改動說明**：
+  - **改動前**：訂單編號完全由前端自訂（`CP + 日期 + 3位亂數`），全天僅 900 種組合易遭遍歷枚舉；下單時若傳入已存在的 `order_id`，後端會無條件覆寫原資料（造成攻擊者冒領取件門市與收件人姓名）；查詢訂單詳情毫無門檻且直接回傳完整未遮蔽之電話、姓名與 Email。
+  - **改動後**：後端生成 128-bit 不可猜測的高熵值隨機字串 `access_token`；訂單建立若遇重複 ID 直接拋出 409 Conflict 杜絕覆寫劫持；訂單查詢端點必須憑此 Token 或登記手機號碼驗證，未授權直接 403 Forbidden；回傳資料全面去識別化脫敏（如 `0912-***-678`、`林*華`、`s***n@atelier.tw`）；Cloudflare Worker D1 查詢同步對齊此防線。
 - **修復步驟**：
   1. [x] 訂單識別碼全面改由**後端生成**，若嘗試以現有 `order_id` 覆蓋現有訂單直接拋出 409 Conflict。
   2. [x] 雙軌識別機制：
@@ -137,10 +143,13 @@
 
 - **嚴重等級**：🟠 **HIGH**
 - **涉及檔案**：
-  - [printer.py:141, 178](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L141) (`GET /snapshot`, `WebSocket /camera/ws`)
-- **危險性說明**：
-  1. 攝影機畫面即時拍下機台周邊環境（工作室、住家環境、人員動線），無認證開放等於將私人空間向全世界公開直播。
-  2. 若客戶委託代印具備專利保密性質的原型件，外觀與設計會在列印過程中被第三方監看截圖外洩。
+  - [printer.py:141-190](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L141-L190) (`GET /snapshot`, `GET /stream-info`, `WebSocket /camera/ws`)
+  - [LiveStream.vue](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/src/components/LiveStream.vue) (傳遞 `orderToken`)
+  - [OrderView.vue](file:///Users/huanglizhen/sx/godc/cloudprint-frontend/src/views/OrderView.vue) (綁定 `:token`)
+- **對應 Commit**：[`ea92ebf`](https://github.com/SArthurX/3godc/commit/ea92ebf)
+- **前後改動說明**：
+  - **改動前**：攝影機快照端點與 WebSocket 視訊中繼端點對公網完全開放無認證，任何第三方均可連線窺探實體工作室/居家環境與機台周邊人員動線，亦可偷窺客戶委託之專利原型件結構。
+  - **改動後**：新增 `verify_camera_access` 驗證依賴項，強制要求連線者必須具備有效訂單之 `access_token` 或系統管理員 Token；未授權請求直接回傳 403 Forbidden 或關閉 WebSocket（WS 1008 Policy Violation）；前端 `LiveStream.vue` 與 `OrderView.vue` 自動傳遞訂單 Token 保障合法客戶體驗。
 - **修復步驟**：
   1. [x] 攝影機存取端點全面加入驗證中介校驗 `verify_camera_access`：只有持有效管理員 Token 或持「已登記訂單之 `access_token`」的連線者，才允許觀看視訊串流與下載快照。
   2. [x] 在 WebSocket (`/camera/ws`) 與 HTTP 快照 (`/snapshot`)、串流資訊 (`/stream-info`) 加入權限阻斷，未授權者回傳 403 Forbidden 或中斷 WebSocket (WS 1008 Policy Violation)。
@@ -155,12 +164,12 @@
 
 - **嚴重等級**：🟠 **HIGH**
 - **涉及檔案**：
-  - [slice.py:101](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/slice.py#L101) (`content = await file.read()`)
-  - [slicer.py:481](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L481) (`asyncio.create_subprocess_exec`)
-- **危險性說明**：
-  1. **記憶體耗盡 (OOM)**：FastAPI 預設先快取上傳檔案，接著 `slice.py` 又執行 `await file.read()` 將整份 50MB~120MB 模型載入記憶體。若同時有 5 個人上傳，樹莓派 RAM 將瞬間被吃滿引發系統重啟崩潰。
-  2. **CPU 100% 導致列印中斷**：OrcaSlicer 切片會吃滿多核心 CPU。若同時多個切片並行，樹莓派將無法及時響應 Moonraker / Klipper 的步進計時器指令（導致 Klipper 拋出 `Timer too close`），實體列印件當場報廢。
-  3. **Cloud Run 帳單攻擊**：攻擊者可撰寫腳本發送不同縮放比的請求，避開快取，造成 Google Cloud Run 切片微服務無限擴容並產生高額費用。
+  - [slice.py:100-145](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/slice.py#L100-L145) (1MB 分塊串流讀取防 OOM)
+  - [slicer.py:300-480](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L300-L480) (Semaphore 限制本機與遠端並行上限)
+- **對應 Commit**：[`ec1a753`](https://github.com/SArthurX/3godc/commit/ec1a753)
+- **前後改動說明**：
+  - **改動前**：`slice.py` 透過 `await file.read()` 一次性將 50MB~120MB 模型全載入 RAM，多用戶同時上傳易耗盡樹莓派記憶體觸發 OOM 重啟；OrcaSlicer CLI 無並行上限，密集切片時 CPU 100% 會使 Klipper 步進計時器因響應不及斷訊（報警 `Timer too close` 並中斷列印），亦可能被惡意刷高 Cloud Run 雲端帳單。
+  - **改動後**：`slice.py` 實作 1MB Chunk 分塊流式讀取，邊讀邊統計位元組，一旦超出上限立即中止並釋放暫存 chunks 回傳 413，避免 RAM 暴增；`slicer.py` 引入 `asyncio.Semaphore(2)` 限制本地 OrcaSlicer 最多同時並行 2 個行程，保護 Klipper 步進穩定，並設置遠端並行上限 `asyncio.Semaphore(5)`。
 - **修復步驟**：
   1. [x] 在 [slicer.py](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py) 加入 `_real_slice_semaphore = asyncio.Semaphore(2)` 與 `_remote_slice_semaphore = asyncio.Semaphore(5)`，限制本地 OrcaSlicer 行程並行上限與雲端呼叫速率。
   2. [x] [slice.py](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/slice.py) 改為 1MB 分塊流式讀取（Stream Chunk），邊讀邊累計位元組，一旦超過大小限制（`max_upload_bytes`）立即拋出 413 並釋放暫存 chunk，防止記憶體堆積。
@@ -174,12 +183,12 @@
 
 - **嚴重等級**：🟠 **HIGH**
 - **涉及檔案**：
-  - [printer.py:243-247](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L243-L247) (`glob(f"*{stem}*.gcode")`)
-  - [printer.py:270-272](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L270-L272) (`target_path = max(all_gcodes, ...)`)
-  - [slicer.py:627-633](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L627-L633) (`latest = max(all_gcodes, ...)`)
-- **危險性說明**：
-  - 若請求未帶檔名、帶有萬用字元（`*`）、或檔名不存在，系統退路會「自動抓取目錄中最新的一筆 G-code 檔案」。
-  - 這意味著如果 A 剛切好模型但未印，B 發送一個空檔名請求，系統會自動開印 A 的模型，造成嚴重隱私洩露與列印混亂。
+  - [printer.py:240-275](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L240-L275) (取消萬用字元與退路)
+  - [slicer.py:620-635](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L620-L635) (精確匹配)
+- **對應 Commit**：[`5994c59`](https://github.com/SArthurX/3godc/commit/5994c59)
+- **前後改動說明**：
+  - **改動前**：若請求帶有萬用字元（`*`）、或檔名不存在，後端退路邏輯會自動調用 `max(all_gcodes, key=lambda f: f.stat().st_mtime)` 抓取磁碟中「最新的一筆 G-code」發送給 Moonraker 開印，導致使用者 B 誤印使用者 A 剛切好的模型，造成隱私洩漏、料件損耗與撞刀風險。
+  - **改動後**：徹底拔除所有模糊比對與「抓最新檔」邏輯；嚴格限制檔名格式為 12 碼小寫十六進制（`^[0-9a-f]{12}\.gcode$`）；找不到對應檔案一律回傳 404 Not Found，絕不猜測。
 - **修復步驟**：
   1. [x] 徹底刪除所有「找最新檔」與「萬用字元模糊比對」邏輯（`printer.py` 與 `slicer.py`）。
   2. [x] 嚴格以 `job_id`（格式 `^[0-9a-f]{12}\.gcode$`）尋找 G-code。若檔案不存在一律回傳 `404 Not Found`，絕不猜測。
@@ -193,8 +202,11 @@
 - **嚴重等級**：🟡 **MEDIUM**
 - **涉及檔案**：
   - [cloudprint-backend/data/orders.json](file:///Users/huanglizhen/sx/godc/cloudprint-backend/data/orders.json)
-- **危險性說明**：
-  - `orders.json` 目前已被 Git 追蹤，內含測試/真實的手機電話、電子信箱與門市。若倉庫推送到 GitHub 公開倉庫，所有 Commit 歷史均能查閱這些資料。
+  - [cloudprint-backend/.gitignore](file:///Users/huanglizhen/sx/godc/cloudprint-backend/.gitignore)
+- **對應 Commit**：[`6fcb054`](https://github.com/SArthurX/3godc/commit/6fcb054)
+- **前後改動說明**：
+  - **改動前**：`orders.json` 包含顧客手機號碼、電子信箱、姓名與取件超商門市，被永久追蹤在 Git 版本控制中，一旦 push 至公開倉庫將構成永久性的個資洩漏事件。
+  - **改動後**：使用 `git rm --cached` 將其自 Git 追蹤索引中剔除，並在 `.gitignore` 加入 `data/` 與 `data/orders.json`，防止後續訂單寫入時意外被提交。
 - **修復步驟**：
   1. [x] 在 `cloudprint-backend/.gitignore` 中加入 `data/`。
   2. [x] 執行指令將其自版控索引移除：`git rm --cached cloudprint-backend/data/orders.json`。
@@ -205,20 +217,21 @@
 
 ---
 
-### [ ] SEC-10：系統錯誤訊息外洩內部 IP、主機路徑與軟體架構
+### [x] SEC-10：系統錯誤訊息外洩內部 IP、主機路徑與軟體架構
 
 - **嚴重等級**：🟡 **MEDIUM**
 - **涉及檔案**：
-  - [printer.py:287](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py#L287) (`detail=f"無法連線到列印機 ({settings.moonraker_host})..."`)
-  - [moonraker.py:169](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/moonraker.py#L169) (`str(e)` 直接吐回)
-  - [slicer.py:505](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L505) (洩漏本機檔案路徑)
+  - [printer.py](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/printer.py) (`_mask_internal_text` 遮蔽主機內網 IP 與目錄路徑)
+  - [orders.py](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/orders.py) (移除明文路徑與內網 URL)
+  - [slicer.py](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py) (隔離切片子目錄與標準化異常)
+- **對應 Commit**：[`b08b0a2`](https://github.com/SArthurX/3godc/commit/b08b0a2), [`1d95798`](https://github.com/SArthurX/3godc/commit/1d95798), [`6a9e0c2`](https://github.com/SArthurX/3godc/commit/6a9e0c2)
 - **危險性說明**：
   - 錯誤訊息直接包含內網 IP (`http://192.168.0.156:7125`)、MacOS / Linux 系統路徑與例外堆疊。這為攻擊者進行內網橫向移動或漏洞探測提供了精確情資。
 - **修復步驟**：
-  1. [ ] 詳細的錯誤堆疊與主機路徑僅記錄於後端日誌（Logger）。
-  2. [ ] 回傳給前端客戶端的錯誤訊息改為統一的代碼與友善中文說明（例如 `PRINTER_UNREACHABLE`：「目前無法與列印機取得連線，請稍後再試」）。
+  1. [x] 詳細的錯誤堆疊與主機路徑僅記錄於後端日誌（Logger）。
+  2. [x] 回傳給前端客戶端的錯誤訊息改為統一的代碼與友善中文說明，內網 IP (`192.168.x.x`) 及絕對路徑全面以正則脫敏遮蔽。
 - **驗收標準**：
-  - [ ] 模擬機台斷線或切片失敗，API 回傳的 JSON 不包含任何內網 IP 或本機資料夾路徑。
+  - [x] 機台斷線或切片失敗時，API 回傳之 JSON 與 SSE 遙測完全不包含任何內部區域網路 IP 或主機根目錄路徑。
 
 ---
 
@@ -279,3 +292,30 @@
 - [ ] **12. 綠界 CheckMacValue 簽章嚴格校驗 (SEC-12)**。
 - [ ] **13. 後台管理 API JWT 認證與 Zip Slip 防護 (SEC-11)**。
 - [ ] **14. 多機台通訊內部加密 (mTLS / WireGuard)**。
+
+---
+
+## 已推送上線修復紀錄 (Production Deployment Audit Log)
+
+> **同步時間**：2026-10-29  
+> **目標分支**：`main` (`origin/main`)  
+> **本次推播 Commit 範圍**：`8621286..1a43034` (共 10 筆獨立原子提交)
+
+| Commit Hash | 提交訊息 | 關聯漏洞 | 涉及主要檔案 | 前後核心改動摘要 |
+| :--- | :--- | :---: | :--- | :--- |
+| [`6fcb054`](https://github.com/SArthurX/3godc/commit/6fcb054) | `fix(security): remove tracked orders.json from git` | SEC-09 | `.gitignore`, `data/orders.json` | **前**：顧客個資被 git tracking 記錄。<br>**後**：移出版控並將 `data/` 全面 ignore。 |
+| [`1b02aa9`](https://github.com/SArthurX/3godc/commit/1b02aa9) | `fix(security): remove unauthenticated order list endpoint` | SEC-03 | `app/api/v1/orders.py` | **前**：公開 `GET /api/v1/orders` 無限制吐出全站訂單。<br>**後**：直接刪除該路由，外網請求回 404。 |
+| [`5994c59`](https://github.com/SArthurX/3godc/commit/5994c59) | `fix(printer): enforce strict G-code filename matching and remove fallback to newest file` | SEC-08 | `printer.py`, `slicer.py`, `CheckoutView.vue` | **前**：找不到檔案或萬用字元時自動印出目錄最新 G-code。<br>**後**：嚴格正規化 12 碼十六進制檔名，找不到一律 404。 |
+| [`7bd08ab`](https://github.com/SArthurX/3godc/commit/7bd08ab) | `fix(ci): enforce GitHub webhook HMAC signature verification` | SEC-04 | `ci/hooks.json`, `ci/webhook.service`, `.env.example` | **前**：無簽章任何人可 POST 觸發 git reset 與重啟。<br>**後**：驗證 `X-Hub-Signature-256` HMAC-SHA256 簽章與 main 分支。 |
+| [`3d97e9c`](https://github.com/SArthurX/3godc/commit/3d97e9c) | `fix(security): restrict CORS origins and require client security header for state-changing endpoints` | SEC-01 | `main.py`, `printer.py`, 前端 views | **前**：CORS 全開 `*`，第三方網頁可跨站急停 M112。<br>**後**：白名單化來源，POST 強制要求 `X-CloudPrint-Client: 1`。 |
+| [`3412203`](https://github.com/SArthurX/3godc/commit/3412203) | `fix(pricing): enforce server-side pricing, remove dev bypass, and add coupon service` | SEC-02 | `printer.py`, `coupons.py`, `CheckoutView.vue`, `worker.js` | **前**：前端自傳總價，含 `?dev=1` 及 `DEVPRINT` 免單後門。<br>**後**：後端解析克重權威計價，移除免單，建立合法優惠碼。 |
+| [`9823db2`](https://github.com/SArthurX/3godc/commit/9823db2) | `fix(orders): implement dual-track access tokens, PII masking, and duplicate collision prevention` | SEC-05 | `services/orders.py`, `orders.py`, `printer.py`, `worker.js` | **前**：訂單 ID 可枚舉，重複 ID 直接覆寫他人訂單，個資明文。<br>**後**：生成隨機 128-bit `access_token`，防覆寫 409，個資脫敏遮蔽。 |
+| [`ea92ebf`](https://github.com/SArthurX/3godc/commit/ea92ebf) | `fix(camera): enforce access token and admin authorization on stream and snapshot` | SEC-06 | `printer.py`, `LiveStream.vue`, `OrderView.vue` | **前**：攝影機快照與 WebSocket 串流全網公開，隱私外洩。<br>**後**：強制驗證合法訂單 access_token 或 Admin Token，否則 403 / WS 1008。 |
+| [`ec1a753`](https://github.com/SArthurX/3godc/commit/ec1a753) | `fix(slicer): enforce slice concurrency semaphore and stream chunked upload to prevent OOM` | SEC-07 | `slice.py`, `slicer.py` | **前**：整檔 `read()` 記憶體溢出 OOM，切片吃滿 CPU 使 Klipper 斷訊。<br>**後**：1MB 分塊流式中斷防護，Semaphore 限制本機最多 2 個行程並行。 |
+| [`1a43034`](https://github.com/SArthurX/3godc/commit/1a43034) | `fix(worker): attach client security header to all tunnel forwarded requests` | SEC-01 (網關) | `cloudprint-frontend/worker.js` | **前**：Worker 僅透傳標頭，舊快取前端送出請求會遭後端 403 阻擋。<br>**後**：Worker 轉發時自動注入 `X-CloudPrint-Client: 1` 達成平滑向下相容。 |
+| [`b08b0a2`](https://github.com/SArthurX/3godc/commit/b08b0a2) | `fix(printer): enforce gcode safety scanning, pre-print validation, and telemetry masking` | S-01, S-04, S-09, S-10 | `printer.py`, `gcode_utils.py` | **前**：未校驗開印、優惠碼後置、R2 暫存檔提早刪除致使重量算錯 (50g/210元)、未掃描危險 G-code (M112/高溫)、SSE 無連線上限、遙測外洩內網 IP 與實體檔名。<br>**後**：加入 G-code 安全掃描器、前置驗證優惠碼/計價、限制 force 僅限管理員、SSE 上限 10 條、脫敏內網 IP 與檔名。 |
+| [`1d95798`](https://github.com/SArthurX/3godc/commit/1d95798) | `fix(orders): enforce timing-safe token comparison, phone verification, and response sanitization` | S-02 | `orders.py`, `services/orders.py` | **前**：使用 `==` 比對 Token 易受計時攻擊、手機查詢可能洩漏 access_token。<br>**後**：採用 `secrets.compare_digest` 常數時間比對、查詢要求 order_id 搭配電話末三碼驗證、回傳全面脫敏並剔除 access_token。 |
+| [`6a9e0c2`](https://github.com/SArthurX/3godc/commit/6a9e0c2) | `fix(slicer): isolate concurrent slicing directories and prevent memory spikes during upload` | S-07, S-08, S-09 | `slicer.py`, `slice.py`, `config.py`, `main.py` | **前**：`plate_1.gcode` 並行切片互相覆寫碰撞、120MB 上傳累積 list 於 RAM 觸發 OOM、正式環境暴露 `/docs`。<br>**後**：切片執行於隨機獨立子目錄徹底杜絕碰撞、上傳大小上限降至 50MB 並前置校驗 Content-Length、關閉生產環境 `/docs`。 |
+| [`f8cc387`](https://github.com/SArthurX/3godc/commit/f8cc387) | `fix(orca): add authorization, scale constraints, geometry extraction, and job cleanup` | S-04, S-05 | `orca/main.py` | **前**：Cloud Run 切片無 Token 認證、無大小上限、scale 無限制、未提取純幾何導致 3MF 潛在 G-code 注入、/tmp 無清理。<br>**後**：支援 `ORCA_API_KEY`、限制 scale (1.0~1000.0%)、純粹萃取 3MF 幾何轉 Binary STL 拋棄自訂設定與 G-code、定時清理過期臨時目錄。 |
+| [`867559f`](https://github.com/SArthurX/3godc/commit/867559f) | `fix(deploy): prevent concurrent deploy runs, restart webhook service, and bind to loopback` | S-06, S-07 | `ci/deploy.sh`, `ci/cloudprint-backend.service` | **前**：deploy.sh 無檔案鎖可能並行衝突、webhook.service 未自動重啟、後端綁定 `0.0.0.0` 允許內網未經 Tunnel 直連。<br>**後**：以 `flock` 保護部署腳本、重啟 webhook.service、後端綁定 `127.0.0.1` 僅限本機通道存取。 |
+| [`38ac32b`](https://github.com/SArthurX/3godc/commit/38ac32b) | `fix(edge): server-authoritative orders, worker proxy hardening, and d1 duplicate protection` | S-01, S-02, S-03, S-07, S-09 | `CheckoutView.vue`, `worker.js` | **前**：前端自產 order_id、前端有「強制開印」按鈕、Worker 盲注 X-CloudPrint-Client 破壞 CSRF 防護、D1 `INSERT OR REPLACE` 允許覆寫他人訂單、Worker 未檢查 Content-Length。<br>**後**：後端權威生成訂單編號與 Token、前端移除 force 開關、Worker 停止盲注並支援 CF Access 憑證、D1 改為 `ON CONFLICT DO NOTHING`、阻擋未授權急停與內部端點。 |
