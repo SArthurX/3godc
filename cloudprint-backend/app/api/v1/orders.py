@@ -7,6 +7,7 @@ CloudPrint Backend — 訂單 API (v1)
 
 import logging
 import re
+import secrets
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Header, status
 
@@ -59,11 +60,11 @@ async def get_order_by_id(
         expected_token = order.get("access_token")
         client_token = token or x_order_token
 
-        # 方式 A：核對 access_token
-        if client_token and expected_token and client_token == expected_token:
+        # 方式 A：核對 access_token（常數時間比對防計時攻擊）
+        if client_token and expected_token and secrets.compare_digest(client_token, expected_token):
             is_authorized = True
 
-        # 方式 B：核對聯絡電話（比對純數字）
+        # 方式 B：核對訂單編號 + 聯絡電話末三碼或全碼
         if not is_authorized and phone:
             stored_phone = (
                 order.get("customer", {}).get("phone")
@@ -72,22 +73,24 @@ async def get_order_by_id(
             )
             clean_input = re.sub(r"\D", "", phone)
             clean_stored = re.sub(r"\D", "", str(stored_phone))
-            if clean_input and clean_stored and clean_input == clean_stored:
-                is_authorized = True
+            if clean_input and clean_stored:
+                if clean_input == clean_stored or (len(clean_input) >= 3 and clean_stored.endswith(clean_input)):
+                    is_authorized = True
 
-        # 方式 C：管理員 Authorization
+        # 方式 C：管理員 Authorization Header（Bearer <token> 常數時間比對）
         if not is_authorized and authorization and settings.admin_token:
-            expected_auth = f"Bearer {settings.admin_token}"
-            if authorization.strip() == expected_auth or authorization.strip() == settings.admin_token:
-                is_authorized = True
+            parts = authorization.strip().split()
+            if len(parts) == 2 and parts[0].lower() == "bearer":
+                if secrets.compare_digest(parts[1], settings.admin_token):
+                    is_authorized = True
 
     if not is_authorized:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="查詢此訂單詳情需提供專屬存取權杖 (access_token) 或訂單聯絡電話進行身分驗證。",
+            detail="查詢此訂單詳情需提供專屬存取權杖 (access_token) 或訂單編號搭配登記電話末三碼驗證。",
         )
 
-    # 4. 組合實時資訊
+    # 4. 組合實時資訊（脫敏內部檔案名稱與內網 IP）
     telemetry = await moonraker.get_telemetry()
     enriched = dict(order)
     enriched["is_printer_connected"] = telemetry.is_connected
@@ -105,7 +108,9 @@ async def get_order_by_id(
         enriched["status"] = "completed"
         enriched["progress"] = 100
 
-    enriched["stream_url"] = settings.webcam_stream_url
+    enriched["stream_url"] = "/api/v1/printer/camera/ws"
+    if "filename" in enriched and enriched["filename"]:
+        enriched["filename"] = "model_print.gcode"
 
-    # 5. 回傳去識別化（脫敏）的公開訂單數據
+    # 5. 回傳去識別化（脫敏）的公開訂單數據（已剔除 access_token）
     return sanitize_order_for_public(enriched)
