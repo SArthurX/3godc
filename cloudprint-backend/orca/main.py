@@ -6,14 +6,20 @@ OrcaSlicer Cloud Slicing Microservice
 """
 
 import asyncio
+import io
 import logging
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
+import struct
+import time
 import uuid
+import zipfile
+import xml.etree.ElementTree as ET
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
@@ -32,6 +38,111 @@ FILAMENT_PROFILE = USER_SUBDIR / "filament" / DEFAULT_FILAMENT
 ORCA_BIN = os.getenv("ORCA_BIN", "/usr/local/bin/orca-slicer")
 JOBS_DIR = Path(os.getenv("JOBS_DIR", "/tmp/orca_jobs"))
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+ORCA_API_KEY = os.getenv("ORCA_API_KEY", "")
+
+
+def verify_orca_auth(authorization: str | None = Header(None)):
+    """若設定了 ORCA_API_KEY，強制驗證 Bearer Token 防止未授權呼叫。"""
+    if ORCA_API_KEY:
+        if not authorization:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="缺少授權憑證 (Authorization: Bearer <key>)",
+            )
+        parts = authorization.strip().split()
+        if len(parts) != 2 or parts[0].lower() != "bearer":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="授權格式錯誤，必須為 Bearer <token>",
+            )
+        if not secrets.compare_digest(parts[1], ORCA_API_KEY):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="無效的 API 密鑰",
+            )
+
+
+def cleanup_old_jobs(max_age_sec: int = 1800):
+    """清理超過 30 分鐘的臨時切片工作目錄，防止 /tmp 磁碟耗盡。"""
+    now = time.time()
+    try:
+        for item in JOBS_DIR.iterdir():
+            if item.is_dir():
+                try:
+                    if now - item.stat().st_mtime > max_age_sec:
+                        shutil.rmtree(item, ignore_errors=True)
+                except Exception:
+                    pass
+    except Exception as e:
+        logger.warning(f"清理過期工作目錄時發生錯誤: {e}")
+
+
+def extract_stl_from_3mf(data: bytes) -> bytes:
+    """
+    從 3MF 檔案中純粹萃取 3D 幾何頂點與面片轉換為 Binary STL，
+    嚴格丟棄 3MF 壓縮包內夾帶的任何印表機參數、G-code 巨集與自訂設定，
+    杜絕惡意 3MF 注入漏洞。
+    """
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            model_names = [n for n in z.namelist() if n.endswith(".model")]
+            if not model_names:
+                raise ValueError("3MF 檔案中未包含 3D 模型定義 (.model)")
+
+            all_triangles = []
+            for model_file in model_names:
+                try:
+                    root = ET.fromstring(z.read(model_file))
+                except Exception:
+                    continue
+
+                for obj in root.iter():
+                    if obj.tag.endswith("object"):
+                        for mesh in obj:
+                            if mesh.tag.endswith("mesh"):
+                                vertices = []
+                                for child in mesh:
+                                    if child.tag.endswith("vertices"):
+                                        for v in child:
+                                            try:
+                                                vertices.append((
+                                                    float(v.attrib.get("x", 0.0)),
+                                                    float(v.attrib.get("y", 0.0)),
+                                                    float(v.attrib.get("z", 0.0)),
+                                                ))
+                                            except (ValueError, TypeError):
+                                                continue
+                                    elif child.tag.endswith("triangles"):
+                                        for t in child:
+                                            try:
+                                                v1 = int(t.attrib.get("v1", -1))
+                                                v2 = int(t.attrib.get("v2", -1))
+                                                v3 = int(t.attrib.get("v3", -1))
+                                            except (ValueError, TypeError):
+                                                continue
+                                            num_v = len(vertices)
+                                            if 0 <= v1 < num_v and 0 <= v2 < num_v and 0 <= v3 < num_v:
+                                                all_triangles.append((vertices[v1], vertices[v2], vertices[v3]))
+
+            if not all_triangles:
+                raise ValueError("3MF 檔案中未找到有效的 3D 幾何面片")
+
+            header = b"CloudPrint 3MF->STL converter".ljust(80, b"\0")
+            out = bytearray(header)
+            out += struct.pack("<I", len(all_triangles))
+            tri_struct = struct.Struct("<12fH")
+            for p1, p2, p3 in all_triangles:
+                out += tri_struct.pack(
+                    0.0, 0.0, 0.0,
+                    p1[0], p1[1], p1[2],
+                    p2[0], p2[1], p2[2],
+                    p3[0], p3[1], p3[2],
+                    0,
+                )
+            return bytes(out)
+    except Exception as e:
+        raise ValueError(f"解析 3MF 幾何失敗: {e}")
 
 
 def parse_time_to_seconds(time_str: str) -> int:
@@ -150,15 +261,24 @@ def get_config_hash():
     }
 
 
-@app.post("/slice", response_model=SliceResponse)
+@app.post("/slice", response_model=SliceResponse, dependencies=[Depends(verify_orca_auth)])
 async def slice_model(
-    file: UploadFile = File(..., description="STL 或 3MF 模型檔案"),
-    scale: float = Form(100.0, description="縮放百分比"),
+    file: UploadFile = File(..., description="STL 或 3MF 模型檔案（≤ 50MB）"),
+    scale: float = Form(100.0, description="縮放百分比 (1.0 - 1000.0)"),
     orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
     ground_largest_face: bool = Form(False, description="相容舊版: 是否以最大平整面貼床"),
     ensure_on_bed: bool = Form(True, description="確保模型底部貼齊熱床 Z=0"),
     enable_support: bool = Form(True, description="啟用自動支撐"),
 ):
+    cleanup_old_jobs(1800)
+
+    # 1. 驗證縮放範圍 (1% - 1000%)
+    if scale < 1.0 or scale > 1000.0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="縮放比例 scale 必須介於 1.0% 至 1000.0% 之間",
+        )
+
     job_id = uuid.uuid4().hex[:12]
     work_dir = JOBS_DIR / job_id
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -168,13 +288,48 @@ async def slice_model(
     if ext not in [".stl", ".3mf"]:
         ext = ".stl"
 
-    input_path = work_dir / f"model{ext}"
     output_dir = work_dir / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    max_bytes = 50 * 1024 * 1024
+    total_bytes = 0
+    content_chunks = []
+
     try:
-        content = await file.read()
-        input_path.write_bytes(content)
+        # 2. 分塊讀取並強制檢查 50MB 上限
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                content_chunks.clear()
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail="模型檔案超過上限 50MB",
+                )
+            content_chunks.append(chunk)
+
+        if total_bytes == 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上傳檔案為空")
+
+        raw_bytes = b"".join(content_chunks)
+        content_chunks.clear()
+
+        # 3. 若為 .3mf，純粹萃取幾何網格為 Binary STL，嚴格丟棄所有內嵌設定與 G-code
+        if ext == ".3mf":
+            try:
+                raw_bytes = extract_stl_from_3mf(raw_bytes)
+                ext = ".stl"
+            except Exception as e:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"3MF 解析失敗或格式不合法: {e}",
+                )
+
+        input_path = work_dir / f"model{ext}"
+        input_path.write_bytes(raw_bytes)
+        del raw_bytes
 
         # 組裝 OrcaSlicer 指令
         cmd = ["xvfb-run", "-a", ORCA_BIN]
