@@ -67,7 +67,10 @@ function startWorker(payload) {
     loadToolpath(event.data)
     playSpeed.value = 16
     play()
-    emit('loaded')
+    emit('loaded', {
+      nozzleTarget: event.data.nozzleTarget || 205,
+      bedTarget: event.data.bedTarget || 60,
+    })
   }
 
   worker.onerror = (event) => {

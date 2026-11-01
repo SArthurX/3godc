@@ -95,9 +95,17 @@ async def get_order_by_id(
     enriched = dict(order)
     enriched["is_printer_connected"] = telemetry.is_connected
     enriched["nozzle_temp"] = telemetry.nozzle_temp
-    enriched["nozzle_target"] = telemetry.nozzle_target
+    enriched["nozzle_target"] = (
+        telemetry.nozzle_target
+        if telemetry.nozzle_target > 0
+        else order.get("nozzle_target", 205.0)
+    )
     enriched["bed_temp"] = telemetry.bed_temp
-    enriched["bed_target"] = telemetry.bed_target
+    enriched["bed_target"] = (
+        telemetry.bed_target
+        if telemetry.bed_target > 0
+        else order.get("bed_target", 60.0)
+    )
     enriched["printer_state"] = telemetry.state.value
 
     # 若機台正在列印中且正在印此檔案，同步進度

@@ -4,9 +4,17 @@ import { computed } from 'vue'
 const props = defineProps({
   nozzleTemp: {
     type: Number,
+    default: 0,
+  },
+  nozzleTarget: {
+    type: Number,
     default: 205,
   },
   bedTemp: {
+    type: Number,
+    default: 0,
+  },
+  bedTarget: {
     type: Number,
     default: 60,
   },
@@ -15,6 +23,9 @@ const props = defineProps({
     default: 'printing',
   },
 })
+
+const nozzleMax = computed(() => Math.max(240, (props.nozzleTarget || 205) + 20))
+const bedMax = computed(() => Math.max(80, (props.bedTarget || 60) + 15))
 
 const statusBadge = computed(() => {
   switch (props.status) {
@@ -83,7 +94,7 @@ const statusBadge = computed(() => {
             {{ nozzleTemp }}°C
           </span>
           <span class="text-xs text-light-gray font-light tracking-wide">
-            / 目標 210°C
+            / 目標 {{ nozzleTarget }}°C
           </span>
         </div>
 
@@ -91,7 +102,7 @@ const statusBadge = computed(() => {
         <div class="mt-3 h-1 w-full bg-clay/50 rounded-full overflow-hidden">
           <div
             class="h-full bg-terracotta rounded-full transition-all duration-700 ease-out"
-            :style="{ width: `${Math.min(100, Math.max(0, (nozzleTemp / 240) * 100))}%` }"
+            :style="{ width: `${Math.min(100, Math.max(0, (nozzleTemp / nozzleMax) * 100))}%` }"
           ></div>
         </div>
       </div>
@@ -126,7 +137,7 @@ const statusBadge = computed(() => {
             {{ bedTemp }}°C
           </span>
           <span class="text-xs text-light-gray font-light tracking-wide">
-            / 目標 60°C
+            / 目標 {{ bedTarget }}°C
           </span>
         </div>
 
@@ -134,7 +145,7 @@ const statusBadge = computed(() => {
         <div class="mt-3 h-1 w-full bg-clay/50 rounded-full overflow-hidden">
           <div
             class="h-full bg-terracotta rounded-full transition-all duration-700 ease-out"
-            :style="{ width: `${Math.min(100, Math.max(0, (bedTemp / 80) * 100))}%` }"
+            :style="{ width: `${Math.min(100, Math.max(0, (bedTemp / bedMax) * 100))}%` }"
           ></div>
         </div>
       </div>

@@ -204,6 +204,12 @@ async function handleFormSubmit(formData) {
     status: 'printing',
     progress: 0,
     queuePosition: 0,
+    nozzle_target: printResult?.nozzle_target || pricingData.value?.nozzle_target || 205,
+    bed_target: printResult?.bed_target || pricingData.value?.bed_target || 60,
+    nozzleTarget: printResult?.nozzle_target || pricingData.value?.nozzle_target || 205,
+    bedTarget: printResult?.bed_target || pricingData.value?.bed_target || 60,
+    nozzleTemp: 0,
+    bedTemp: 0,
     customer: {
       name: formData.name,
       phone: formData.phone,

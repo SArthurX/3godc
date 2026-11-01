@@ -270,6 +270,8 @@ async def slice_estimate(
         model_weight_g=round(result.weight_g, 2),
         estimated_print_time_sec=result.print_time_sec,
         estimated_print_time_human=result.print_time_human,
+        nozzle_target=result.nozzle_target,
+        bed_target=result.bed_target,
         material_cost=material_cost,
         shipping_cost=shipping_cost,
         total_price=total_price,

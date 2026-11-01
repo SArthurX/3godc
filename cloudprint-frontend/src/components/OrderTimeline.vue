@@ -15,9 +15,17 @@ const props = defineProps({
     type: Number,
     default: 0,
   },
+  nozzleTarget: {
+    type: Number,
+    default: 205,
+  },
+  bedTarget: {
+    type: Number,
+    default: 60,
+  },
 })
 
-const STEPS = [
+const steps = computed(() => [
   {
     key: 'queued',
     label: '排隊等候',
@@ -27,7 +35,7 @@ const STEPS = [
   {
     key: 'heating',
     label: '機台加熱',
-    sublabel: '噴嘴升溫至 205°C，熱床 60°C 預熱中',
+    sublabel: `噴嘴升溫至 ${props.nozzleTarget}°C，熱床 ${props.bedTarget}°C 預熱中`,
     icon: 'flame',
   },
   {
@@ -48,10 +56,10 @@ const STEPS = [
     sublabel: '以天然棉紙細心包裝，交由物流寄出',
     icon: 'truck',
   },
-]
+])
 
 const currentIndex = computed(() => {
-  const idx = STEPS.findIndex((s) => s.key === props.status)
+  const idx = steps.value.findIndex((s) => s.key === props.status)
   return idx !== -1 ? idx : 0
 })
 
@@ -61,7 +69,7 @@ function getNodeState(index) {
   return 'pending'
 }
 
-const currentStepObj = computed(() => STEPS[currentIndex.value] || STEPS[0])
+const currentStepObj = computed(() => steps.value[currentIndex.value] || steps.value[0])
 </script>
 
 <template>
@@ -84,7 +92,7 @@ const currentStepObj = computed(() => STEPS[currentIndex.value] || STEPS[0])
     <!-- Timeline List -->
     <div class="relative">
       <div
-        v-for="(step, idx) in STEPS"
+        v-for="(step, idx) in steps"
         :key="step.key"
         class="relative flex gap-4 group transition-all duration-300"
       >
@@ -277,7 +285,7 @@ const currentStepObj = computed(() => STEPS[currentIndex.value] || STEPS[0])
             </div>
             <div class="flex items-center justify-between mt-1 text-[11px] text-light-gray">
               <span>0.16mm Layer Height</span>
-              <span>205°C / 60°C</span>
+              <span>{{ nozzleTarget }}°C / {{ bedTarget }}°C</span>
             </div>
           </div>
         </div>

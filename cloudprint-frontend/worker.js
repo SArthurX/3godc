@@ -152,6 +152,8 @@ export default {
                     model_weight_g: row.model_weight_g,
                     estimated_print_time_sec: row.estimated_print_time_sec,
                     estimated_print_time_human: row.estimated_print_time_human,
+                    nozzle_target: row.nozzle_target || 205.0,
+                    bed_target: row.bed_target || 60.0,
                     material_cost: row.material_cost,
                     shipping_cost: row.shipping_cost,
                     total_price: row.total_price,
@@ -187,13 +189,17 @@ export default {
               const materialCost = parseInt(meta.materialCost)
               const shippingCost = parseInt(meta.shippingCost || '60')
               const totalPrice = parseInt(meta.totalPrice)
+              const nozzleTarget = parseFloat(meta.nozzleTarget || '205')
+              const bedTarget = parseFloat(meta.bedTarget || '60')
 
-              console.log(`⚡ [R2 Edge Cache Hit] ${jobId} (重: ${weightG}g, 時: ${timeSec}s)`)
+              console.log(`⚡ [R2 Edge Cache Hit] ${jobId} (重: ${weightG}g, 時: ${timeSec}s, 噴嘴: ${nozzleTarget}°C, 熱床: ${bedTarget}°C)`)
               return new Response(
                 JSON.stringify({
                   model_weight_g: weightG,
                   estimated_print_time_sec: timeSec,
                   estimated_print_time_human: timeHuman,
+                  nozzle_target: nozzleTarget,
+                  bed_target: bedTarget,
                   material_cost: materialCost,
                   shipping_cost: shippingCost,
                   total_price: totalPrice,
@@ -233,6 +239,8 @@ export default {
               const timeSec = Number(sliceData.estimated_print_time_sec || 0)
               const timeHuman = sliceData.estimated_print_time_human || `${Math.round(timeSec / 60)} 分鐘`
               const remoteJobId = sliceData.job_id
+              const nozzleTarget = Number(sliceData.nozzle_target || 205)
+              const bedTarget = Number(sliceData.bed_target || 60)
 
               // 計費公式（與後端完全一致）
               const costPerGram = 3
@@ -259,10 +267,12 @@ export default {
                           materialCost: String(materialCost),
                           shippingCost: String(shippingCost),
                           totalPrice: String(totalPrice),
+                          nozzleTarget: String(nozzleTarget),
+                          bedTarget: String(bedTarget),
                           remoteJobId: remoteJobId,
                         },
                       })
-                      console.log(`[R2] G-code ${jobId}.gcode 成功存入 R2`)
+                      console.log(`[R2] G-code ${jobId}.gcode 成功存入 R2 (噴嘴: ${nozzleTarget}°C, 熱床: ${bedTarget}°C)`)
                     }
                   } catch (err) {
                     console.warn('[R2 Gcode Save Error]:', err)
@@ -301,6 +311,8 @@ export default {
                   model_weight_g: weightG,
                   estimated_print_time_sec: timeSec,
                   estimated_print_time_human: timeHuman,
+                  nozzle_target: nozzleTarget,
+                  bed_target: bedTarget,
                   material_cost: materialCost,
                   shipping_cost: shippingCost,
                   total_price: totalPrice,
@@ -404,6 +416,11 @@ export default {
             }
 
             // 樹莓派離線時，回傳 D1 儲存並去識別化後的訂單
+            let rawData = {}
+            try {
+              rawData = JSON.parse(row.raw_order_json || '{}')
+            } catch {}
+
             return new Response(
               JSON.stringify({
                 id: row.order_id,
@@ -412,6 +429,10 @@ export default {
                 progress: row.status === 'completed' ? 100 : row.status === 'printing' ? 15 : 0,
                 filename: 'model_print.gcode',
                 created_at: row.created_at,
+                nozzle_target: rawData.nozzle_target || 205,
+                bed_target: rawData.bed_target || 60,
+                nozzle_temp: 0,
+                bed_temp: 0,
                 customer: {
                   name: maskName(row.customer_name || '顧客'),
                   phone: maskPhone(row.customer_phone || ''),

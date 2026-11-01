@@ -105,6 +105,13 @@ function parseGcode(text, [cx, cy]) {
     if (bz > max[2]) max[2] = bz
   }
 
+  let nozzleTarget = null
+  let bedTarget = null
+  const m190List = []
+  const m140List = []
+  const m109List = []
+  const m104List = []
+
   const lines = text.split('\n')
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]
@@ -120,6 +127,12 @@ function parseGcode(text, [cx, cy]) {
         if (layerIdx >= 0) layerZ[layerIdx] = parseFloat(raw.slice(3))
       } else if (raw.startsWith(';TYPE:')) {
         currentType = getTypeIndex(raw.slice(6).trim())
+      } else if (i < 300) {
+        // 前 300 行檢查是否有 Klipper 巨集傳入溫度參數
+        const mMacroBed = raw.match(/(?:BED_TEMP|BED)=(\d+(?:\.\d+)?)/i)
+        if (mMacroBed && !bedTarget) bedTarget = parseFloat(mMacroBed[1])
+        const mMacroExt = raw.match(/(?:EXTRUDER_TEMP|EXTRUDER|NOZZLE)=(\d+(?:\.\d+)?)/i)
+        if (mMacroExt && !nozzleTarget) nozzleTarget = parseFloat(mMacroExt[1])
       }
       continue
     }
@@ -130,6 +143,31 @@ function parseGcode(text, [cx, cy]) {
     const code = (semi >= 0 ? raw.slice(0, semi) : raw).trim()
     const tokens = code.split(/\s+/)
     const cmd = tokens[0]
+
+    // 解析準備與升溫指令
+    if (cmd === 'M104' || cmd === 'M109') {
+      for (let t = 1; t < tokens.length; t++) {
+        const tok = tokens[t]
+        if (tok.startsWith('S') || tok.startsWith('s')) {
+          const v = parseFloat(tok.slice(1))
+          if (!Number.isNaN(v)) {
+            if (cmd === 'M109') m109List.push(v)
+            else m104List.push(v)
+          }
+        }
+      }
+    } else if (cmd === 'M140' || cmd === 'M190') {
+      for (let t = 1; t < tokens.length; t++) {
+        const tok = tokens[t]
+        if (tok.startsWith('S') || tok.startsWith('s')) {
+          const v = parseFloat(tok.slice(1))
+          if (!Number.isNaN(v)) {
+            if (cmd === 'M190') m190List.push(v)
+            else m140List.push(v)
+          }
+        }
+      }
+    }
 
     if (cmd === 'G0' || cmd === 'G1' || cmd === 'G2' || cmd === 'G3') {
       let nx = x, ny = y, nz = z
@@ -192,6 +230,31 @@ function parseGcode(text, [cx, cy]) {
     layerZ.push(z)
   }
 
+  // 確定目標溫度
+  if (m190List.length > 0) bedTarget = m190List[m190List.length - 1]
+  else if (m140List.length > 0) bedTarget = m140List[m140List.length - 1]
+
+  if (m109List.length > 0) nozzleTarget = m109List[m109List.length - 1]
+  else if (m104List.length > 0) {
+    const valid = m104List.filter((t) => t >= 160)
+    nozzleTarget = valid.length > 0 ? valid[valid.length - 1] : m104List[m104List.length - 1]
+  }
+
+  // 若開頭未找到，嘗試從結尾註解補全 (first_layer_temperature / first_layer_bed_temperature)
+  if (!nozzleTarget || !bedTarget) {
+    const tailLines = lines.slice(-100)
+    for (const tl of tailLines) {
+      if (!bedTarget) {
+        const bm = tl.match(/;\s*(?:first_layer_bed_temperature|bed_temperature)\s*=\s*(\d+(?:\.\d+)?)/i)
+        if (bm) bedTarget = parseFloat(bm[1])
+      }
+      if (!nozzleTarget) {
+        const nm = tl.match(/;\s*(?:first_layer_temperature|nozzle_temperature)\s*=\s*(\d+(?:\.\d+)?)/i)
+        if (nm) nozzleTarget = parseFloat(nm[1])
+      }
+    }
+  }
+
   if (segCount === 0) {
     throw new Error('檔案中找不到任何擠出路徑，請確認這是有效的 G-code 檔案')
   }
@@ -203,5 +266,7 @@ function parseGcode(text, [cx, cy]) {
     layerEnds: Uint32Array.from(layerEnds),
     layerZ: Float32Array.from(layerZ),
     bounds: { min, max },
+    nozzleTarget: nozzleTarget && nozzleTarget > 0 ? nozzleTarget : 205,
+    bedTarget: bedTarget && bedTarget > 0 ? bedTarget : 60,
   }
 }

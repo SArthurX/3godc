@@ -38,8 +38,10 @@ const orderProgress = computed(() => {
   return orderData.value?.progress ?? (orderStatus.value === 'completed' ? 100 : 0)
 })
 
-const nozzleTemp = computed(() => telemetry.value.nozzle_temp || orderData.value?.nozzleTemp || 0)
-const bedTemp = computed(() => telemetry.value.bed_temp || orderData.value?.bedTemp || 0)
+const nozzleTemp = computed(() => telemetry.value.nozzle_temp || orderData.value?.nozzle_temp || orderData.value?.nozzleTemp || 0)
+const nozzleTarget = computed(() => telemetry.value.nozzle_target || orderData.value?.nozzle_target || orderData.value?.nozzleTarget || 205)
+const bedTemp = computed(() => telemetry.value.bed_temp || orderData.value?.bed_temp || orderData.value?.bedTemp || 0)
+const bedTarget = computed(() => telemetry.value.bed_target || orderData.value?.bed_target || orderData.value?.bedTarget || 60)
 const streamUrl = computed(() => telemetry.value.stream_url || '')
 const orderToken = computed(() => orderData.value?.access_token || route.query.token || '')
 
@@ -53,7 +55,9 @@ function generateMockOrder(id) {
     progress: 45,
     queuePosition: 0,
     nozzleTemp: 205,
+    nozzleTarget: 205,
     bedTemp: 60,
+    bedTarget: 60,
     customer: {
       name: '林書華 (Lin Shu-hua)',
       phone: '0912-***-456',
@@ -405,7 +409,9 @@ onUnmounted(() => {
           <div>
             <PrinterStatus
               :nozzle-temp="nozzleTemp"
+              :nozzle-target="nozzleTarget"
               :bed-temp="bedTemp"
+              :bed-target="bedTarget"
               :status="orderStatus"
             />
           </div>
@@ -417,6 +423,8 @@ onUnmounted(() => {
             :status="orderStatus"
             :progress="orderProgress"
             :queue-position="orderQueuePos"
+            :nozzle-target="nozzleTarget"
+            :bed-target="bedTarget"
           />
 
           <!-- Atelier Assurance Note -->

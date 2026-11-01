@@ -29,6 +29,18 @@ class SliceEstimateResponse(BaseModel):
         examples=["1 小時 30 分鐘"],
     )
 
+    # ── 預備溫度 ────────────────────────────────
+    nozzle_target: float = Field(
+        default=205.0,
+        description="噴嘴準備/目標溫度（°C）",
+        examples=[205.0],
+    )
+    bed_target: float = Field(
+        default=60.0,
+        description="熱床準備/目標溫度（°C）",
+        examples=[60.0],
+    )
+
     # ── 計價明細 ────────────────────────────────
     # 計費公式：
     #   材料費 = max(最低起印費, 克重 × 每克單價)
