@@ -22,7 +22,7 @@ from app.services.moonraker import moonraker, PrinterState
 from app.services.camera import camera_broadcaster
 from app.services.gcode_utils import scan_gcode_safety
 from app.services.orders import order_store
-from app.services.slicer import calculate_price, parse_gcode_metadata, parse_gcode_temperatures, slicer_service
+from app.services.slicer import calculate_price, parse_gcode_metadata, slicer_service
 from app.services.coupons import validate_coupon
 from app.config import settings
 
@@ -395,18 +395,15 @@ async def print_local(
             detail=f"G-code 包含非法或危險指令，已拒絕發送至機台: {scan_err}",
         )
 
-    # 3. 伺服器端解析真實物理克重、計價與預備/目標溫度（此時檔案完整存在，絕不提前刪除）
+    # 3. 伺服器端解析真實物理克重與計價（此時檔案完整存在，絕不提前刪除）
     weight_g = 50.0
     nozzle_target, bed_target = 205.0, 60.0
     try:
         weight_g, _ = parse_gcode_metadata(target_path)
-        nozzle_target, bed_target = parse_gcode_temperatures(target_path)
     except Exception:
         cached = slicer_service.get_cached(Path(safe_name).stem)
         if cached:
             weight_g = cached.weight_g
-            nozzle_target = cached.nozzle_target
-            bed_target = cached.bed_target
 
     raw_mat, raw_ship, calculated_total = calculate_price(weight_g)
 

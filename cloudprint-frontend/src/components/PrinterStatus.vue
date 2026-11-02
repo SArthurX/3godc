@@ -24,8 +24,8 @@ const props = defineProps({
   },
 })
 
-const nozzleMax = computed(() => Math.max(240, (props.nozzleTarget || 205) + 20))
-const bedMax = computed(() => Math.max(80, (props.bedTarget || 60) + 15))
+const nozzleMax = computed(() => (props.status === 'heating' ? Math.max(props.nozzleTarget || 205, 1) : 300))
+const bedMax = computed(() => (props.status === 'heating' ? Math.max(props.bedTarget || 60, 1) : 100))
 
 const statusBadge = computed(() => {
   switch (props.status) {
@@ -93,7 +93,10 @@ const statusBadge = computed(() => {
           <span class="font-heading text-2xl sm:text-3xl font-medium text-charcoal tracking-tight">
             {{ nozzleTemp }}°C
           </span>
-          <span class="text-xs text-light-gray font-light tracking-wide">
+          <span
+            v-if="status === 'heating' && nozzleTarget > 0"
+            class="text-xs text-terracotta/90 font-light tracking-wide"
+          >
             / 目標 {{ nozzleTarget }}°C
           </span>
         </div>
@@ -136,7 +139,10 @@ const statusBadge = computed(() => {
           <span class="font-heading text-2xl sm:text-3xl font-medium text-charcoal tracking-tight">
             {{ bedTemp }}°C
           </span>
-          <span class="text-xs text-light-gray font-light tracking-wide">
+          <span
+            v-if="status === 'heating' && bedTarget > 0"
+            class="text-xs text-terracotta/90 font-light tracking-wide"
+          >
             / 目標 {{ bedTarget }}°C
           </span>
         </div>

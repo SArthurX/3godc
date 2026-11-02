@@ -206,72 +206,6 @@ def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
     return weight_g, time_sec
 
 
-def parse_gcode_temperatures(gcode_path: Path) -> tuple[float, float]:
-    """從 G-code 檔案開頭準備指令與結尾註解解析噴嘴與熱床目標溫度。"""
-    bed_temp: float | None = None
-    nozzle_temp: float | None = None
-
-    try:
-        # 1. 讀取開頭 300 行（準備指令區塊）
-        with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
-            head_lines = [f.readline() for _ in range(300)]
-        head_text = "".join(head_lines)
-
-        m190 = re.findall(r"M190\s+S(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-        m140 = re.findall(r"M140\s+S(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-        if m190:
-            bed_temp = float(m190[-1])
-        elif m140:
-            bed_temp = float(m140[-1])
-
-        m109 = re.findall(r"M109\s+S(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-        m104 = re.findall(r"M104\s+S(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-        if m109:
-            nozzle_temp = float(m109[-1])
-        elif m104:
-            valid_m104 = [float(s) for s in m104 if float(s) >= 160.0]
-            if valid_m104:
-                nozzle_temp = valid_m104[-1]
-            else:
-                nozzle_temp = float(m104[-1])
-
-        if not bed_temp:
-            macro_bed = re.search(r"(?:BED_TEMP|BED)=(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-            if macro_bed:
-                bed_temp = float(macro_bed.group(1))
-
-        if not nozzle_temp:
-            macro_ext = re.search(r"(?:EXTRUDER_TEMP|EXTRUDER|NOZZLE)=(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-            if macro_ext:
-                nozzle_temp = float(macro_ext.group(1))
-
-        if not bed_temp or not nozzle_temp:
-            size = gcode_path.stat().st_size
-            read_size = min(size, 65536)
-            with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
-                if size > read_size:
-                    f.seek(size - read_size)
-                tail = f.read()
-
-            if not bed_temp:
-                bed_match = re.search(r";\s*(?:first_layer_bed_temperature|bed_temperature)\s*=\s*(\d+(?:\.\d+)?)", tail, re.IGNORECASE)
-                if bed_match:
-                    bed_temp = float(bed_match.group(1))
-
-            if not nozzle_temp:
-                nozzle_match = re.search(r";\s*(?:first_layer_temperature|nozzle_temperature)\s*=\s*(\d+(?:\.\d+)?)", tail, re.IGNORECASE)
-                if nozzle_match:
-                    nozzle_temp = float(nozzle_match.group(1))
-
-    except Exception as e:
-        logger.warning(f"⚠️ 解析 G-code 溫度失敗: {e}")
-
-    return (
-        nozzle_temp if nozzle_temp and nozzle_temp > 0 else 205.0,
-        bed_temp if bed_temp and bed_temp > 0 else 60.0,
-    )
-
-
 import hashlib
 import json
 
@@ -483,7 +417,6 @@ async def slice_model(
 
         target_gcode = gcode_files[0]
         weight_g, time_sec = parse_gcode_metadata(target_gcode)
-        nozzle_target, bed_target = parse_gcode_temperatures(target_gcode)
 
         return SliceResponse(
             job_id=job_id,
@@ -492,8 +425,6 @@ async def slice_model(
             estimated_print_time_human=format_time_human(time_sec),
             gcode_filename=target_gcode.name,
             config_hash=compute_config_hash(),
-            nozzle_target=nozzle_target,
-            bed_target=bed_target,
         )
 
     except HTTPException:

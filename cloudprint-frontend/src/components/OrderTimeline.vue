@@ -35,7 +35,7 @@ const steps = computed(() => [
   {
     key: 'heating',
     label: '機台加熱',
-    sublabel: `噴嘴升溫至 ${props.nozzleTarget}°C，熱床 ${props.bedTarget}°C 預熱中`,
+    sublabel: '噴嘴與熱床預熱準備中，達到工作溫度即自動開印',
     icon: 'flame',
   },
   {
@@ -285,7 +285,7 @@ const currentStepObj = computed(() => steps.value[currentIndex.value] || steps.v
             </div>
             <div class="flex items-center justify-between mt-1 text-[11px] text-light-gray">
               <span>0.16mm Layer Height</span>
-              <span>{{ nozzleTarget }}°C / {{ bedTarget }}°C</span>
+              <span>高精度恆溫積層</span>
             </div>
           </div>
         </div>

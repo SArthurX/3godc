@@ -127,15 +127,11 @@ function selectTab(tab) {
   previewTab.value = tab.key
 }
 
-function onGcodeLoaded(meta) {
+function onGcodeLoaded() {
   gcodeReady.value = true
   gcodeError.value = ''
   // 使用者已手動切過分頁就不強制跳轉
   if (!userPickedTab.value) previewTab.value = 'gcode'
-  if (result.value && meta) {
-    if (meta.nozzleTarget) result.value.nozzle_target = meta.nozzleTarget
-    if (meta.bedTarget) result.value.bed_target = meta.bedTarget
-  }
 }
 
 function onGcodeError(message) {

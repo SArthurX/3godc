@@ -205,96 +205,6 @@ def format_time_human(seconds: int) -> str:
     return " ".join(parts) if parts else "少於 1 分鐘"
 
 
-def parse_gcode_temperatures(gcode_path: Path) -> tuple[float, float]:
-    """從 G-code 檔案開頭的準備指令與結尾註解中解析噴嘴與熱床目標溫度。
-
-    OrcaSlicer 與通用 3D 列印 G-code 通常在前 300 行（啟動 G-code 區塊）執行：
-    - M140 S... / M190 S... (熱床升溫/等待)
-    - M104 S... / M109 S... (噴嘴升溫/等待)
-    並在最後的配置註解區塊寫入 first_layer_temperature 與 first_layer_bed_temperature。
-
-    Args:
-        gcode_path: .gcode 檔案路徑。
-
-    Returns:
-        (nozzle_target, bed_target) 浮點數元組（°C），預設 (205.0, 60.0)。
-    """
-    bed_temp: float | None = None
-    nozzle_temp: float | None = None
-
-    try:
-        # 1. 讀取開頭 300 行（準備指令區塊）
-        with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
-            head_lines = [f.readline() for _ in range(300)]
-        head_text = "".join(head_lines)
-
-        # 熱床溫度：M190（等待）優先，次為 M140
-        m190 = re.findall(r"M190\s+S(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-        m140 = re.findall(r"M140\s+S(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-        if m190:
-            bed_temp = float(m190[-1])
-        elif m140:
-            bed_temp = float(m140[-1])
-
-        # 噴嘴溫度：M109（等待）優先，次為 M104（排除 140~150°C 探針防漏膠低溫）
-        m109 = re.findall(r"M109\s+S(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-        m104 = re.findall(r"M104\s+S(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-        if m109:
-            nozzle_temp = float(m109[-1])
-        elif m104:
-            valid_m104 = [float(s) for s in m104 if float(s) >= 160.0]
-            if valid_m104:
-                nozzle_temp = valid_m104[-1]
-            else:
-                nozzle_temp = float(m104[-1])
-
-        # 搜尋 Klipper 啟動巨集語法（例如 START_PRINT BED_TEMP=60 EXTRUDER_TEMP=205）
-        if not bed_temp:
-            macro_bed = re.search(r"(?:BED_TEMP|BED)=(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-            if macro_bed:
-                bed_temp = float(macro_bed.group(1))
-
-        if not nozzle_temp:
-            macro_ext = re.search(r"(?:EXTRUDER_TEMP|EXTRUDER|NOZZLE)=(\d+(?:\.\d+)?)", head_text, re.IGNORECASE)
-            if macro_ext:
-                nozzle_temp = float(macro_ext.group(1))
-
-        # 2. 若開頭未找到，嘗試從 G-code 結尾配置區塊讀取註解
-        if not bed_temp or not nozzle_temp:
-            file_size = gcode_path.stat().st_size
-            read_size = min(file_size, 65536)
-            with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
-                if file_size > read_size:
-                    f.seek(file_size - read_size)
-                tail = f.read()
-
-            if not bed_temp:
-                bed_match = re.search(
-                    r";\s*(?:first_layer_bed_temperature|bed_temperature)\s*=\s*(\d+(?:\.\d+)?)",
-                    tail,
-                    re.IGNORECASE,
-                )
-                if bed_match:
-                    bed_temp = float(bed_match.group(1))
-
-            if not nozzle_temp:
-                nozzle_match = re.search(
-                    r";\s*(?:first_layer_temperature|nozzle_temperature)\s*=\s*(\d+(?:\.\d+)?)",
-                    tail,
-                    re.IGNORECASE,
-                )
-                if nozzle_match:
-                    nozzle_temp = float(nozzle_match.group(1))
-
-    except Exception as e:
-        logger.warning(f"⚠️ 解析 G-code 目標溫度時發生非致命異常: {e}，使用預設值")
-
-    return (
-        nozzle_temp if nozzle_temp and nozzle_temp > 0 else 205.0,
-        bed_temp if bed_temp and bed_temp > 0 else 60.0,
-    )
-
-
 def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
     """從 gcode 檔案尾部解析克重與列印時間。
 
@@ -411,16 +321,13 @@ class SlicerService:
         if local_gcode.is_file() and local_gcode.stat().st_size > 0:
             try:
                 weight_g, time_sec = parse_gcode_metadata(local_gcode)
-                nozzle_target, bed_target = parse_gcode_temperatures(local_gcode)
                 if weight_g > 0 and time_sec > 0:
-                    logger.info(f"⚡ 切片磁碟快取命中: {local_gcode.name} ({weight_g}g, {time_sec}s, 噴嘴{nozzle_target}°C, 熱床{bed_target}°C)")
+                    logger.info(f"⚡ 切片磁碟快取命中: {local_gcode.name} ({weight_g}g, {time_sec}s)")
                     result = SliceResult(
                         weight_g=weight_g,
                         print_time_sec=time_sec,
                         print_time_human=format_time_human(time_sec),
                         gcode_path=local_gcode,
-                        nozzle_target=nozzle_target,
-                        bed_target=bed_target,
                     )
                     self._cache[job_id] = result
                     return result
@@ -465,16 +372,13 @@ class SlicerService:
                         settings.gcode_path.mkdir(parents=True, exist_ok=True)
                         local_gcode.write_bytes(r2_resp.content)
                         weight_g, time_sec = parse_gcode_metadata(local_gcode)
-                        nozzle_target, bed_target = parse_gcode_temperatures(local_gcode)
                         if weight_g > 0 and time_sec > 0:
-                            logger.info(f"⚡ 切片 R2 快取命中: {local_gcode.name} ({weight_g}g, {time_sec}s, 噴嘴{nozzle_target}°C, 熱床{bed_target}°C)")
+                            logger.info(f"⚡ 切片 R2 快取命中: {local_gcode.name} ({weight_g}g, {time_sec}s)")
                             result = SliceResult(
                                 weight_g=weight_g,
                                 print_time_sec=time_sec,
                                 print_time_human=format_time_human(time_sec),
                                 gcode_path=local_gcode,
-                                nozzle_target=nozzle_target,
-                                bed_target=bed_target,
                             )
                             self._cache[job_id] = result
                             return result
@@ -570,13 +474,7 @@ class SlicerService:
                             if gcode_resp.status_code == 200:
                                 settings.gcode_path.mkdir(parents=True, exist_ok=True)
                                 local_gcode.write_bytes(gcode_resp.content)
-                                # 若本地成功存儲 G-code，進行本地溫度解析確認
-                                parsed_nozzle, parsed_bed = parse_gcode_temperatures(local_gcode)
-                                if parsed_nozzle > 0:
-                                    nozzle_target = parsed_nozzle
-                                if parsed_bed > 0:
-                                    bed_target = parsed_bed
-                                logger.info(f"💾 已從雲端下載 G-code: {local_gcode.name} ({len(gcode_resp.content)/1024:.1f} KB, 噴嘴{nozzle_target}°C, 熱床{bed_target}°C)")
+                                logger.info(f"💾 已從雲端下載 G-code: {local_gcode.name} ({len(gcode_resp.content)/1024:.1f} KB)")
                             else:
                                 logger.warning(f"⚠️ 下載遠端 G-code 失敗: HTTP {gcode_resp.status_code}")
                         except Exception as e:
@@ -666,12 +564,11 @@ class SlicerService:
             # 清理該任務的臨時切片目錄
             shutil.rmtree(job_temp_dir, ignore_errors=True)
 
-            # 解析 gcode metadata 與目標溫度
+            # 解析 gcode metadata
             weight_g, print_time_sec = parse_gcode_metadata(final_gcode)
-            nozzle_target, bed_target = parse_gcode_temperatures(final_gcode)
 
             logger.info(
-                f"✅ 切片完成: {weight_g}g, {format_time_human(print_time_sec)}, 噴嘴{nozzle_target}°C, 熱床{bed_target}°C, 檔案: {final_gcode.name}"
+                f"✅ 切片完成: {weight_g}g, {format_time_human(print_time_sec)}, 檔案: {final_gcode.name}"
             )
 
             return SliceResult(
@@ -679,8 +576,6 @@ class SlicerService:
                 print_time_sec=print_time_sec,
                 print_time_human=format_time_human(print_time_sec),
                 gcode_path=final_gcode,
-                nozzle_target=nozzle_target,
-                bed_target=bed_target,
             )
 
     def _build_command(self, stl_path: Path, output_dir: Path, orientation: str = "original") -> list[str]:
