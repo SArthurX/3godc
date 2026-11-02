@@ -232,11 +232,18 @@ async def slice_estimate(
         _cleanup_file(stl_path)
         if "No object is fully inside the print volume" in (e.stderr or ""):
             raise _oversize_error(dims)
+        # 過濾本機路徑與伺服器除錯細節，回傳安全的提示訊息
+        safe_msg = "切片處理失敗，請確認 3D 模型網格是否合法且完整。"
+        err_text = (str(e) + " " + (e.stderr or "")).lower()
+        if "empty" in err_text:
+            safe_msg = "模型網格為空或無效幾何體。"
+        elif "support" in err_text:
+            safe_msg = "支撐結構生成失敗，請調整模型擺放角度或尺寸。"
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "error": "SLICE_FAILED",
-                "detail": str(e),
+                "detail": safe_msg,
             },
         )
     except GcodeParseError as e:
@@ -246,7 +253,7 @@ async def slice_estimate(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "error": "GCODE_PARSE_ERROR",
-                "detail": str(e),
+                "detail": "切片完成但輸出檔案格式解析異常，請稍後重試。",
             },
         )
     except Exception as e:
