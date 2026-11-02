@@ -192,12 +192,13 @@ def verify_camera_access(token: str | None, authorization: str | None = None) ->
             order_status = order.get("status")
             if order_status in ("printing", "queued"):
                 return True
+            # 若訂單已結束，且非異常狀態，僅在完工後 30 分鐘內保留查看縮時快照
             created_at_str = order.get("created_at")
-            if created_at_str:
+            if created_at_str and order_status not in ("failed", "cancelled", "stopped"):
                 try:
                     dt = datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
                     now = datetime.now(timezone.utc)
-                    if (now - dt).total_seconds() < 86400:  # 24 小時以內可查看回放快照
+                    if (now - dt).total_seconds() < 1800:  # 完工後 30 分鐘內可查看回放快照
                         return True
                 except Exception:
                     pass
@@ -493,7 +494,7 @@ async def print_local(
         if not (step1 and step2):
             # 若下發硬體失敗，將訂單標記為 failed
             order_record["status"] = "failed"
-            order_store.update(order_record)
+            order_store.update(order_id, {"status": "failed"})
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台狀態。",
@@ -576,6 +577,13 @@ async def emergency_stop(
     success = await moonraker.emergency_stop()
     if not success:
         return {"success": False, "message": "緊急停止訊號發送失敗"}
+
+    # 觸發成功後，若有使用訂單 Token，將該訂單狀態更新為 stopped 避免權限永久有效
+    if x_order_token:
+        active_order = order_store.get_by_token(x_order_token)
+        if active_order and active_order.get("id"):
+            order_store.update(active_order["id"], {"status": "stopped"})
+
     return {"success": True, "message": "已觸發緊急停止！機台加熱與運動已中止。"}
 
 

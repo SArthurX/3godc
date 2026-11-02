@@ -184,13 +184,23 @@ class LocalOrderStore:
                 return record
         return None
 
-    def update(self, order_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
-        """更新訂單欄位。"""
-        if order_id not in self._orders:
+    def update(self, order_id_or_data: str | dict[str, Any], updates: dict[str, Any] | None = None) -> Optional[dict[str, Any]]:
+        """更新訂單欄位。支援 update(order_id, updates) 或 update(order_dict)。"""
+        if isinstance(order_id_or_data, dict):
+            oid = order_id_or_data.get("id") or order_id_or_data.get("orderId")
+            if not oid or oid not in self._orders:
+                return None
+            self._orders[oid].update(order_id_or_data)
+            self._save()
+            return self._orders[oid]
+
+        oid = str(order_id_or_data)
+        if oid not in self._orders:
             return None
-        self._orders[order_id].update(updates)
+        if updates:
+            self._orders[oid].update(updates)
         self._save()
-        return self._orders[order_id]
+        return self._orders[oid]
 
     def list_all(self, limit: int = 50) -> list[dict[str, Any]]:
         """取得所有訂單（依建立時間倒序，僅供後台內部調用）。"""
