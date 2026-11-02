@@ -18,10 +18,17 @@ class ThreeMFParseError(Exception):
     pass
 
 
+MAX_UNCOMPRESSED_3MF_SIZE = 100 * 1024 * 1024  # 100MB
+
+
 def extract_stl_from_3mf(data: bytes) -> bytes:
     """從 3MF 壓縮檔案中萃取所有三角網格並封裝為 Binary STL 格式。"""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
+            total_uncompressed = sum(info.file_size for info in z.infolist())
+            if total_uncompressed > MAX_UNCOMPRESSED_3MF_SIZE:
+                raise ThreeMFParseError(f"3MF 解壓總容量超過安全上限 ({total_uncompressed // 1024 // 1024}MB > 100MB)")
+
             model_names = [n for n in z.namelist() if n.endswith(".model")]
             if not model_names:
                 raise ThreeMFParseError("3MF 檔案中未包含 3D 模型定義（.model）")
@@ -30,6 +37,9 @@ def extract_stl_from_3mf(data: bytes) -> bytes:
 
             # 遍歷 3MF 中所有 .model 檔案（支援多物件拆分儲存架構）
             for model_file in model_names:
+                info = z.getinfo(model_file)
+                if info.file_size > MAX_UNCOMPRESSED_3MF_SIZE:
+                    raise ThreeMFParseError(f"單一 3D 模型面片檔案超過大小上限: {model_file}")
                 try:
                     root = ET.fromstring(z.read(model_file))
                 except Exception:
