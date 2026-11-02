@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     # 遠端切片伺服器 URL（若設定則優先轉發給雲端微服務切片，如 Render / HuggingFace，適合樹莓派）
     # 例: "https://your-orca-cloud.onrender.com/slice"
     remote_slicer_url: str = ""
+    # 遠端切片服務驗證金鑰（若設定則附帶 Authorization: Bearer <key>）
+    orca_api_key: str = ""
 
     # Cloudflare R2 資產網域（供本機列印時下載 G-code）
     r2_public_domain: str = ""

@@ -21,9 +21,9 @@
    - 來源位置 (Source location)：`/cloudprint-backend/orca/Dockerfile`
    - 上下文 (Context)：`/cloudprint-backend/orca`
 6. 服務設定（關鍵免費與效能參數）：
-   - **地區 (Region)**：選 `us-central1`（符合永久免費額度區域）。
-   - **驗證 (Authentication)**：勾選 **允許未驗證的叫用 (Allow unauthenticated invocations)**。
+   - **驗證 (Authentication)**：若勾選「允許未驗證的叫用」，必須在下方設定環境變數 `ORCA_API_KEY`，微服務應用層將強制驗證 `Authorization: Bearer <key>`，防止未授權公網濫用。
    - 展開 **容器、磁碟區、網路、安全性**：
+     - **環境變數 (Environment Variables)**：新增 `ORCA_API_KEY`（請填入一組隨機高強度金鑰，並同步設定至 Cloudflare Worker 變數與樹莓派 `.env`）。
      - **CPU**：`1` 或 `2`
      - **記憶體**：`1 GiB` 或 `2 GiB`
      - **CPU 配置 (CPU allocation)**：選 **僅在處理要求期間配置 CPU (CPU is only allocated during request processing)**。

@@ -523,12 +523,21 @@ class SlicerService:
         """呼叫遠端 OrcaSlicer 雲端微服務執行切片（透過 Semaphore 限制並行防刷）。"""
         async with self._remote_slice_semaphore:
             logger.info(f"🌐 呼叫遠端切片伺服器: {settings.remote_slicer_url} (擺放策略: {orientation})")
+            auth_headers = {}
+            if settings.orca_api_key:
+                auth_headers["Authorization"] = f"Bearer {settings.orca_api_key}"
+
             try:
                 async with httpx.AsyncClient(timeout=float(settings.slice_timeout_sec)) as client:
                     with open(stl_path, "rb") as f:
                         files = {"file": (stl_path.name, f, "application/octet-stream")}
                         data = {"orientation": orientation}
-                        resp = await client.post(settings.remote_slicer_url, files=files, data=data)
+                        resp = await client.post(
+                            settings.remote_slicer_url,
+                            files=files,
+                            data=data,
+                            headers=auth_headers,
+                        )
 
                     if resp.status_code == 504:
                         raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
@@ -557,7 +566,7 @@ class SlicerService:
                             if base_url.endswith("/slice"):
                                 base_url = base_url[:-6]
                             download_url = f"{base_url}/download/{remote_job_id}"
-                            gcode_resp = await client.get(download_url)
+                            gcode_resp = await client.get(download_url, headers=auth_headers)
                             if gcode_resp.status_code == 200:
                                 settings.gcode_path.mkdir(parents=True, exist_ok=True)
                                 local_gcode.write_bytes(gcode_resp.content)
