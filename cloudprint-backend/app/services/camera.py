@@ -32,6 +32,8 @@ JPEG_EOI = b"\xff\xd9"  # End of Image
 
 # 每個觀眾的流暢平滑緩衝區容量（影格數，約 1~2 秒）
 MAX_QUEUE_FRAMES = 30
+# 全系統同時觀看人數上限（防止 512MB RAM 溢出）
+MAX_TOTAL_SUBSCRIBERS = 10
 
 
 class CameraBroadcaster:
@@ -49,6 +51,10 @@ class CameraBroadcaster:
 
     async def handle_client(self, websocket: WebSocket):
         """處理單一客戶端的 WebSocket 生命週期與流暢發送迴圈。"""
+        if len(self.subscribers) >= MAX_TOTAL_SUBSCRIBERS:
+            await websocket.close(code=1008, reason="超過攝影機最大觀看人數上限 (10 人)")
+            return
+
         await websocket.accept()
 
         # 為該觀眾建立平滑有界佇列

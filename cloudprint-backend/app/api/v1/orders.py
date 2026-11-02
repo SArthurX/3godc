@@ -49,22 +49,26 @@ async def get_order_by_id(
         # 2. identifier 為 order_id，嘗試由 order_store 取得
         order = order_store.get(identifier)
 
+    client_token = token or x_order_token
+
     if not order:
+        # 常數時間虛擬運算以防止計時側錄判定訂單是否存在
+        if client_token:
+            secrets.compare_digest(client_token, "dummy_padding_token_for_timing_safety_32b")
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"找不到指定的訂單紀錄: {identifier}",
+            detail="找不到指定的訂單紀錄，或驗證資訊（Token / 電話號碼）不相符。",
         )
 
     # 3. 驗證身分授權
     if not is_authorized:
         expected_token = order.get("access_token")
-        client_token = token or x_order_token
 
         # 方式 A：核對 access_token（常數時間比對防計時攻擊）
         if client_token and expected_token and secrets.compare_digest(client_token, expected_token):
             is_authorized = True
 
-        # 方式 B：核對訂單編號 + 聯絡電話末三碼或全碼
+        # 方式 B：核對訂單編號 + 完整聯絡電話（需至少 8 碼以上比對，防止爆破末三碼）
         if not is_authorized and phone:
             stored_phone = (
                 order.get("customer", {}).get("phone")
@@ -73,8 +77,8 @@ async def get_order_by_id(
             )
             clean_input = re.sub(r"\D", "", phone)
             clean_stored = re.sub(r"\D", "", str(stored_phone))
-            if clean_input and clean_stored:
-                if clean_input == clean_stored or (len(clean_input) >= 3 and clean_stored.endswith(clean_input)):
+            if clean_input and clean_stored and len(clean_input) >= 8:
+                if clean_input == clean_stored or clean_stored.endswith(clean_input):
                     is_authorized = True
 
         # 方式 C：管理員 Authorization Header（Bearer <token> 常數時間比對）
@@ -85,9 +89,10 @@ async def get_order_by_id(
                     is_authorized = True
 
     if not is_authorized:
+        # 統一回傳 404，防止攻擊者利用 403 vs 404 狀態碼差異探測枚舉合法訂單編號
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="查詢此訂單詳情需提供專屬存取權杖 (access_token) 或訂單編號搭配登記電話末三碼驗證。",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="找不到指定的訂單紀錄，或驗證資訊（Token / 電話號碼）不相符。",
         )
 
     # 4. 組合實時資訊（脫敏內部檔案名稱與內網 IP）
@@ -108,13 +113,21 @@ async def get_order_by_id(
     )
     enriched["printer_state"] = telemetry.state.value
 
-    # 若機台正在列印中且正在印此檔案，同步進度
+    # 若機台列印完成或終止，持久化更新訂單狀態以釋放急停與攝影機權限
+    oid = order.get("id") or order.get("orderId")
     if telemetry.state == PrinterState.PRINTING:
         enriched["status"] = "printing"
         enriched["progress"] = round(telemetry.progress * 100, 1)
     elif telemetry.state == PrinterState.COMPLETE:
         enriched["status"] = "completed"
         enriched["progress"] = 100
+        if oid and order.get("status") == "printing":
+            order_store.update(oid, {"status": "completed"})
+            order["status"] = "completed"
+    elif telemetry.state == PrinterState.ERROR:
+        if oid and order.get("status") == "printing":
+            order_store.update(oid, {"status": "failed"})
+            order["status"] = "failed"
 
     enriched["stream_url"] = "/api/v1/printer/camera/ws"
     if "filename" in enriched and enriched["filename"]:
