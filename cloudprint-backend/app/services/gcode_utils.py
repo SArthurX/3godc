@@ -25,9 +25,9 @@ _DANGEROUS_COMMANDS = {
 MAX_EXTRUDER_TEMP = 300.0  # 噴嘴最高 300°C
 MAX_BED_TEMP = 115.0       # 熱床最高 115°C
 
-_M104_RE = re.compile(r"^\s*M10[49]\s+[^;]*S([0-9.]+)", re.IGNORECASE)
-_M140_RE = re.compile(r"^\s*M1[49]0\s+[^;]*S([0-9.]+)", re.IGNORECASE)
-_SET_HEATER_RE = re.compile(r"^\s*SET_HEATER_TEMPERATURE\s+[^;]*TARGET=([0-9.]+)", re.IGNORECASE)
+_M104_RE = re.compile(r"(?:^|[ \t])M10[49][ \t]*S([0-9.]+)", re.IGNORECASE)
+_M140_RE = re.compile(r"(?:^|[ \t])M1[49]0[ \t]*S([0-9.]+)", re.IGNORECASE)
+_SET_HEATER_RE = re.compile(r"(?:^|[ \t])SET_HEATER_TEMPERATURE[ \t]+[^;]*TARGET=([0-9.]+)", re.IGNORECASE)
 
 
 def scan_gcode_safety(gcode_path: Path) -> tuple[bool, str]:
@@ -46,29 +46,35 @@ def scan_gcode_safety(gcode_path: Path) -> tuple[bool, str]:
                 if not line:
                     continue
 
-                # 檢查指令代碼
-                parts = line.split()
-                cmd = parts[0].upper()
+                # 移除行號前綴 (如 N10 M112) 與行尾校驗和 (如 *71)
+                line_clean = re.sub(r"^\s*N\d+\s*", "", line, flags=re.IGNORECASE)
+                line_clean = re.sub(r"\*\d+\s*$", "", line_clean).strip()
+                if not line_clean:
+                    continue
 
-                if cmd in _DANGEROUS_COMMANDS:
-                    return False, f"第 {line_no} 行包含受禁止的危險指令 '{cmd}': {_DANGEROUS_COMMANDS[cmd]}"
+                # 檢查指令代碼（比對該行所有指令語彙，杜絕前綴或組合繞過）
+                parts = line_clean.split()
+                for token in parts:
+                    tok_cmd = token.upper()
+                    if tok_cmd in _DANGEROUS_COMMANDS:
+                        return False, f"第 {line_no} 行包含受禁止的危險指令 '{tok_cmd}': {_DANGEROUS_COMMANDS[tok_cmd]}"
 
-                # 檢查噴嘴目標溫度 (M104 / M109)
-                m_nozzle = _M104_RE.match(line)
+                # 檢查噴嘴目標溫度 (M104 / M109，相容無空白格式如 M104S400)
+                m_nozzle = _M104_RE.search(line_clean)
                 if m_nozzle:
                     temp = float(m_nozzle.group(1))
                     if temp > MAX_EXTRUDER_TEMP:
                         return False, f"第 {line_no} 行噴嘴溫度 {temp}°C 超過安全上限 ({MAX_EXTRUDER_TEMP}°C)"
 
-                # 檢查熱床目標溫度 (M140 / M190)
-                m_bed = _M140_RE.match(line)
+                # 檢查熱床目標溫度 (M140 / M190，相容無空白格式如 M190S200)
+                m_bed = _M140_RE.search(line_clean)
                 if m_bed:
                     temp = float(m_bed.group(1))
                     if temp > MAX_BED_TEMP:
                         return False, f"第 {line_no} 行熱床溫度 {temp}°C 超過安全上限 ({MAX_BED_TEMP}°C)"
 
                 # 檢查 Klipper 特有 SET_HEATER_TEMPERATURE 指令
-                m_klipper_heater = _SET_HEATER_RE.match(line)
+                m_klipper_heater = _SET_HEATER_RE.search(line_clean)
                 if m_klipper_heater:
                     temp = float(m_klipper_heater.group(1))
                     if temp > MAX_EXTRUDER_TEMP:
