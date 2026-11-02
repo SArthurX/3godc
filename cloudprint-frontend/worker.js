@@ -96,8 +96,15 @@ export default {
         const cloneReq = request.clone()
         const formData = await cloneReq.formData()
         const file = formData.get('file')
-        const scale = parseFloat(formData.get('scale') || '100') || 100
-        const orientation = formData.get('orientation') || 'original'
+        const VALID_ORIENTATIONS = ['original', 'ground_largest', 'algorithm_best']
+        let orientation = String(formData.get('orientation') || 'original')
+        if (!VALID_ORIENTATIONS.includes(orientation)) {
+          orientation = 'original'
+        }
+        let scale = parseFloat(formData.get('scale') || '100')
+        if (isNaN(scale) || scale < 10.0 || scale > 1000.0) {
+          scale = 100.0
+        }
 
         if (file && typeof file.arrayBuffer === 'function') {
           const fileBuffer = await file.arrayBuffer()
@@ -228,8 +235,14 @@ export default {
             sliceFormData.append('scale', String(scale))
             sliceFormData.append('orientation', orientation)
 
+            const sliceHeaders = {}
+            if (env.ORCA_API_KEY) {
+              sliceHeaders['Authorization'] = `Bearer ${env.ORCA_API_KEY}`
+            }
+
             const sliceResp = await fetch(env.REMOTE_SLICER_URL, {
               method: 'POST',
+              headers: sliceHeaders,
               body: sliceFormData,
             })
 
@@ -256,7 +269,11 @@ export default {
                   try {
                     const baseSlicer = env.REMOTE_SLICER_URL.replace(/\/slice\/?$/, '')
                     const downloadUrl = `${baseSlicer}/download/${remoteJobId}`
-                    const gcodeResp = await fetch(downloadUrl)
+                    const downloadHeaders = {}
+                    if (env.ORCA_API_KEY) {
+                      downloadHeaders['Authorization'] = `Bearer ${env.ORCA_API_KEY}`
+                    }
+                    const gcodeResp = await fetch(downloadUrl, { headers: downloadHeaders })
                     if (gcodeResp.ok) {
                       await env.R2_STORAGE.put(`gcodes/${jobId}.gcode`, gcodeResp.body, {
                         httpMetadata: { contentType: 'text/plain; charset=utf-8' },
@@ -350,11 +367,21 @@ export default {
           if (env.TUNNEL_BACKEND_URL) {
             try {
               const targetUrl = new URL(url.pathname + url.search, env.TUNNEL_BACKEND_URL)
+              const rpiHeaders = { host: targetUrl.host }
+              if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+                rpiHeaders['CF-Access-Client-Id'] = env.CF_ACCESS_CLIENT_ID
+                rpiHeaders['CF-Access-Client-Secret'] = env.CF_ACCESS_CLIENT_SECRET
+              }
+              const auth = request.headers.get('authorization')
+              if (auth) rpiHeaders['authorization'] = auth
+              const orderTok = request.headers.get('x-order-token')
+              if (orderTok) rpiHeaders['x-order-token'] = orderTok
+
               const rpiResp = await fetch(targetUrl.toString(), {
-                headers: { host: targetUrl.host },
+                headers: rpiHeaders,
                 signal: AbortSignal.timeout(3000),
               })
-              if (rpiResp.status === 403) {
+              if (rpiResp.status === 403 || rpiResp.status === 404) {
                 return rpiResp
               }
               if (rpiResp.ok) {
