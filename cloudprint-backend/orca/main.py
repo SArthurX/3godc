@@ -78,20 +78,30 @@ def cleanup_old_jobs(max_age_sec: int = 1800):
         logger.warning(f"清理過期工作目錄時發生錯誤: {e}")
 
 
+MAX_UNCOMPRESSED_3MF_SIZE = 100 * 1024 * 1024  # 100MB
+
+
 def extract_stl_from_3mf(data: bytes) -> bytes:
     """
     從 3MF 檔案中純粹萃取 3D 幾何頂點與面片轉換為 Binary STL，
     嚴格丟棄 3MF 壓縮包內夾帶的任何印表機參數、G-code 巨集與自訂設定，
-    杜絕惡意 3MF 注入漏洞。
+    杜絕惡意 3MF 注入漏洞與解壓炸彈。
     """
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
+            total_uncompressed = sum(info.file_size for info in z.infolist())
+            if total_uncompressed > MAX_UNCOMPRESSED_3MF_SIZE:
+                raise ValueError(f"3MF 解壓縮總容量超過安全上限 ({total_uncompressed // 1024 // 1024}MB > 100MB)")
+
             model_names = [n for n in z.namelist() if n.endswith(".model")]
             if not model_names:
                 raise ValueError("3MF 檔案中未包含 3D 模型定義 (.model)")
 
             all_triangles = []
             for model_file in model_names:
+                info = z.getinfo(model_file)
+                if info.file_size > MAX_UNCOMPRESSED_3MF_SIZE:
+                    raise ValueError(f"單一 3MF 成員檔案大小超過上限: {model_file}")
                 try:
                     root = ET.fromstring(z.read(model_file))
                 except Exception:
@@ -362,6 +372,7 @@ async def slice_model(
     max_bytes = 50 * 1024 * 1024
     total_bytes = 0
     content_chunks = []
+    input_path: Path | None = None
 
     try:
         # 2. 分塊讀取並強制檢查 50MB 上限
@@ -456,7 +467,14 @@ async def slice_model(
         if proc.returncode != 0:
             err_msg = stderr_str or stdout_str or f"Process exited with code {proc.returncode}"
             logger.error(f"[{job_id}] 切片失敗 (code {proc.returncode}):\nSTDOUT: {stdout_str}\nSTDERR: {stderr_str}")
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"OrcaSlicer 失敗: {err_msg[:300]}")
+            # 過濾系統本機路徑與除錯堆疊，回傳使用者友善的安全錯誤訊息
+            safe_detail = "切片處理失敗，請確認 3D 模型網格是否合法且完整。"
+            combined = (stderr_str + " " + stdout_str).lower()
+            if "empty" in combined:
+                safe_detail = "模型網格為空或無效幾何體。"
+            elif "support" in combined:
+                safe_detail = "支撐結構生成失敗，請調整模型擺放角度或尺寸。"
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=safe_detail)
 
         # 尋找產生的 gcode
         gcode_files = list(output_dir.glob("*.gcode"))
@@ -482,15 +500,15 @@ async def slice_model(
         raise
     except Exception as e:
         logger.exception(f"[{job_id}] 未預期錯誤: {e}")
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="切片微服務發生內部錯誤，請稍後再試。")
     finally:
         # 清除臨時工作區輸入檔，保留輸出（或可依需求定期排程清理）
-        if input_path.exists():
+        if input_path is not None and input_path.exists():
             input_path.unlink(missing_ok=True)
 
 
 @app.get("/download/{job_id}")
-def download_gcode(job_id: str):
+def download_gcode(job_id: str, auth: None = Depends(verify_orca_auth)):
     gcode_dir = JOBS_DIR / job_id / "output"
     if not gcode_dir.exists():
         raise HTTPException(status_code=404, detail="找不到該切片任務的輸出檔案")
