@@ -26,13 +26,17 @@ sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/webhook.service /etc/systemd/s
 
 在樹莓派上執行以下設定，允許自動化腳本免密碼重啟與管理服務：
 
-### (1) 開放免密碼 sudo 權限
+### (1) 開放窄化免密碼 sudo 權限（嚴格限定特定 systemctl 動作，杜絕任意 mv/ln 提權）
 ```bash
-echo "rpi ALL=(ALL) NOPASSWD: /bin/systemctl, /usr/bin/systemctl, /bin/ln, /usr/bin/ln, /bin/mv, /usr/bin/mv" | sudo tee /etc/sudoers.d/cloudprint-deploy
+echo "rpi ALL=(ALL) NOPASSWD: /bin/systemctl daemon-reload, /usr/bin/systemctl daemon-reload, /bin/systemctl restart cloudprint-backend.service, /usr/bin/systemctl restart cloudprint-backend.service, /bin/systemctl restart webhook.service, /usr/bin/systemctl restart webhook.service" | sudo tee /etc/sudoers.d/cloudprint-deploy
 ```
 
-### (2) 一次性啟用服務與軟連結
+### (2) 一次性建立軟連結與啟用服務
 ```bash
+sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/cloudprint-backend.service /etc/systemd/system/
+sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/webhook.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable cloudprint-backend.service webhook.service
 cd /home/rpi/3godc/cloudprint-backend
 bash ci/deploy.sh
 ```
