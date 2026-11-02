@@ -425,37 +425,46 @@ async def print_local(
 
     final_total = max(raw_ship, calculated_total - discount_amount)
 
-    # 5. 檢查機台連線與當前狀態
-    telemetry = await moonraker.get_telemetry()
-    if not telemetry.is_connected:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="無法連線到列印機，請確認 Ender 3 V3 KE 已開機並連上區域網路。",
-        )
+    is_admin = verify_admin_auth(authorization)
 
-    if telemetry.state == PrinterState.PRINTING and not req.force:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"機台目前正在列印中（進度: {round(telemetry.progress * 100, 1)}%）。"
-                "請等待當前工作完成後再試。"
-            ),
-        )
+    # 5. 若為管理員直接直印，檢查機台連線與當前狀態（非管理員則進入排隊佇列，無需阻塞於硬體連線）
+    if is_admin:
+        telemetry = await moonraker.get_telemetry()
+        if not telemetry.is_connected:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="無法連線到列印機，請確認 Ender 3 V3 KE 已開機並連上區域網路。",
+            )
+
+        if telemetry.state == PrinterState.PRINTING and not req.force:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"機台目前正在列印中（進度: {round(telemetry.progress * 100, 1)}%）。"
+                    "請等待當前工作完成後再試。"
+                ),
+            )
 
     # 6. 後端生成不可猜測的高熵值訂單序號與存取權杖（絕不採用前端指定 order_id）
     now = datetime.now(timezone.utc)
     order_id = f"CP{now.strftime('%Y%m%d')}-{secrets.token_hex(3)}"
     access_token = secrets.token_urlsafe(24)
 
+    all_existing = order_store.list_all(limit=500)
+    queue_position = sum(1 for o in all_existing if o.get("status") in ("queued", "printing")) + 1
+    initial_status = "printing" if is_admin else "queued"
+
     order_record = {
         "id": order_id,
         "orderId": order_id,
         "access_token": access_token,
-        "status": "printing",
+        "status": initial_status,
+        "queue_position": queue_position if not is_admin else 0,
         "progress": 0,
         "nozzle_target": nozzle_target,
         "bed_target": bed_target,
         "filename": target_path.name,
+        "gcode_filename": target_path.name,
         "created_at": now.isoformat(),
         "customer": {
             "name": req.customer_name or "本地用戶",
@@ -474,6 +483,7 @@ async def print_local(
             "discount": discount_amount,
             "coupon_code": applied_coupon,
             "total": final_total,
+            "total_price": final_total,
         },
     }
 
@@ -485,14 +495,38 @@ async def print_local(
             detail=str(e),
         )
 
-    # 7. 上傳檔案並啟動列印（所有前置檢查通過後才發送指令）
+    # 方案 A：一般訪客/顧客下單，建立排隊待審訂單 (queued)，不直接啟動實體印表機硬體！
+    if not is_admin:
+        logger.info(f"📋 訂單 {order_id} 已成功加入排隊佇列 (排隊順位: 第 {queue_position} 位)")
+        return {
+            "success": True,
+            "order_id": order_id,
+            "access_token": access_token,
+            "tracking_url": f"/order/{order_id}?token={access_token}",
+            "filename": target_path.name,
+            "status": "queued",
+            "queue_position": queue_position,
+            "message": f"訂單 {order_id} 已成功送出！目前已排入列印佇列（排隊順位：第 {queue_position} 位），等待工坊下發開印。",
+            "printer_state": "standby",
+            "nozzle_target": nozzle_target,
+            "bed_target": bed_target,
+            "pricing": {
+                "weight_g": round(weight_g, 2),
+                "material_cost": raw_mat,
+                "shipping_cost": raw_ship,
+                "discount": discount_amount,
+                "coupon_code": applied_coupon,
+                "total_price": final_total,
+            },
+        }
+
+    # 7. 若為管理員授權呼叫，直接上傳檔案並啟動列印
     upload_success = await moonraker.upload_gcode(str(target_path), print_immediately=True)
     if not upload_success:
         logger.warning("直接列印上傳失敗，嘗試分步啟動...")
         step1 = await moonraker.upload_gcode(str(target_path), print_immediately=False)
         step2 = await moonraker.start_print(target_path.name) if step1 else False
         if not (step1 and step2):
-            # 若下發硬體失敗，將訂單標記為 failed
             order_record["status"] = "failed"
             order_store.update(order_id, {"status": "failed"})
             raise HTTPException(
@@ -500,20 +534,13 @@ async def print_local(
                 detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台狀態。",
             )
 
-    # 8. 列印任務成功下發並建立訂單後，才清理 /tmp 暫存
-    if target_path and str(target_path).startswith(str(tmp_dir)):
-        try:
-            target_path.unlink(missing_ok=True)
-            logger.info(f"🧹 已清理記憶體暫存 G-code: {target_path.name}")
-        except Exception:
-            pass
-
     return {
         "success": True,
         "order_id": order_id,
         "access_token": access_token,
         "tracking_url": f"/order/{order_id}?token={access_token}",
         "filename": target_path.name,
+        "status": "printing",
         "message": f"檔案 {target_path.name} 已成功發送至 Ender-3 V3 KE，機台已開始運作！",
         "printer_state": "printing",
         "nozzle_target": nozzle_target,
@@ -526,6 +553,200 @@ async def print_local(
             "coupon_code": applied_coupon,
             "total_price": final_total,
         },
+    }
+
+
+# ── 方案 A：管理員佇列調度與開印 API ───────────────────
+
+
+class DispatchNextRequest(BaseModel):
+    order_id: str | None = Field(default=None, description="指定訂單編號（選填），未指定則以 FIFO 佇列自動取下一筆")
+    force: bool = Field(default=False, description="若機台目前非空閒是否強制開印")
+
+
+@router.post(
+    "/dispatch-next",
+    summary="管理員調度開印下一筆待印訂單",
+    tags=["列印機"],
+)
+async def dispatch_next_print(
+    req: DispatchNextRequest | None = None,
+    authorization: str | None = Header(None, description="管理員 Bearer 憑證"),
+):
+    """
+    方案 A 核心端點：
+    管理員於後台或透過 API 觸發開印下一批排隊訂單。
+    嚴格權限與狀態檢查：
+    1. 驗證管理員 Bearer Token
+    2. 檢查機台當前狀態（若非空閒且未帶 force 則拒絕）
+    3. 從 order_store 提取最早排隊的 queued 訂單（或指定 order_id）
+    4. 檢索 G-code 檔案並進行安全掃描
+    5. 下發至 Moonraker 上傳並啟動列印
+    6. 將訂單狀態從 queued 更新為 printing
+    """
+    if not verify_admin_auth(authorization):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="調度開印端點需要管理員授權憑證 (Authorization: Bearer <token>)。",
+        )
+
+    force = req.force if req else False
+    target_order_id = req.order_id if req else None
+
+    # 1. 檢查機台連線與當前狀態
+    telemetry = await moonraker.get_telemetry()
+    if telemetry.state == PrinterState.PRINTING and not force:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台目前正在列印中（進度 {round(telemetry.progress * 100, 1)}%），無法調度新任務。如需強制開印請帶入 force=True。",
+        )
+
+    # 2. 獲取排隊中訂單
+    all_orders = order_store.list_all(limit=500)
+    queued_orders = [o for o in all_orders if o.get("status") == "queued"]
+    # 依建立時間正序排列 (FIFO)
+    queued_orders.sort(key=lambda x: x.get("created_at", ""))
+
+    target_order = None
+    if target_order_id:
+        for o in queued_orders:
+            if o.get("id") == target_order_id or o.get("orderId") == target_order_id:
+                target_order = o
+                break
+        if not target_order:
+            existing = order_store.get(target_order_id)
+            if not existing:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到指定的訂單紀錄: {target_order_id}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"訂單 {target_order_id} 當前狀態為 '{existing.get('status')}'，非排隊中 (queued) 狀態，無法調度開印。",
+            )
+    else:
+        if queued_orders:
+            target_order = queued_orders[0]
+
+    if not target_order:
+        return {
+            "success": False,
+            "dispatched": False,
+            "message": "目前排隊佇列中無待印訂單 (Queue is empty)。",
+            "remaining_queue_count": 0,
+        }
+
+    actual_order_id = target_order.get("id") or target_order.get("orderId")
+    gcode_filename = target_order.get("filename") or target_order.get("gcode_filename") or f"{actual_order_id}.gcode"
+
+    import tempfile
+    tmp_dir = Path(tempfile.gettempdir()) / "cloudprint_jobs"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    gcode_dir = settings.gcode_path
+
+    target_path: Path | None = None
+    if (tmp_dir / gcode_filename).is_file():
+        target_path = tmp_dir / gcode_filename
+    elif (gcode_dir / gcode_filename).is_file():
+        target_path = gcode_dir / gcode_filename
+    elif settings.r2_public_domain:
+        r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{gcode_filename}"
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                r2_resp = await client.get(r2_url)
+                if r2_resp.status_code == 200:
+                    candidate = tmp_dir / gcode_filename
+                    candidate.write_bytes(r2_resp.content)
+                    target_path = candidate
+        except Exception as e:
+            logger.warning(f"從 R2 下載 G-code 失敗: {e}")
+
+    if not target_path or not target_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"找不到訂單 {actual_order_id} 對應之 G-code 切片檔案 ({gcode_filename})，請確認切片產物是否存在。",
+        )
+
+    # 3. G-code 安全掃描
+    is_safe, error_msg = scan_gcode_safety(target_path)
+    if not is_safe:
+        order_store.update(actual_order_id, {"status": "failed", "error_message": error_msg})
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"G-code 安全掃描未通過: {error_msg}",
+        )
+
+    # 4. 上傳並開印
+    upload_success = await moonraker.upload_gcode(str(target_path), print_immediately=True)
+    if not upload_success:
+        step1 = await moonraker.upload_gcode(str(target_path), print_immediately=False)
+        step2 = await moonraker.start_print(target_path.name) if step1 else False
+        if not (step1 and step2):
+            order_store.update(actual_order_id, {"status": "failed"})
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台連線。",
+            )
+
+    # 5. 更新訂單狀態為 printing
+    order_store.update(actual_order_id, {
+        "status": "printing",
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+    remaining_count = len([o for o in queued_orders if (o.get("id") or o.get("orderId")) != actual_order_id])
+
+    logger.info(f"🚀 管理員已成功下發開印訂單: {actual_order_id} (檔案: {target_path.name})")
+
+    return {
+        "success": True,
+        "dispatched": True,
+        "order_id": actual_order_id,
+        "filename": target_path.name,
+        "printer_state": "printing",
+        "remaining_queue_count": remaining_count,
+        "message": f"訂單 {actual_order_id} ({target_path.name}) 已成功下發至 Ender-3 V3 KE 開始列印！剩餘排隊數: {remaining_count}",
+    }
+
+
+@router.get(
+    "/queue",
+    summary="管理員查詢當前排隊佇列",
+    tags=["列印機"],
+)
+async def get_print_queue(
+    authorization: str | None = Header(None, description="管理員 Bearer 憑證"),
+):
+    """查詢當前所有在佇列中等待開印的訂單清單（需要管理員權限）。"""
+    if not verify_admin_auth(authorization):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="查詢排隊佇列需要管理員授權憑證 (Authorization: Bearer <token>)。",
+        )
+
+    all_orders = order_store.list_all(limit=500)
+    queued_orders = [o for o in all_orders if o.get("status") == "queued"]
+    queued_orders.sort(key=lambda x: x.get("created_at", ""))
+
+    telemetry = await moonraker.get_telemetry()
+
+    queue_list = []
+    for idx, o in enumerate(queued_orders, start=1):
+        queue_list.append({
+            "queue_position": idx,
+            "order_id": o.get("id") or o.get("orderId"),
+            "customer_name": o.get("customer", {}).get("name", "顧客"),
+            "customer_phone": o.get("customer", {}).get("phone", ""),
+            "filename": o.get("filename"),
+            "weight_g": o.get("pricing", {}).get("weight_g"),
+            "total_price": o.get("pricing", {}).get("total") or o.get("pricing", {}).get("total_price"),
+            "created_at": o.get("created_at"),
+        })
+
+    return {
+        "success": True,
+        "queue_count": len(queue_list),
+        "printer_connected": telemetry.is_connected,
+        "printer_state": telemetry.state.value,
+        "queue": queue_list,
     }
 
 

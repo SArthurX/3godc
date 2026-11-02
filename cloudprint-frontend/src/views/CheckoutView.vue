@@ -201,9 +201,9 @@ async function handleFormSubmit(formData) {
       hour: '2-digit',
       minute: '2-digit',
     }),
-    status: 'printing',
+    status: printResult?.status || 'queued',
     progress: 0,
-    queuePosition: 0,
+    queuePosition: printResult?.queue_position ?? 1,
     nozzle_target: printResult?.nozzle_target || pricingData.value?.nozzle_target || 205,
     bed_target: printResult?.bed_target || pricingData.value?.bed_target || 60,
     nozzleTarget: printResult?.nozzle_target || pricingData.value?.nozzle_target || 205,
@@ -535,7 +535,7 @@ onMounted(() => {
             >
               <div class="w-4 h-4 border-2 border-terracotta border-t-transparent rounded-full animate-spin"></div>
               <p class="text-xs text-charcoal font-medium">
-                正在將 G-code 檔案發送至 Ender-3 V3 KE 並啟動加熱與列印…
+                正在建立訂單並加入列印佇列…
               </p>
             </div>
 
@@ -549,7 +549,7 @@ onMounted(() => {
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                 </svg>
                 <div class="text-xs text-charcoal leading-relaxed">
-                  <p class="font-medium text-rose mb-0.5">無法啟動列印機：</p>
+                  <p class="font-medium text-rose mb-0.5">無法建立訂單：</p>
                   <p>{{ submitError }}</p>
                 </div>
               </div>

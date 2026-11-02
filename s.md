@@ -20,7 +20,7 @@ S-10（遙測外洩）：遙測裡的檔名和內網 URL 都已遮蔽。
 
 ⚠️ 只修了一部分，已在此批次全面補強：
 
-SEC-01 / S-01（開印無認證）：待架構對齊（方案 A：結帳僅建立排隊待審訂單，由管理員在後台確認開印；方案 B：Worker 嚴格阻擋 public print-local）。
+SEC-01 / S-01（開印無認證）：✅ 已落實方案 A 修復 [`68d2220`](https://github.com/SArthurX/3godc/commit/68d2220)。訪客與客戶結帳僅建立排隊待審訂單 (`status="queued"`)，絕不直接觸發實體機台開印；新增管理員專屬端點 `POST /api/v1/printer/dispatch-next` 與 `GET /api/v1/printer/queue` 搭配 Authorization 鑑別，依序或指定開印下一筆待印任務。
 SEC-06（攝影機、急停權限）：✅ 已修復 [`7475d64`](https://github.com/SArthurX/3godc/commit/7475d64)、[`ce462aa`](https://github.com/SArthurX/3godc/commit/ce462aa)。觸發急停後訂單狀態即時持久化為 `stopped`，權限失效；Moonraker 列印完工或異常時持久化更新訂單狀態，過期攝影機權限失效；攝影機 WebSocket 增加 10 人並行上限。
 SEC-05（訂單列舉）：✅ 已修復 [`7475d64`](https://github.com/SArthurX/3godc/commit/7475d64)。查無訂單或驗證失敗一律統一回 404（消除 403 vs 404 狀態碼探測 Oracle），並執行常數時間虛擬比對防計時側錄；電話查詢需至少 8 碼。
 SEC-07（上傳 OOM）：50MB 檔案限制與分塊中斷檢查已就緒。
@@ -29,7 +29,7 @@ G-code 掃描器：✅ 已修復 [`9c25b37`](https://github.com/SArthurX/3godc/c
 
 ❌ 仍未修項目之補強：
 
-SEC-10 / S-13（錯誤訊息外洩）：✅ 已修復 [`3410f60`](https://github.com/SArthurX/3godc/commit/3410f60)、[`0819836`](https://github.com/SArthurX/3godc/commit/0819836)。Orca 與 slice.py 全面脫敏錯誤輸出，移除內部檔案路徑與除錯堆疊。
+SEC-10 / S-13（錯誤訊息外洩）：✅ 已修復 [`f46a365`](https://github.com/SArthurX/3godc/commit/f46a365)、[`0819836`](https://github.com/SArthurX/3godc/commit/0819836)。Orca 與 slice.py 全面脫敏錯誤輸出，移除內部檔案路徑與除錯堆疊。
 S-14（Worker 參數驗證）：✅ 已修復 [`1caefbb`](https://github.com/SArthurX/3godc/commit/1caefbb)。強制校驗 scale (10-1000%) 與 orientation 白名單。
 S-15（依賴與部署鏈）：✅ 已修復 [`fb6a8b9`](https://github.com/SArthurX/3godc/commit/fb6a8b9)。deploy.sh 啟用 `uv sync --locked`，orca requirements.txt 鎖定套件版本。
 

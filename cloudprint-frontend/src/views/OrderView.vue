@@ -24,18 +24,27 @@ const { telemetry, connected, start: startTelemetry, stop: stopTelemetry } = use
 
 // 從遙測與訂單資料動態衍生 UI 需要的值
 const orderStatus = computed(() => {
+  // 若訂單本身狀態為 queued，嚴格以訂單資料為主（表示正在排隊中）
+  if (orderData.value?.status === 'queued') {
+    return 'queued'
+  }
+  if (orderData.value?.status === 'completed' || orderData.value?.status === 'shipped') {
+    return orderData.value.status
+  }
   // 若連線上且機台已有明確狀態，以機台實體狀態為主
   if (connected.value && telemetry.value.state && telemetry.value.state !== 'unknown') {
-    return telemetry.value.timeline_status || 'queued'
+    return telemetry.value.timeline_status || 'printing'
   }
   return orderData.value?.status || 'queued'
 })
 
 const orderProgress = computed(() => {
+  if (orderStatus.value === 'queued') return 0
+  if (orderStatus.value === 'completed' || orderStatus.value === 'shipped') return 100
   if (connected.value && telemetry.value.state === 'printing') {
     return telemetry.value.progress || 0
   }
-  return orderData.value?.progress ?? (orderStatus.value === 'completed' ? 100 : 0)
+  return orderData.value?.progress ?? 0
 })
 
 const nozzleTemp = computed(() => telemetry.value.nozzle_temp || orderData.value?.nozzle_temp || orderData.value?.nozzleTemp || 0)
@@ -136,7 +145,7 @@ async function checkOrderSource() {
         const data = await resp.json()
         orderData.value = data
         hasOrderData.value = true
-        orderQueuePos.value = 0
+        orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
         return
       } else if (resp.status === 403) {
         const err = await resp.json().catch(() => ({}))
@@ -173,6 +182,7 @@ async function handleSearch(customId) {
       const data = await resp.json()
       orderData.value = data
       hasOrderData.value = true
+      orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
       sessionStorage.setItem(`order_${targetId}`, JSON.stringify(data))
       router.push(`/order/${targetId}${q}`)
       return

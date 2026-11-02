@@ -555,16 +555,18 @@ export default {
             const matCost = backendData?.pricing?.material_cost ?? 80
             const shipCost = backendData?.pricing?.shipping_cost ?? 60
             const totalPrice = backendData?.pricing?.total_price ?? (matCost + shipCost)
+            const orderStatus = backendData?.status || 'queued'
             await env.DB.prepare(`
               INSERT INTO orders (
                 order_id, job_id, status, customer_name, customer_phone,
                 customer_email, shipping_method, shipping_store_name, shipping_store_id,
                 material_cost, shipping_cost, total_price, raw_order_json
-              ) VALUES (?, ?, 'printing', ?, ?, ?, '7-ELEVEN', ?, ?, ?, ?, ?, ?)
+              ) VALUES (?, ?, ?, ?, ?, ?, '7-ELEVEN', ?, ?, ?, ?, ?, ?)
               ON CONFLICT(order_id) DO NOTHING
             `).bind(
               orderId,
               jobId,
+              orderStatus,
               orderPayload.customer_name || '',
               orderPayload.customer_phone || '',
               orderPayload.customer_email || '',
@@ -575,13 +577,31 @@ export default {
               totalPrice,
               JSON.stringify(backendData || orderPayload)
             ).run()
-            console.log(`[D1] 訂單 ${orderId} 成功同步至 D1 資料庫`)
+            console.log(`[D1] 訂單 ${orderId} 成功同步至 D1 資料庫 (狀態: ${orderStatus})`)
           } catch (err) {
             console.warn('[D1 Order Insert Error]:', err)
           }
         }
         if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(saveOrderD1Task())
         else saveOrderD1Task()
+      }
+
+      // 5.2 若管理員觸發開印下一批任務 (/api/v1/printer/dispatch-next)，同步更新 D1 為 printing
+      if (url.pathname === '/api/v1/printer/dispatch-next' && response.ok && env.DB) {
+        const clonedResp = response.clone()
+        const syncDispatchTask = async () => {
+          try {
+            const data = await clonedResp.json()
+            if (data?.dispatched && data?.order_id) {
+              await env.DB.prepare("UPDATE orders SET status = 'printing' WHERE order_id = ?").bind(data.order_id).run()
+              console.log(`[D1] 已同步更新訂單 ${data.order_id} 狀態為 printing`)
+            }
+          } catch (err) {
+            console.warn('[D1 Dispatch Sync Error]:', err)
+          }
+        }
+        if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(syncDispatchTask())
+        else syncDispatchTask()
       }
 
       return response
