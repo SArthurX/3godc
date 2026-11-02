@@ -368,13 +368,13 @@ function onReset() {
               class="w-16 h-16 shrink-0 rounded object-cover border border-clay"
             />
             <div class="min-w-0">
-            <p class="text-charcoal">
-              來源：
-              <a :href="sourceInfo.url" target="_blank" rel="noopener noreferrer" class="underline underline-offset-4 hover:text-terracotta">{{ sourceInfo.name }}</a>
-              <span class="text-warm-gray"> · {{ sourceInfo.author }}</span>
-            </p>
-            <p class="mt-1 text-warm-gray">授權條款：{{ sourceInfo.license }}</p>
-            <p class="mt-1 text-light-gray">代工列印屬商業行為，請確認授權允許商業使用，或已取得原作者同意。</p>
+              <p class="text-charcoal">
+                來源：
+                <a :href="sourceInfo.url" target="_blank" rel="noopener noreferrer" class="underline underline-offset-4 hover:text-terracotta">{{ sourceInfo.name }}</a>
+                <span class="text-warm-gray"> · {{ sourceInfo.author }}</span>
+              </p>
+              <p class="mt-1 text-warm-gray">授權條款：{{ sourceInfo.license }}</p>
+              <p class="mt-1 text-light-gray">代工列印屬商業行為，請確認授權允許商業使用，或已取得原作者同意。</p>
             </div>
           </div>
         </div>

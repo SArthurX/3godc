@@ -72,13 +72,48 @@ function cancel() {
     <!-- 多檔案：讓使用者選擇 -->
     <div v-else class="rounded-lg border border-clay bg-cream/70 p-4">
       <div class="flex items-start justify-between gap-3 mb-3">
-        <img
-          v-if="model.thumbnail_url"
-          :src="model.thumbnail_url"
-          alt=""
-          referrerpolicy="no-referrer"
-          class="w-14 h-14 shrink-0 rounded object-cover border border-clay"
-        />
+        <!-- 縮圖區塊（含官網風格懸浮放大圖） -->
+        <div class="relative group/main shrink-0">
+          <div class="relative w-14 h-14 rounded-lg overflow-hidden border border-clay shadow-sm cursor-zoom-in bg-linen/50">
+            <img
+              v-if="model.thumbnail_url"
+              :src="model.thumbnail_url"
+              :alt="model.name"
+              referrerpolicy="no-referrer"
+              class="w-full h-full object-cover transition-transform duration-300 group-hover/main:scale-125"
+            />
+            <!-- 縮圖懸浮放大鏡提示 -->
+            <div class="absolute inset-0 bg-charcoal/25 opacity-0 group-hover/main:opacity-100 transition-opacity duration-200 flex items-center justify-center pointer-events-none">
+              <span class="w-5 h-5 rounded-full bg-cream/90 text-charcoal shadow-sm flex items-center justify-center">
+                <svg class="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607ZM10.5 7.5v6m3-3h-6" />
+                </svg>
+              </span>
+            </div>
+          </div>
+
+          <!-- 懸浮放大圖式 (Floating Preview: 框維持原樣，內部圖片拉近放大) -->
+          <div
+            v-if="model.thumbnail_url"
+            class="absolute left-0 top-full mt-2 sm:mt-0 sm:left-full sm:top-0 sm:ml-3 pointer-events-none opacity-0 scale-95 -translate-y-1 sm:translate-y-0 sm:-translate-x-1 group-hover/main:opacity-100 group-hover/main:scale-100 group-hover/main:translate-x-0 group-hover/main:translate-y-0 transition-all duration-200 ease-out z-50 origin-top sm:origin-top-left"
+          >
+            <div class="w-64 sm:w-72 p-2 rounded-xl border border-clay/80 bg-cream/95 backdrop-blur-md shadow-2xl">
+              <div class="overflow-hidden rounded-lg border border-clay/40 bg-linen">
+                <img
+                  :src="model.thumbnail_url"
+                  :alt="model.name"
+                  referrerpolicy="no-referrer"
+                  class="w-full h-56 sm:h-64 object-cover scale-125 transition-transform duration-300"
+                />
+              </div>
+              <div class="mt-2 px-1 flex items-center justify-between text-xs text-warm-gray">
+                <span class="truncate font-medium text-charcoal">{{ model.name }}</span>
+                <span class="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-terracotta/10 text-terracotta uppercase tracking-wider font-mono">Printables</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="min-w-0 flex-1">
           <p class="font-heading text-charcoal truncate">{{ model.name }}</p>
           <p class="text-xs text-warm-gray mt-0.5">
@@ -104,14 +139,43 @@ function cancel() {
             class="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded border border-clay bg-cream text-left hover:border-terracotta transition-colors disabled:opacity-60 disabled:cursor-wait"
             @click="pick(f)"
           >
-            <img
-              v-if="f.thumbnail_url"
-              :src="f.thumbnail_url"
-              alt=""
-              loading="lazy"
-              referrerpolicy="no-referrer"
-              class="w-10 h-10 shrink-0 rounded object-contain bg-linen/60"
-            />
+            <!-- 檔案縮圖 + 懸浮小放大圖 -->
+            <div class="relative group/file shrink-0">
+              <div class="relative w-10 h-10 rounded overflow-hidden border border-clay/60 bg-linen/60">
+                <img
+                  v-if="f.thumbnail_url"
+                  :src="f.thumbnail_url"
+                  :alt="f.name"
+                  loading="lazy"
+                  referrerpolicy="no-referrer"
+                  class="w-full h-full object-contain transition-transform duration-200 group-hover/file:scale-130"
+                />
+                <div v-if="f.thumbnail_url" class="absolute inset-0 bg-charcoal/20 opacity-0 group-hover/file:opacity-100 transition-opacity duration-200 flex items-center justify-center pointer-events-none">
+                  <svg class="w-3 h-3 text-cream drop-shadow" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607ZM10.5 7.5v6m3-3h-6" />
+                  </svg>
+                </div>
+              </div>
+
+              <!-- 檔案小懸浮放大預覽圖 (框維持原樣，內部圖片拉近放大) -->
+              <div
+                v-if="f.thumbnail_url"
+                class="absolute left-full top-1/2 -translate-y-1/2 ml-3 pointer-events-none opacity-0 scale-95 group-hover/file:opacity-100 group-hover/file:scale-100 transition-all duration-200 ease-out z-50 origin-left"
+              >
+                <div class="w-48 p-1.5 rounded-xl border border-clay/80 bg-cream/95 backdrop-blur-md shadow-2xl">
+                  <div class="overflow-hidden rounded-lg bg-linen/80 border border-clay/30 flex items-center justify-center">
+                    <img
+                      :src="f.thumbnail_url"
+                      :alt="f.name"
+                      referrerpolicy="no-referrer"
+                      class="w-full h-44 object-contain scale-135 transition-transform duration-300"
+                    />
+                  </div>
+                  <p class="mt-1 px-1 text-[11px] text-charcoal font-medium truncate">{{ f.name }}</p>
+                </div>
+              </div>
+            </div>
+
             <span class="flex-1 min-w-0 text-sm text-charcoal truncate">{{ f.name }}</span>
             <span class="shrink-0 text-xs text-warm-gray tabular-nums">{{ formatSize(f.size_bytes) }}</span>
           </button>
