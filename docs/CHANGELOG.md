@@ -1,0 +1,302 @@
+# CloudPrint — 開發紀錄與安全修復追蹤
+
+> **文件定位**：本文件為專案的「What Happened」開發紀錄，涵蓋功能實作進度、資安審計結果、修復追蹤與驗收狀態。
+> 產品願景與架構設計請參閱 [VISION.md](./VISION.md)；系統工作流程請參閱 [WORKFLOW.md](./WORKFLOW.md)。
+
+---
+
+## 一、功能實作進度
+
+### ✅ 已完成功能
+
+#### Backend — `cloudprint-backend/`
+
+```
+cloudprint-backend/
+├── app/
+│   ├── main.py              ✅ FastAPI 入口、CORS 白名單、安全標頭中間件
+│   ├── config.py            ✅ Pydantic Settings
+│   ├── api/v1/
+│   │   ├── router.py        ✅ API 路由聚合器
+│   │   ├── slice.py         ✅ 切片試算 + G-code 下載
+│   │   ├── printer.py       ✅ 遙測、SSE、快照、管理員調度開印、緊急停止
+│   │   ├── printables.py    ✅ Printables 匯入
+│   │   └── orders.py        ✅ 訂單查詢（需 access_token 驗證）
+│   ├── services/
+│   │   ├── slicer.py        ✅ OrcaSlicer CLI + 雙層快取 + Semaphore 並行控制
+│   │   ├── printables.py    ✅ Printables GraphQL 客戶端
+│   │   ├── stl_utils.py     ✅ STL 外框尺寸解析
+│   │   ├── moonraker.py     ✅ MoonrakerClient
+│   │   ├── orders.py        ✅ LocalOrderStore（access_token + 防覆寫）
+│   │   ├── coupons.py       ✅ 伺服器端優惠碼核銷
+│   │   └── gcode_utils.py   ✅ G-code 安全掃描器
+│   └── schemas/
+│       └── slice.py         ✅ Pydantic models
+```
+
+**已驗證功能**：
+1. ✅ 真實切片計算（3DBenchy → 15.22g, 54分鐘, NT$140）
+2. ✅ Moonraker 實體機台遙測連線
+3. ✅ SSE 長連線串流（每 5 秒推播）
+4. ✅ 攝影機快照與 go2rtc WebRTC 串流
+5. ✅ 管理員調度開印（dispatch-next）
+6. ✅ 訂單 access_token 驗證與個資脫敏
+7. ✅ 伺服器端權威計價（移除前端定價）
+8. ✅ G-code 安全掃描（溫度/指令白名單）
+9. ✅ 1MB 分塊流式上傳防 OOM
+10. ✅ 雙層切片快取（前端 Map + 後端記憶體/磁碟/R2）
+
+#### Frontend — `cloudprint-frontend/`
+
+```
+cloudprint-frontend/src/
+├── composables/
+│   ├── useStlViewer.js         ✅ Three.js STL 渲染器
+│   ├── useGcodeViewer.js       ✅ G-code 路徑渲染（逐層、支撐、播放）
+│   ├── useSliceEstimate.js     ✅ 切片 API + 前端快取
+│   └── usePrinterTelemetry.js  ✅ SSE 遙測（指數退避重連）
+│
+├── components/
+│   ├── StlDropzone.vue         ✅ 拖曳上傳
+│   ├── PrintablesImport.vue    ✅ Printables 匯入
+│   ├── StlPreview.vue          ✅ 3D 預覽
+│   ├── GcodePreview.vue        ✅ 切片預覽（job_id 載入；拖入僅限 DEV）
+│   ├── PriceCard.vue           ✅ 報價明細
+│   ├── CheckoutForm.vue        ✅ 收件表單
+│   ├── StoreSelector.vue       ✅ 7-11 門市選擇 Mock
+│   ├── OrderTimeline.vue       ✅ 訂單進度時間軸
+│   ├── PrinterStatus.vue       ✅ 溫度儀表
+│   └── LiveStream.vue          ✅ WebRTC/MJPEG/快照三模式影像
+│
+└── views/
+    ├── HomeView.vue            ✅ 首頁（預覽分頁 + 切片自動切換）
+    ├── CheckoutView.vue        ✅ 結帳頁（排隊下單 + 優惠碼）
+    └── OrderView.vue           ✅ 訂單追蹤（SSE + 攝影機 + Token 驗證）
+```
+
+### ⏳ 待完成功能
+
+- [ ] 後端 STL 尺寸超限檢查（A2）
+- [ ] 正式資料庫（PostgreSQL + Alembic）
+- [ ] 綠界 ECPay 金流整合
+- [ ] 綠界 C2C 7-11 物流整合
+- [ ] Resend 郵件通知
+- [ ] 後台管理 Admin Panel
+- [ ] 多機台農場調度
+
+---
+
+## 二、資安審計報告
+
+> **評估基準**：全系統具有公網 Cloudflare Tunnel 穿透與實體硬體控制。
+
+### 漏洞追蹤看板
+
+| 編號 | 狀態 | 嚴重度 | 漏洞名稱 | 對應 Commit |
+| :--- | :---: | :---: | :--- | :--- |
+| **SEC-01** | ✅ 已修復 | 🔴 CRITICAL | 列印機控制端點無認證 + CORS 全開 | [`3d97e9c`](https://github.com/SArthurX/3godc/commit/3d97e9c), [`1a43034`](https://github.com/SArthurX/3godc/commit/1a43034), [`68d2220`](https://github.com/SArthurX/3godc/commit/68d2220) |
+| **SEC-02** | ✅ 已修復 | 🔴 CRITICAL | 價格由前端決定 + 免單後門 | [`3412203`](https://github.com/SArthurX/3godc/commit/3412203) |
+| **SEC-03** | ✅ 已修復 | 🔴 CRITICAL | 訂單列表無認證，個資全外洩 | [`1b02aa9`](https://github.com/SArthurX/3godc/commit/1b02aa9) |
+| **SEC-04** | ✅ 已修復 | 🔴 CRITICAL | 部署 Webhook 無簽章直接執行 Sudo | [`7bd08ab`](https://github.com/SArthurX/3godc/commit/7bd08ab) |
+| **SEC-05** | ✅ 已修復 | 🟠 HIGH | 訂單 ID 可列舉 + 任意覆寫 (IDOR) | [`9823db2`](https://github.com/SArthurX/3godc/commit/9823db2), [`7475d64`](https://github.com/SArthurX/3godc/commit/7475d64) |
+| **SEC-06** | ✅ 已修復 | 🟠 HIGH | 攝影機無權限控管 | [`ea92ebf`](https://github.com/SArthurX/3godc/commit/ea92ebf), [`7475d64`](https://github.com/SArthurX/3godc/commit/7475d64), [`ce462aa`](https://github.com/SArthurX/3godc/commit/ce462aa) |
+| **SEC-07** | ✅ 已修復 | 🟠 HIGH | 切片 DoS/OOM | [`ec1a753`](https://github.com/SArthurX/3godc/commit/ec1a753) |
+| **SEC-08** | ✅ 已修復 | 🟠 HIGH | G-code 模糊搜尋會印到他人模型 | [`5994c59`](https://github.com/SArthurX/3godc/commit/5994c59) |
+| **SEC-09** | ✅ 已修復 | 🟡 MEDIUM | 個資被提交進 Git | [`6fcb054`](https://github.com/SArthurX/3godc/commit/6fcb054) |
+| **SEC-10** | ✅ 已修復 | 🟡 MEDIUM | 錯誤訊息外洩內部資訊 | [`b08b0a2`](https://github.com/SArthurX/3godc/commit/b08b0a2), [`f46a365`](https://github.com/SArthurX/3godc/commit/f46a365) |
+| **SEC-11** | ⏳ 待修復 | 🟡 MEDIUM | `.orca_printer` Zip Slip 風險 | 待排程 Phase 3 |
+| **SEC-12** | ⏳ 待修復 | 🟡 MEDIUM | 綠界金流簽章驗證 | 待排程 Phase 4 |
+
+---
+
+## 三、資安修復詳情
+
+### SEC-01：列印機控制端點無認證 + CORS 全開
+
+- **嚴重等級**：🔴 CRITICAL
+- **原始問題**：
+  - `allow_origins=["*"]`，所有 POST 接受無自訂標頭的簡單請求
+  - 第三方惡意網站可跨站驅動急停 M112，報廢正在列印的作品
+  - `print-local` 也可被任何網頁呼叫開印
+- **修復內容**：
+  - CORS 改為環境變數白名單
+  - 所有 POST 強制要求 `X-CloudPrint-Client: 1` 自訂標頭
+  - `emergency-stop` 限定必須含 JSON Body `{"confirm": true}`
+  - 結帳僅建立排隊訂單，管理員端點 `dispatch-next` 才能實際開印
+  - Worker 轉發自動注入安全標頭
+- **Commits**：[`3d97e9c`](https://github.com/SArthurX/3godc/commit/3d97e9c), [`1a43034`](https://github.com/SArthurX/3godc/commit/1a43034), [`68d2220`](https://github.com/SArthurX/3godc/commit/68d2220)
+
+### SEC-02：價格由前端決定 + 免單後門
+
+- **嚴重等級**：🔴 CRITICAL
+- **原始問題**：前端傳 `total_price`，後端照單全收；存在 `DEVPRINT`、`GODMODE`、`?dev=1` 免單後門
+- **修復內容**：移除 `total_price` 欄位，後端解析 G-code 物理重量權威計價；移除所有免單代碼；新增合法優惠碼模組
+- **Commit**：[`3412203`](https://github.com/SArthurX/3godc/commit/3412203)
+
+### SEC-03：訂單列表無認證，個資全外洩
+
+- **嚴重等級**：🔴 CRITICAL
+- **原始問題**：`GET /api/v1/orders` 無認證列出所有顧客姓名、電話、Email
+- **修復內容**：直接刪除該路由，外網回 404
+- **Commit**：[`1b02aa9`](https://github.com/SArthurX/3godc/commit/1b02aa9)
+
+### SEC-04：部署 Webhook 無簽章
+
+- **嚴重等級**：🔴 CRITICAL
+- **原始問題**：任何人 POST 即可觸發 `git reset --hard` 與服務重啟
+- **修復內容**：HMAC-SHA256 簽章驗證 + 限定 main 分支 + 環境變數注入金鑰
+- **Commit**：[`7bd08ab`](https://github.com/SArthurX/3godc/commit/7bd08ab)
+
+### SEC-05：訂單 ID 可列舉 + 任意覆寫 (IDOR)
+
+- **嚴重等級**：🟠 HIGH
+- **原始問題**：前端產生編號每天僅 900 種；重複 ID 可覆寫他人訂單；個資明文回傳
+- **修復內容**：後端生成 128-bit `access_token`；重複 ID 拋 409；個資脫敏；統一 404 防枚舉；常數時間比對防計時攻擊
+- **Commits**：[`9823db2`](https://github.com/SArthurX/3godc/commit/9823db2), [`1d95798`](https://github.com/SArthurX/3godc/commit/1d95798), [`7475d64`](https://github.com/SArthurX/3godc/commit/7475d64)
+
+### SEC-06：攝影機無權限控管
+
+- **嚴重等級**：🟠 HIGH
+- **原始問題**：快照與 WebSocket 串流完全公開，可窺探工作室環境
+- **修復內容**：新增 `verify_camera_access` 驗證；限制 10 人並行；急停/完工自動失效權限
+- **Commits**：[`ea92ebf`](https://github.com/SArthurX/3godc/commit/ea92ebf), [`7475d64`](https://github.com/SArthurX/3godc/commit/7475d64), [`ce462aa`](https://github.com/SArthurX/3godc/commit/ce462aa)
+
+### SEC-07：切片 DoS/OOM
+
+- **嚴重等級**：🟠 HIGH
+- **原始問題**：整檔 `read()` 記憶體溢出；OrcaSlicer 無並行上限
+- **修復內容**：1MB 分塊流式讀取 + Semaphore 限制並行 (本地 2 / 遠端 5)
+- **Commit**：[`ec1a753`](https://github.com/SArthurX/3godc/commit/ec1a753)
+
+### SEC-08：G-code 模糊搜尋
+
+- **嚴重等級**：🟠 HIGH
+- **原始問題**：找不到檔案時自動印出最新 G-code，可能印到他人模型
+- **修復內容**：嚴格 12 碼十六進制格式，找不到一律 404
+- **Commit**：[`5994c59`](https://github.com/SArthurX/3godc/commit/5994c59)
+
+### SEC-09：個資進 Git
+
+- **嚴重等級**：🟡 MEDIUM
+- **修復內容**：`git rm --cached` + `.gitignore` 加入 `data/`
+- **Commit**：[`6fcb054`](https://github.com/SArthurX/3godc/commit/6fcb054)
+
+### SEC-10：錯誤訊息外洩
+
+- **嚴重等級**：🟡 MEDIUM
+- **修復內容**：詳細堆疊只寫 log；回傳改用代碼 + 友善中文；正則脫敏內網 IP 與路徑
+- **Commits**：[`b08b0a2`](https://github.com/SArthurX/3godc/commit/b08b0a2), [`1d95798`](https://github.com/SArthurX/3godc/commit/1d95798), [`6a9e0c2`](https://github.com/SArthurX/3godc/commit/6a9e0c2), [`f46a365`](https://github.com/SArthurX/3godc/commit/f46a365)
+
+---
+
+## 四、回歸 Bug 修復紀錄
+
+| # | 位置 | 問題 | 修復 Commit |
+|---|------|------|-------------|
+| 1 | `printer.py:496` | `order_store.update(order_record)` 少傳參數，Moonraker 開印失敗時 TypeError 500 | [`ce462aa`](https://github.com/SArthurX/3godc/commit/ce462aa) |
+| 2 | `orca/main.py:488` | `finally` 用到未初始化 `input_path`，導致 UnboundLocalError 500 | [`0819836`](https://github.com/SArthurX/3godc/commit/0819836) |
+| 3 | `worker.js`, `slicer.py`, `orca/main.py` | Cloud Run 新增 `ORCA_API_KEY` 驗證，但呼叫端未帶 Authorization | [`299b31e`](https://github.com/SArthurX/3godc/commit/299b31e)（後端）, [`1caefbb`](https://github.com/SArthurX/3godc/commit/1caefbb)（Worker）, [`0819836`](https://github.com/SArthurX/3godc/commit/0819836)（Orca）|
+| 4 | `ci/deploy.sh` | sudoers NOPASSWD 過度寬鬆；`uv sync` 未加 `--locked`；orca 依賴未鎖版本 | [`fb6a8b9`](https://github.com/SArthurX/3godc/commit/fb6a8b9) |
+| 5 | `worker.js:353` | 查訂單時 Worker 向樹莓派 fetch 沒帶 CF-Access 標頭 | [`1caefbb`](https://github.com/SArthurX/3godc/commit/1caefbb) |
+
+---
+
+## 五、完整 Commit 審計日誌
+
+> **Commit 範圍**：`8621286..7475d64`
+
+| Commit | 提交訊息 | 關聯漏洞 | 核心改動摘要 |
+| :--- | :--- | :---: | :--- |
+| [`6fcb054`](https://github.com/SArthurX/3godc/commit/6fcb054) | remove tracked orders.json from git | SEC-09 | 移出版控，`.gitignore` 加入 `data/` |
+| [`1b02aa9`](https://github.com/SArthurX/3godc/commit/1b02aa9) | remove unauthenticated order list endpoint | SEC-03 | 刪除 `GET /orders`，外網 404 |
+| [`5994c59`](https://github.com/SArthurX/3godc/commit/5994c59) | enforce strict G-code filename matching | SEC-08 | 嚴格 12 碼 hex，移除模糊退路 |
+| [`7bd08ab`](https://github.com/SArthurX/3godc/commit/7bd08ab) | enforce GitHub webhook HMAC signature | SEC-04 | HMAC-SHA256 + main 分支限定 |
+| [`3d97e9c`](https://github.com/SArthurX/3godc/commit/3d97e9c) | restrict CORS and require security header | SEC-01 | 白名單 CORS + `X-CloudPrint-Client` |
+| [`3412203`](https://github.com/SArthurX/3godc/commit/3412203) | enforce server-side pricing, remove dev bypass | SEC-02 | 後端權威計價 + 移除免單 + 優惠碼 |
+| [`9823db2`](https://github.com/SArthurX/3godc/commit/9823db2) | dual-track access tokens, PII masking | SEC-05 | 128-bit token + 防覆寫 409 + 脫敏 |
+| [`ea92ebf`](https://github.com/SArthurX/3godc/commit/ea92ebf) | enforce access token on camera | SEC-06 | 攝影機驗證 access_token / admin |
+| [`ec1a753`](https://github.com/SArthurX/3godc/commit/ec1a753) | slice concurrency + chunked upload | SEC-07 | Semaphore + 1MB 分塊 |
+| [`1a43034`](https://github.com/SArthurX/3godc/commit/1a43034) | attach security header in worker | SEC-01 | Worker 注入 `X-CloudPrint-Client` |
+| [`b08b0a2`](https://github.com/SArthurX/3godc/commit/b08b0a2) | gcode safety scanning, telemetry masking | S-01/S-10 | G-code 掃描 + 遙測脫敏 |
+| [`1d95798`](https://github.com/SArthurX/3godc/commit/1d95798) | timing-safe token, phone verification | S-02 | `secrets.compare_digest` + 電話驗證 |
+| [`6a9e0c2`](https://github.com/SArthurX/3godc/commit/6a9e0c2) | isolate concurrent slicing directories | S-07/S-08 | 獨立子目錄 + 關閉 `/docs` |
+| [`f8cc387`](https://github.com/SArthurX/3godc/commit/f8cc387) | orca authorization, geometry extraction | S-04/S-05 | API Key + 純幾何萃取 + 定時清理 |
+| [`867559f`](https://github.com/SArthurX/3godc/commit/867559f) | prevent concurrent deploy, bind loopback | S-06/S-07 | `flock` + 綁定 `127.0.0.1` |
+| [`38ac32b`](https://github.com/SArthurX/3godc/commit/38ac32b) | server-authoritative orders, worker hardening | S-01/S-02 | 後端生成 order_id + D1 防覆寫 |
+| [`ce462aa`](https://github.com/SArthurX/3godc/commit/ce462aa) | fix order update arg + mark stopped on estop | 回歸 1 | 修復傳參 + 急停標記 `stopped` |
+| [`0819836`](https://github.com/SArthurX/3godc/commit/0819836) | guard input_path, protect download, zip bomb | 回歸 2 | 初始化 + 驗證 + 3MF 解壓上限 |
+| [`299b31e`](https://github.com/SArthurX/3godc/commit/299b31e) | integrate orca api key into slicer | 回歸 3 | Settings 新增 key + 自動帶 Bearer |
+| [`fb6a8b9`](https://github.com/SArthurX/3godc/commit/fb6a8b9) | narrow sudoers, lock uv, pin orca deps | 回歸 4 | sudoers 限定 + `--locked` + 鎖版本 |
+| [`1caefbb`](https://github.com/SArthurX/3godc/commit/1caefbb) | forward CF-Access headers, auth slicer, validate params | 回歸 5 | CF-Access 標頭 + Bearer + 參數校驗 |
+| [`9c25b37`](https://github.com/SArthurX/3godc/commit/9c25b37) | expand gcode scanner for compact syntax | 掃描器繞過 | 行號剝除 + 緊湊語法 + 溫度限制 |
+| [`8b2ade4`](https://github.com/SArthurX/3godc/commit/8b2ade4) | enforce 3mf uncompressed size limit | S-05 | Zip bomb 防護 100MB |
+| [`7475d64`](https://github.com/SArthurX/3godc/commit/7475d64) | unified 404, phone verification, camera limits | SEC-05/06 | 統一 404 + 常數時間比對 + 並行限制 |
+| [`f46a365`](https://github.com/SArthurX/3godc/commit/f46a365) | sanitize internal paths from error responses | SEC-10 | 切片錯誤脫敏 |
+| [`68d2220`](https://github.com/SArthurX/3godc/commit/68d2220) | order queueing + admin dispatch-next | SEC-01 | 排隊制 + 管理員調度 |
+
+---
+
+## 六、近期重大功能異動
+
+### 2026-10-27：go2rtc 毫秒級視訊串流
+- 部署 go2rtc 轉發 MJPEG → H.264 WebRTC/MSE
+- 頻寬從 10 Mbps 降至 300~500 Kbps，外網延遲降至 200ms 以內
+- `LiveStream.vue` 支援 WebRTC / LAN MJPEG / 快照三模式
+
+### 2026-10-26：雙層切片快取與命定性 ID
+- 廢除隨機 UUID，改以幾何 SHA-256 + 縮放 + 擺放策略生成命定性 `job_id`
+- 前端 `Map` 快取 + 後端記憶體/磁碟/R2 三階快取
+
+### 2026-10-26：Cloudflare R2 邊緣儲存
+- `wrangler.json` 綁定 R2 Bucket + 自訂網域
+- G-code 預覽直連 R2，零佔用樹莓派頻寬
+- 列印時從 R2 按需下載
+
+### 2026-10-26：遠端切片 G-code 下載修復
+- 修正 `httpx.AsyncClient` 提前退出導致 `gcode_filename` 為 `null` 的問題
+
+### 2026-10-26：模型擺放策略三選項
+- 新增原始/面積最大/演算法最佳三選項拉桿
+
+### 2026-10-26：後端套件管理現代化
+- `requirements.txt` → `pyproject.toml` + `uv.lock`
+- systemd 與部署腳本改用 `uv run`
+
+### 2026-10-26：自訂獨立網域與自動部署
+- 綁定固定網域 `api.quantumiceball.com` + `webhook.quantumiceball.com`
+- Push 即自動部署
+
+---
+
+## 七、待實測驗收項目
+
+### 需要線上設定確認的項目
+> 以下需用 curl 實測，看程式碼無法確認：
+- [ ] Cloudflare Access 和 WAF 速率限制
+- [ ] Cloud Run 的 concurrency、最大執行個體數、預算警示
+- [ ] `ORCA_API_KEY`、`GITHUB_WEBHOOK_SECRET` 是否確實已設
+
+### Part A 驗收清單
+- [x] 上傳 STL → 切片期間顯示 STL → 完成自動切換預覽
+- [x] 使用者手動切分頁後不強制跳轉
+- [ ] 上傳超限模型時後端回 `MODEL_OVERSIZE`
+- [x] G-code 端點路徑穿越全部回 404
+- [ ] G-code 回應帶 `Content-Encoding: gzip`；SSE 不帶
+- [x] 正式 build 中無手動拖入 G-code 介面
+
+### Part B 驗收清單
+- [x] 跨站 fetch 被 CORS 擋下
+- [x] 未帶 `X-CloudPrint-Client` 的 POST 回 403
+- [x] `GET /orders` 回 404
+- [x] `git ls-files | grep orders.json` 無結果
+- [x] 不存在檔名 / 萬用字元 / 路徑穿越回 404，機台不動
+- [x] 竄改 `total_price` 無效，訂單金額為後端計算值
+- [x] 重複 `order_id` 回 409，原訂單不被覆蓋
+- [x] 上傳 100MB 檔案回 413，記憶體無暴增
+- [x] 同時 10 個切片請求，最多 2 個 OrcaSlicer 並行
+- [x] 錯誤回應中無內網 IP、路徑或 Python 例外
+
+---
+
+*最後更新：2026-11-03*
+*CloudPrint Project — Development Changelog & Security Audit Tracker*
