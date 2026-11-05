@@ -20,6 +20,11 @@ const routes = [
     name: 'order',
     component: () => import('./views/OrderView.vue'),
   },
+  {
+    path: '/contact',
+    name: 'contact',
+    component: () => import('./views/ContactView.vue'),
+  },
 ]
 
 const router = createRouter({

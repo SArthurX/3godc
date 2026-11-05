@@ -1,37 +1,17 @@
 <script setup>
 import { useRouter, useRoute } from 'vue-router'
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
+import { pricingInfo, contactInfo, loadSiteConfig } from './composables/useSiteConfig.js'
 
 const route = useRoute()
 const router = useRouter()
 
 const isHome = computed(() => route.name === 'home')
+const isContact = computed(() => route.name === 'contact')
 const pricingOpen = ref(false)
 
-// ── 價目表設定（與切片報價引擎同步） ──
-const pricingInfo = {
-  pricePerGram: 3,                     // 每克單價 (NT$/g)
-  minPrintFee: 80,                     // 最低起印費 (NT$)
-  shippingFee: 60,                     // 超商運費 (NT$)
-  material: 'PLA 工藝線材',            // 使用線材
-}
-
-// ── 聯絡資訊（電話與信箱支援 Vite 建置變數與 Cloudflare 後台 Runtime 變數，免寫入 wrangler.json） ──
-const contactInfo = reactive({
-  email: import.meta.env.VITE_CONTACT_EMAIL || '',
-  phone: import.meta.env.VITE_CONTACT_PHONE || '',
-  hours: '週一至週五 10:00 – 18:00',   // 服務時間
-  location: '台灣・台北市',             // 工作室地點
-})
-
-onMounted(async () => {
-  try {
-    const resp = await fetch('/api/v1/site-config')
-    if (!resp.ok) return
-    const data = await resp.json()
-    if (data.email) contactInfo.email = data.email
-    if (data.phone) contactInfo.phone = data.phone
-  } catch (_) {}
+onMounted(() => {
+  loadSiteConfig()
 })
 
 function onPricingFocusOut(event) {
@@ -61,15 +41,7 @@ function onPricingFocusOut(event) {
 
         <!-- Nav -->
         <nav class="flex items-center gap-6">
-          <router-link
-            to="/"
-            class="text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
-            :class="{ 'text-charcoal': isHome }"
-          >
-            代印服務
-          </router-link>
-
-          <!-- 價目表（懸浮視窗） -->
+          <!-- 價目表（最左邊，懸浮視窗） -->
           <div
             class="relative"
             @mouseenter="pricingOpen = true"
@@ -107,7 +79,7 @@ function onPricingFocusOut(event) {
               id="pricing-popover"
               role="region"
               aria-label="計價方式與價目表"
-              class="absolute right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-full pt-3 z-50 transition-all duration-200 ease-out origin-top"
+              class="absolute left-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-full pt-3 z-50 transition-all duration-200 ease-out origin-top"
               :class="
                 pricingOpen
                   ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto visible'
@@ -162,6 +134,23 @@ function onPricingFocusOut(event) {
               </div>
             </div>
           </div>
+
+          <!-- 聯絡我們（含免責聲明） -->
+          <router-link
+            to="/contact"
+            class="text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+            :class="{ 'text-charcoal': isContact }"
+          >
+            聯絡我們
+          </router-link>
+
+          <router-link
+            to="/"
+            class="text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+            :class="{ 'text-charcoal': isHome }"
+          >
+            代印服務
+          </router-link>
 
           <router-link
             to="/order/search"
