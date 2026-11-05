@@ -56,8 +56,8 @@ export default {
     if (url.pathname === '/api/v1/site-config' && request.method === 'GET') {
       return new Response(
         JSON.stringify({
-          email: env.CONTACT_EMAIL || env.VITE_CONTACT_EMAIL || '',
-          phone: env.CONTACT_PHONE || env.VITE_CONTACT_PHONE || '',
+          email: env.CONTACT_EMAIL || '',
+          phone: env.CONTACT_PHONE || '',
         }),
         {
           headers: {
