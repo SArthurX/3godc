@@ -1,0 +1,112 @@
+import { jsonResponse, runBackground } from './utils.js'
+
+/**
+ * 5. 其他 /api/* 請求代理轉發到樹莓派後端，並同步訂單狀態至 Cloudflare D1
+ */
+export async function handleBackendProxy(request, url, env, ctx) {
+  const backendBase = env.TUNNEL_BACKEND_URL
+  if (!backendBase) {
+    return jsonResponse({ error: 'Backend tunnel URL not configured in TUNNEL_BACKEND_URL' }, 502)
+  }
+
+  // 緊急停止端點必須帶有管理員授權或訂單 Token，邊緣層先行防禦
+  if (url.pathname === '/api/v1/printer/emergency-stop') {
+    const auth = request.headers.get('authorization')
+    const orderTok = request.headers.get('x-order-token') || url.searchParams.get('token')
+    if (!auth && !orderTok) {
+      return jsonResponse(
+        { error: 'FORBIDDEN', detail: '緊急停止端點需要有效管理員憑證或進行中訂單 Token。' },
+        403
+      )
+    }
+  }
+
+  const targetUrl = new URL(url.pathname + url.search, backendBase)
+  const newHeaders = new Headers(request.headers)
+  newHeaders.set('host', targetUrl.host)
+
+  if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+    newHeaders.set('CF-Access-Client-Id', env.CF_ACCESS_CLIENT_ID)
+    newHeaders.set('CF-Access-Client-Secret', env.CF_ACCESS_CLIENT_SECRET)
+  }
+
+  let orderPayload = null
+  if (url.pathname === '/api/v1/printer/print-local' && request.method === 'POST') {
+    try {
+      orderPayload = await request.clone().json()
+    } catch (_) {}
+  }
+
+  const response = await fetch(
+    new Request(targetUrl.toString(), {
+      method: request.method,
+      headers: newHeaders,
+      body: request.body,
+      redirect: 'follow',
+    })
+  )
+
+  // 5.1 若下單實體列印成功，非同步寫入 Cloudflare D1 orders 資料庫
+  if (url.pathname === '/api/v1/printer/print-local' && response.ok && env.DB && orderPayload) {
+    const clonedResp = response.clone()
+    runBackground(ctx, async () => {
+      try {
+        let backendData = null
+        try {
+          backendData = await clonedResp.json()
+        } catch (_) {}
+        const orderId = backendData?.order_id || orderPayload.order_id || `CP${Date.now()}`
+        const jobId = orderPayload.job_id || ''
+        const matCost = backendData?.pricing?.material_cost ?? 80
+        const shipCost = backendData?.pricing?.shipping_cost ?? 60
+        const totalPrice = backendData?.pricing?.total_price ?? matCost + shipCost
+        const orderStatus = backendData?.status || 'queued'
+        await env.DB.prepare(`
+          INSERT INTO orders (
+            order_id, job_id, status, customer_name, customer_phone,
+            customer_email, shipping_method, shipping_store_name, shipping_store_id,
+            material_cost, shipping_cost, total_price, raw_order_json
+          ) VALUES (?, ?, ?, ?, ?, ?, '7-ELEVEN', ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(order_id) DO NOTHING
+        `)
+          .bind(
+            orderId,
+            jobId,
+            orderStatus,
+            orderPayload.customer_name || '',
+            orderPayload.customer_phone || '',
+            orderPayload.customer_email || '',
+            orderPayload.shipping_store_name || '',
+            orderPayload.shipping_store_id || '',
+            matCost,
+            shipCost,
+            totalPrice,
+            JSON.stringify(backendData || orderPayload)
+          )
+          .run()
+        console.log(`[D1] 訂單 ${orderId} 成功同步至 D1 資料庫 (狀態: ${orderStatus})`)
+      } catch (err) {
+        console.warn('[D1 Order Insert Error]:', err)
+      }
+    })
+  }
+
+  // 5.2 若管理員觸發開印下一批任務 (/api/v1/printer/dispatch-next)，同步更新 D1 為 printing
+  if (url.pathname === '/api/v1/printer/dispatch-next' && response.ok && env.DB) {
+    const clonedResp = response.clone()
+    runBackground(ctx, async () => {
+      try {
+        const data = await clonedResp.json()
+        if (data?.dispatched && data?.order_id) {
+          await env.DB.prepare("UPDATE orders SET status = 'printing' WHERE order_id = ?").bind(data.order_id).run()
+          console.log(`[D1] 已同步更新訂單 ${data.order_id} 狀態為 printing`)
+        }
+      } catch (err) {
+        console.warn('[D1 Dispatch Sync Error]:', err)
+      }
+    })
+  }
+
+  return response
+}
+

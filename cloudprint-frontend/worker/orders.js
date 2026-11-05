@@ -1,0 +1,121 @@
+import { jsonResponse } from './utils.js'
+
+function safeCompare(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  }
+  return diff === 0
+}
+
+function maskPhone(p) {
+  const d = (p || '').replace(/\D/g, '')
+  return d.length >= 10 ? `${d.slice(0, 4)}-***-${d.slice(-3)}` : '***'
+}
+
+function maskName(n) {
+  if (!n) return ''
+  return n.length <= 1 ? n : n.length === 2 ? n[0] + '*' : n[0] + '*'.repeat(n.length - 2) + n[n.length - 1]
+}
+
+function maskEmail(e) {
+  if (!e || !e.includes('@')) return ''
+  const [local, dom] = e.split('@')
+  return (local.length <= 2 ? local[0] + '*' : local[0] + '***' + local.slice(-1)) + '@' + dom
+}
+
+/**
+ * 4. 訂單查詢與 D1 雲端高可用讀取 (/api/v1/orders/:orderId)
+ */
+export async function handleOrderQuery(request, url, env) {
+  const orderId = url.pathname.split('/').pop()
+  if (!orderId || !env.DB) return null
+
+  try {
+    // 優先向樹莓派取得 Moonraker 即時進度與溫度（若樹莓派離線則回傳 D1 備援）
+    if (env.TUNNEL_BACKEND_URL) {
+      try {
+        const targetUrl = new URL(url.pathname + url.search, env.TUNNEL_BACKEND_URL)
+        const rpiHeaders = { host: targetUrl.host }
+        if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+          rpiHeaders['CF-Access-Client-Id'] = env.CF_ACCESS_CLIENT_ID
+          rpiHeaders['CF-Access-Client-Secret'] = env.CF_ACCESS_CLIENT_SECRET
+        }
+        const auth = request.headers.get('authorization')
+        if (auth) rpiHeaders['authorization'] = auth
+        const orderTok = request.headers.get('x-order-token')
+        if (orderTok) rpiHeaders['x-order-token'] = orderTok
+
+        const rpiResp = await fetch(targetUrl.toString(), {
+          headers: rpiHeaders,
+          signal: AbortSignal.timeout(3000),
+        })
+        if (rpiResp.status === 403 || rpiResp.status === 404) {
+          return rpiResp
+        }
+        if (rpiResp.ok) {
+          const enriched = await rpiResp.json()
+          return jsonResponse(enriched)
+        }
+      } catch (_) {}
+    }
+
+    const row = await env.DB.prepare('SELECT * FROM orders WHERE order_id = ?').bind(orderId).first()
+    if (!row) return null
+
+    // 驗證 access_token 或電話
+    const reqToken = url.searchParams.get('token')
+    const reqPhone = url.searchParams.get('phone')?.replace(/\D/g, '')
+    let rawData = {}
+    try {
+      rawData = JSON.parse(row.raw_order_json || '{}')
+    } catch (_) {}
+
+    const expectedToken = rawData?.access_token
+    const storedPhone = (row.customer_phone || '').replace(/\D/g, '')
+
+    const tokenMatch = reqToken && expectedToken && safeCompare(reqToken, expectedToken)
+    const phoneMatch =
+      reqPhone && storedPhone && (reqPhone === storedPhone || (reqPhone.length >= 3 && storedPhone.endsWith(reqPhone)))
+
+    if (!tokenMatch && !phoneMatch) {
+      return jsonResponse(
+        { detail: '查詢此訂單詳情需提供專屬存取權杖 (access_token) 或訂單編號搭配登記電話末三碼驗證。' },
+        403
+      )
+    }
+
+    return jsonResponse({
+      id: row.order_id,
+      orderId: row.order_id,
+      status: row.status,
+      progress: row.status === 'completed' ? 100 : row.status === 'printing' ? 15 : 0,
+      filename: 'model_print.gcode',
+      created_at: row.created_at,
+      nozzle_target: rawData.nozzle_target || 205,
+      bed_target: rawData.bed_target || 60,
+      nozzle_temp: 0,
+      bed_temp: 0,
+      customer: {
+        name: maskName(row.customer_name || '顧客'),
+        phone: maskPhone(row.customer_phone || ''),
+        email: maskEmail(row.customer_email || ''),
+      },
+      shipping: {
+        method: row.shipping_method || '7-ELEVEN 門市取貨',
+        storeName: row.shipping_store_name || '',
+        storeId: row.shipping_store_id || '',
+      },
+      pricing: {
+        total: row.total_price,
+      },
+      is_printer_connected: false,
+      note: '資料來自 Cloudflare D1 雲端儲存庫',
+    })
+  } catch (d1OrderErr) {
+    console.warn('[D1 Order Query Error]:', d1OrderErr)
+    return null
+  }
+}
+
