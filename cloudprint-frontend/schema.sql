@@ -43,3 +43,13 @@ CREATE TABLE IF NOT EXISTS orders (
 
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at);
+
+-- 3. IP 切片頻率與配額限制表 (Slice Rate Limits)
+-- 僅記錄未命中快取、實際呼叫 Cloud Run 的切片次數，防止單一 IP 惡意消耗雲端預算
+CREATE TABLE IF NOT EXISTS slice_rate_limits (
+    ip TEXT NOT NULL,
+    window_key TEXT NOT NULL,
+    hits INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (ip, window_key)
+);

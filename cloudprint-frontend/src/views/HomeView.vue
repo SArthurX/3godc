@@ -100,6 +100,19 @@ watch(jobId, (newId, oldId) => {
   }
 })
 
+// 拉動縮放拉桿時：3D 模型預覽即時縮放，若命中本機快取則即時更新報價，未命中則等放開滑鼠 (@change) 才送出切片
+function onScaleDrag() {
+  clearTimeout(sliceTimer)
+  if (scaledOversize.value) return
+  if (hasCache(selectedFile.value, scalePercent.value, orientation.value)) {
+    estimate(selectedFile.value, scalePercent.value, orientation.value)
+    return
+  }
+  if (previewTab.value === 'gcode') {
+    previewTab.value = 'model'
+  }
+}
+
 function onScaleInput() {
   triggerSliceEstimate()
 }
@@ -298,7 +311,8 @@ function onReset() {
                   :min="SCALE_MIN"
                   :max="SCALE_MAX"
                   step="1"
-                  @input="onScaleInput"
+                  @input="onScaleDrag"
+                  @change="onScaleInput"
                   class="w-full accent-terracotta cursor-pointer"
                   aria-label="模型縮放比例"
                 />
