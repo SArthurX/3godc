@@ -285,6 +285,7 @@ function onReset() {
             :active="previewTab === 'model'"
             :file="selectedFile"
             :scale="scalePercent"
+            :slicing="loading"
             @dimensions="onBaseDimensions"
           />
           <GcodePreview

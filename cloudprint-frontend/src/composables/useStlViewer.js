@@ -32,8 +32,13 @@ export function useStlViewer() {
   let controls = null
   let currentMesh = null
   let baseHeight = 0 // 100% 時模型在 Three.js Y 軸的高度
+  let baseFootprint = { x: 80, z: 80 } // 100% 時模型在 Three.js X/Z 軸的水平範圍
   let gridHelper = null
   let shadowPlane = null
+  let scanGroup = null
+  let scanLight = null
+  let isSlicingState = false
+  let scanStartTime = 0
   let animationFrameId = null
   let resizeObserver = null
   let container = null
@@ -53,6 +58,14 @@ export function useStlViewer() {
     animationFrameId = requestAnimationFrame(animate)
     if (controls) {
       controls.update()
+    }
+    if (scanGroup && isSlicingState && currentMesh) {
+      const elapsed = (performance.now() - scanStartTime) / 1000
+      const k = scalePercent.value / 100
+      const maxH = Math.max(baseHeight * k, 10)
+      // 使用餘弦波在模型底部 (0) 與頂部 (maxH) 之間平滑上下來回掃描
+      const t = 0.5 - 0.5 * Math.cos(elapsed * 2.6)
+      scanGroup.position.y = t * maxH
     }
     if (renderer && scene && camera) {
       renderer.render(scene, camera)
@@ -217,9 +230,13 @@ export function useStlViewer() {
 
     // Place the bottom of the model flush on the build plate grid (y = 0)
     baseHeight = size.y
+    baseFootprint = { x: Math.max(size.x, 30), z: Math.max(size.z, 30) }
     currentMesh.scale.setScalar(scalePercent.value / 100)
     currentMesh.position.y = (size.y * scalePercent.value) / 200
     scene.add(currentMesh)
+
+    // 建立或更新 3D 雷射切片掃描平面
+    buildScanPlane()
 
     // Auto-fit camera to model
     if (camera && controls) {
@@ -270,6 +287,75 @@ export function useStlViewer() {
   }
 
   /**
+   * 建立 3D 切片雷射掃描光平面與動態點光源（隨模型尺寸自適應）
+   */
+  const buildScanPlane = () => {
+    if (!scene) return
+    if (scanGroup) {
+      scene.remove(scanGroup)
+      scanGroup.traverse((child) => {
+        if (child.geometry) child.geometry.dispose()
+        if (child.material) child.material.dispose()
+      })
+      scanGroup = null
+      scanLight = null
+    }
+
+    const k = scalePercent.value / 100
+    const planeW = Math.min(220, Math.max(baseFootprint.x * k * 1.35, 50))
+    const planeD = Math.min(220, Math.max(baseFootprint.z * k * 1.35, 50))
+
+    scanGroup = new THREE.Group()
+    scanGroup.visible = isSlicingState
+
+    // 半透明琥珀陶土色雷射切面
+    const planeGeo = new THREE.PlaneGeometry(planeW, planeD)
+    const planeMat = new THREE.MeshBasicMaterial({
+      color: 0xc4956a,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+    const planeMesh = new THREE.Mesh(planeGeo, planeMat)
+    planeMesh.rotation.x = -Math.PI / 2
+    scanGroup.add(planeMesh)
+
+    // 切面外框高亮掃描線
+    const edgesGeo = new THREE.EdgesGeometry(planeGeo)
+    const edgesMat = new THREE.LineBasicMaterial({
+      color: 0xd97736,
+      transparent: true,
+      opacity: 0.85,
+    })
+    const edgesLine = new THREE.LineSegments(edgesGeo, edgesMat)
+    edgesLine.rotation.x = -Math.PI / 2
+    scanGroup.add(edgesLine)
+
+    // 隨切面移動的暖色掃描光，照亮模型當前被掃過的層紋表面
+    scanLight = new THREE.PointLight(0xd97736, 3.2, Math.max(planeW, planeD) * 1.4, 1.5)
+    scanLight.position.set(0, 2, 0)
+    scanGroup.add(scanLight)
+
+    scene.add(scanGroup)
+  }
+
+  /**
+   * 切換 3D 切片雷射掃描動畫狀態
+   * @param {boolean} active
+   */
+  const setSlicing = (active) => {
+    isSlicingState = Boolean(active)
+    if (isSlicingState) {
+      scanStartTime = performance.now()
+    }
+    if (scanGroup) {
+      scanGroup.visible = isSlicingState
+    }
+  }
+
+  /**
    * 即時調整模型縮放比例（百分比），模型底部維持貼齊成型平台。
    * @param {number} percent
    */
@@ -279,6 +365,7 @@ export function useStlViewer() {
     const k = percent / 100
     currentMesh.scale.setScalar(k)
     currentMesh.position.y = (baseHeight * k) / 2
+    buildScanPlane()
   }
 
   /**
@@ -318,6 +405,16 @@ export function useStlViewer() {
       shadowPlane = null
     }
 
+    if (scanGroup) {
+      if (scene) scene.remove(scanGroup)
+      scanGroup.traverse((child) => {
+        if (child.geometry) child.geometry.dispose()
+        if (child.material) child.material.dispose()
+      })
+      scanGroup = null
+      scanLight = null
+    }
+
     if (controls) {
       controls.dispose()
       controls = null
@@ -343,6 +440,7 @@ export function useStlViewer() {
     baseDimensions,
     handleResize,
     setScale,
+    setSlicing,
     isOversize,
     viewBottom,
     resetCamera,

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useStlViewer } from '../composables/useStlViewer.js'
 
 const props = defineProps({
@@ -17,16 +17,32 @@ const props = defineProps({
     type: Boolean,
     default: true,
   },
+  // 是否正在執行後端切片計算
+  slicing: {
+    type: Boolean,
+    default: false,
+  },
 })
 const emit = defineEmits(['dimensions'])
 
 const canvasContainer = ref(null)
 const isLoading = ref(false)
+const sliceProgress = ref(0)
+let progressTimer = null
+
+const sliceStageLabel = computed(() => {
+  const p = sliceProgress.value
+  if (p < 25) return '解析 3D 網格與切片分層…'
+  if (p < 55) return '計算外牆輪廓與內部填充…'
+  if (p < 82) return '生成支撐與最佳化噴頭路徑…'
+  return '匯出 G-code 並估算耗材工時…'
+})
 
 const {
   initViewer,
   loadStl,
   setScale,
+  setSlicing,
   handleResize,
   dimensions,
   baseDimensions,
@@ -35,6 +51,28 @@ const {
   resetCamera,
   cleanup,
 } = useStlViewer()
+
+function startProgressSimulation() {
+  clearInterval(progressTimer)
+  sliceProgress.value = 6
+  const startTime = performance.now()
+  // 依模型體積與檔案大小動態估算基準切片時間（約 3.5s ~ 10s）
+  const fileSizeMb = (props.file?.size || 1024 * 1024) / (1024 * 1024)
+  const tauMs = Math.min(9000, Math.max(2800, 2600 + fileSizeMb * 450))
+
+  progressTimer = setInterval(() => {
+    const elapsed = performance.now() - startTime
+    // 漸近線公式：平滑趨近 95%，待後端回傳瞬間跳至 100%
+    const target = 95 * (1 - Math.exp(-elapsed / tauMs))
+    sliceProgress.value = Math.max(sliceProgress.value, Math.min(95, target))
+  }, 120)
+}
+
+function stopProgressSimulation() {
+  clearInterval(progressTimer)
+  progressTimer = null
+  sliceProgress.value = 100
+}
 
 async function loadFileContent(file) {
   if (!file) return
@@ -79,6 +117,19 @@ watch(
 )
 
 watch(
+  () => props.slicing,
+  (isSlicing) => {
+    setSlicing(isSlicing)
+    if (isSlicing) {
+      startProgressSimulation()
+    } else {
+      stopProgressSimulation()
+    }
+  },
+  { immediate: true }
+)
+
+watch(
   () => props.file,
   (newFile) => {
     if (newFile) {
@@ -88,6 +139,7 @@ watch(
 )
 
 onUnmounted(() => {
+  clearInterval(progressTimer)
   cleanup()
 })
 </script>
@@ -98,6 +150,35 @@ onUnmounted(() => {
   >
     <!-- Three.js Canvas Container -->
     <div ref="canvasContainer" class="w-full h-full min-h-[300px] md:min-h-[400px]"></div>
+
+    <!-- 切片中：模擬進度條 HUD -->
+    <div
+      v-if="slicing"
+      class="absolute bottom-4 right-4 z-10 w-56 sm:w-64 bg-cream/92 backdrop-blur-xs border border-clay rounded px-3.5 py-2.5 text-xs shadow-xs animate-fade-in"
+    >
+      <div class="flex items-center justify-between mb-1.5">
+        <div class="flex items-center gap-1.5">
+          <span class="w-2 h-2 rounded-full bg-terracotta animate-ping"></span>
+          <span class="text-[10px] tracking-[0.15em] uppercase text-charcoal font-medium">
+            切片掃描中 SLICING
+          </span>
+        </div>
+        <span class="text-[11px] font-medium text-terracotta tabular-nums">
+          {{ Math.round(sliceProgress) }}%
+        </span>
+      </div>
+
+      <progress
+        class="slice-progress w-full h-1.5 block"
+        :value="Math.round(sliceProgress)"
+        max="100"
+        aria-label="切片運算進度"
+      ></progress>
+
+      <p role="status" aria-live="polite" class="mt-1.5 text-[11px] text-warm-gray truncate">
+        {{ sliceStageLabel }}
+      </p>
+    </div>
 
     <!-- Dimensions Badge & Oversize Warning (Bottom-Left) -->
     <div
@@ -179,3 +260,31 @@ onUnmounted(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* 原生 <progress> 客製化工藝風格樣式 */
+.slice-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  --progress-bar-radius: 9999px;
+  border-radius: var(--progress-bar-radius);
+  background: var(--color-linen);
+}
+
+.slice-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.slice-progress::-webkit-progress-value {
+  background: var(--color-terracotta);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.25s ease-out;
+}
+
+.slice-progress::-moz-progress-bar {
+  background: var(--color-terracotta);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.25s ease-out;
+}
+</style>
