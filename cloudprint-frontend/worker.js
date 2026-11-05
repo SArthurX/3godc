@@ -52,6 +52,22 @@ export default {
       })
     }
 
+    // ── 0.5 網站公開聯絡資訊 (/api/v1/site-config，直接讀取 Cloudflare 後台變數，免寫入 wrangler.json) ──
+    if (url.pathname === '/api/v1/site-config' && request.method === 'GET') {
+      return new Response(
+        JSON.stringify({
+          email: env.CONTACT_EMAIL || env.VITE_CONTACT_EMAIL || '',
+          phone: env.CONTACT_PHONE || env.VITE_CONTACT_PHONE || '',
+        }),
+        {
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'public, max-age=60',
+          },
+        }
+      )
+    }
+
     // ── 1. G-code 切片檔直出 (/api/v1/gcode/:jobId) ──────────────────────────
     // 優先從 Cloudflare R2 邊緣儲存直接串流回傳 (零佔用樹莓派頻寬)
     if (url.pathname.startsWith('/api/v1/gcode/')) {

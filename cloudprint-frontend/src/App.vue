@@ -1,18 +1,43 @@
 <script setup>
 import { useRouter, useRoute } from 'vue-router'
-import { computed } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 
 const route = useRoute()
 const router = useRouter()
 
 const isHome = computed(() => route.name === 'home')
+const pricingOpen = ref(false)
 
-// ── 聯絡資訊（電話與信箱讀取環境變數，服務時間與地點可直接於此填寫） ──
-const contactInfo = {
+// ── 價目表設定（與切片報價引擎同步） ──
+const pricingInfo = {
+  pricePerGram: 3,                     // 每克單價 (NT$/g)
+  minPrintFee: 80,                     // 最低起印費 (NT$)
+  shippingFee: 60,                     // 超商運費 (NT$)
+  material: 'PLA 工藝線材',            // 使用線材
+}
+
+// ── 聯絡資訊（電話與信箱支援 Vite 建置變數與 Cloudflare 後台 Runtime 變數，免寫入 wrangler.json） ──
+const contactInfo = reactive({
   email: import.meta.env.VITE_CONTACT_EMAIL || '',
   phone: import.meta.env.VITE_CONTACT_PHONE || '',
   hours: '週一至週五 10:00 – 18:00',   // 服務時間
   location: '台灣・台北市',             // 工作室地點
+})
+
+onMounted(async () => {
+  try {
+    const resp = await fetch('/api/v1/site-config')
+    if (!resp.ok) return
+    const data = await resp.json()
+    if (data.email) contactInfo.email = data.email
+    if (data.phone) contactInfo.phone = data.phone
+  } catch (_) {}
+})
+
+function onPricingFocusOut(event) {
+  if (!event.currentTarget.contains(event.relatedTarget)) {
+    pricingOpen.value = false
+  }
 }
 </script>
 
@@ -43,6 +68,101 @@ const contactInfo = {
           >
             代印服務
           </router-link>
+
+          <!-- 價目表（懸浮視窗） -->
+          <div
+            class="relative"
+            @mouseenter="pricingOpen = true"
+            @mouseleave="pricingOpen = false"
+            @focusin="pricingOpen = true"
+            @focusout="onPricingFocusOut"
+            @keydown.esc="pricingOpen = false"
+          >
+            <button
+              type="button"
+              :aria-expanded="pricingOpen"
+              aria-describedby="pricing-popover"
+              @click="pricingOpen = !pricingOpen"
+              class="inline-flex items-center gap-1 text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide cursor-pointer"
+              :class="{ 'text-charcoal': pricingOpen }"
+            >
+              <span>價目表</span>
+              <svg
+                aria-hidden="true"
+                class="w-3.5 h-3.5 text-light-gray transition-transform duration-200"
+                :class="{ 'rotate-180 text-terracotta': pricingOpen }"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+              >
+                <path
+                  fill-rule="evenodd"
+                  d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z"
+                  clip-rule="evenodd"
+                />
+              </svg>
+            </button>
+
+            <!-- 懸浮視窗（pt-3 作為游標移入橋樑，滿足 WCAG 1.4.13 Hoverable） -->
+            <div
+              id="pricing-popover"
+              role="region"
+              aria-label="計價方式與價目表"
+              class="absolute right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-full pt-3 z-50 transition-all duration-200 ease-out origin-top"
+              :class="
+                pricingOpen
+                  ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto visible'
+                  : 'opacity-0 scale-95 -translate-y-1 pointer-events-none invisible'
+              "
+            >
+              <div class="w-72 sm:w-80 rounded-xl border border-clay bg-cream/95 backdrop-blur-md p-5 shadow-xl text-left">
+                <div class="flex items-start justify-between border-b border-clay/60 pb-3 mb-4">
+                  <div>
+                    <span class="text-[10px] tracking-[0.2em] uppercase text-light-gray block mb-0.5">
+                      PRICING GUIDE
+                    </span>
+                    <p class="font-heading text-lg text-charcoal font-medium">計價方式</p>
+                  </div>
+                  <span class="text-[10px] tracking-wider text-terracotta border border-terracotta/30 bg-terracotta/10 px-2 py-0.5 rounded">
+                    {{ pricingInfo.material }}
+                  </span>
+                </div>
+
+                <!-- 計價項目 -->
+                <dl class="space-y-2.5 text-xs mb-4">
+                  <div class="flex items-baseline justify-between">
+                    <dt class="tracking-[0.08em] text-warm-gray">耗材單價</dt>
+                    <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
+                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.pricePerGram }} / g</dd>
+                  </div>
+
+                  <div class="flex items-baseline justify-between">
+                    <dt class="tracking-[0.08em] text-warm-gray">最低起印費</dt>
+                    <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
+                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.minPrintFee }} / 件</dd>
+                  </div>
+
+                  <div class="flex items-baseline justify-between">
+                    <dt class="tracking-[0.08em] text-warm-gray">超商取貨運費</dt>
+                    <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
+                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.shippingFee }}</dd>
+                  </div>
+                </dl>
+
+                <!-- 計費公式說明 -->
+                <div class="rounded-lg bg-linen/70 border border-clay/60 px-3.5 py-2.5 text-[11px] space-y-1 text-warm-gray">
+                  <p class="font-medium text-charcoal">
+                    材料費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }}⌉)
+                  </p>
+                  <p>總價 = 材料費 + 運費 NT$ {{ pricingInfo.shippingFee }}</p>
+                </div>
+
+                <p class="mt-3 text-[11px] text-light-gray leading-relaxed">
+                  上傳 STL / 3MF 後，系統會透過切片引擎計算實際耗材克重（含必要支撐）並即時報價。
+                </p>
+              </div>
+            </div>
+          </div>
+
           <router-link
             to="/order/search"
             class="text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
