@@ -24,7 +24,7 @@ async function getConfigHash(env) {
       }
     } catch (_) {}
   }
-  return cachedConfigHash || 'd8596cf2'
+  return cachedConfigHash || '9d1e7429'
 }
 
 /**

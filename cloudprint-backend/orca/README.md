@@ -56,7 +56,20 @@
 REMOTE_SLICER_URL=https://your-orca-service.onrender.com/slice
 ```
 
-主後端在收到使用者上傳的 STL 時，會自動代理給該雲端微服務切片，免去樹莓派負載過大的問題！
+主後端在收到使用者上傳的 STL 時，會自動代理給該雲端微服務切片（並自動隨請求附帶 `profile_id` 與從 `.3mf` 萃取之 `profile_settings_json`），免去樹莓派負載過大的問題！
+
+---
+
+## 📁 3MF 切片設定檔架構 (`profiles/`)
+
+本微服務已全面改用 **OrcaSlicer `.3mf` 專案設定檔**（讀取壓縮包內的 `Metadata/project_settings.config`），取代舊版 `datadir/` 下的 40+ 個分散 JSON 設定檔：
+
+- **`profiles/{profile_id}.3mf`**：存放由 OrcaSlicer 儲存的完整專案設定檔（內含攤平合併之 Machine、Process、Filament 參數，如 `ke.3mf`）。
+- **`profiles/active.json`**：明確指定預設啟用之設定檔 ID（例如 `{"active_profile_id": "ke"}`），亦可透過環境變數 `ORCA_ACTIVE_PROFILE` 指定。
+- **嚴格指定、拒絕盲猜**：
+  - `POST /slice` 支援傳入 `profile_id` 或由主後端直接傳入 `profile_settings_json`。
+  - 若未傳入 `profile_settings_json`、未指定 `profile_id` 且未設定 `active_profile_id`（或指定的 `.3mf` 不存在），微服務將直接回傳 HTTP 422 錯誤，**絕不隨意挑選目錄下的 `.3mf` 檔案**。
+- **`GET /profiles`**：可查詢容器內目前已載入之所有 `.3mf` 設定檔清單與 `active_profile_id`。
 
 ---
 
@@ -73,6 +86,7 @@ docker build -t orca-cloud .
 # 運行容器
 docker run -p 8000:8000 orca-cloud
 
-# 測試健康檢查
+# 測試健康檢查與 3MF 設定檔列表
 curl http://localhost:8000/health
+curl http://localhost:8000/profiles
 ```

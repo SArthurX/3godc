@@ -46,14 +46,13 @@ class Settings(BaseSettings):
     # OrcaSlicer 可執行檔路徑
     orca_slicer_path: str = "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
 
-    # OrcaSlicer --datadir 參數
+    # 3MF 專案設定檔目錄與預設啟用代號（未指定且無 active.json 時嚴格報錯，不隨意猜測 3MF）
+    orca_profiles_dir: str = "./orca/profiles"
+    orca_active_profile: str = ""
+
+    # 相容舊版：OrcaSlicer --datadir / --load-settings / --load-filaments（若未提供 3MF 時備用）
     orca_slicer_datadir: str = ""
-
-    # 機器 + 列印設定檔路徑（分號 ; 串接，對應 --load-settings）
-    # 例: "/path/to/machine.json;/path/to/process.json"
     orca_settings_paths: str = ""
-
-    # 線材設定檔路徑（對應 --load-filaments）
     orca_filament_path: str = ""
 
     # 遠端切片伺服器 URL（若設定則優先轉發給雲端微服務切片，如 Render / HuggingFace，適合樹莓派）

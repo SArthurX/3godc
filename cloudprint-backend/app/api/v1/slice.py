@@ -9,11 +9,13 @@ import asyncio
 import hashlib
 import logging
 import re
+import secrets
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Form, HTTPException, UploadFile, File, Request, status
+from fastapi import APIRouter, Form, Header, HTTPException, UploadFile, File, Request, status
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 import tempfile
 
 from app.config import settings
@@ -22,8 +24,10 @@ from app.services.stl_utils import StlParseError, scale_stl, stl_dimensions
 from app.services.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
 from app.services.slicer import (
     slicer_service,
+    profile_manager,
+    load_3mf_profile,
     calculate_price,
-    compute_slicer_config_hash,
+    SlicerProfileError,
     SliceTimeoutError,
     SliceFailedError,
     GcodeParseError,
@@ -33,17 +37,40 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# Ender 3 V3 KE 成型體積 (mm)
+# 預設成型體積 fallback (mm)，實際檢查時優先讀取選用之 3MF 設定檔內嵌尺寸
 BUILD_VOLUME = (220.0, 220.0, 240.0)
 
 
-def _oversize_error(dims: tuple[float, float, float]) -> HTTPException:
+def _require_admin(authorization: str | None) -> None:
+    """驗證管理員 Bearer Token（用於切換預設 3MF、上傳與刪除設定檔）。"""
+    if not settings.admin_token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="伺服器尚未設定 ADMIN_TOKEN，無法執行設定檔管理操作。",
+        )
+    if not authorization:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="需要管理員授權憑證 (Authorization: Bearer <token>)",
+        )
+    parts = authorization.strip().split()
+    if len(parts) != 2 or parts[0].lower() != "bearer" or not secrets.compare_digest(parts[1], settings.admin_token):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="管理員授權憑證無效。",
+        )
+
+
+def _oversize_error(
+    dims: tuple[float, float, float],
+    limits: tuple[float, float, float] = BUILD_VOLUME,
+) -> HTTPException:
     """組出可供前端顯示與提供縮放建議的超限錯誤。"""
-    ratios = [limit / d for d, limit in zip(dims, BUILD_VOLUME) if d > 0]
+    ratios = [limit / d for d, limit in zip(dims, limits) if d > 0]
     max_scale = int(min(ratios) * 100)  # 無條件捨去，確保縮放後不超限
     over = [
         f"{axis} 軸 {d:.1f}mm（上限 {limit:.0f}mm）"
-        for axis, d, limit in zip("XYZ", dims, BUILD_VOLUME)
+        for axis, d, limit in zip("XYZ", dims, limits)
         if d > limit
     ]
     return HTTPException(
@@ -52,7 +79,7 @@ def _oversize_error(dims: tuple[float, float, float]) -> HTTPException:
             "error": "MODEL_OVERSIZE",
             "detail": "模型超出成型範圍：" + "、".join(over) + f"。可縮放至 {max_scale}% 以內。",
             "dimensions": {"x": round(dims[0], 1), "y": round(dims[1], 1), "z": round(dims[2], 1)},
-            "limits": {"x": BUILD_VOLUME[0], "y": BUILD_VOLUME[1], "z": BUILD_VOLUME[2]},
+            "limits": {"x": limits[0], "y": limits[1], "z": limits[2]},
             "max_scale_percent": max(max_scale, 1),
         },
     )
@@ -75,6 +102,7 @@ async def slice_estimate(
     file: UploadFile = File(..., description="STL 3D 模型檔案（≤ 50MB）"),
     scale: float = Form(100, ge=1, le=1000, description="等比例縮放百分比"),
     orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
+    profile_id: str | None = Form(None, description="指定使用的 3MF 設定檔代號（未傳則使用明確設定之 active profile；未設定則報錯）"),
 ):
     """上傳 STL 檔案，執行 OrcaSlicer 切片試算。
 
@@ -173,6 +201,17 @@ async def slice_estimate(
                 detail={"error": "INVALID_3MF", "detail": f"3MF 格式錯誤或無法解析: {e}"},
             )
 
+    # ── 2.2 嚴格取得 3MF 設定檔（未指定且無預設 active profile 時立即報錯，絕不猜測）────
+    try:
+        profile = load_3mf_profile(profile_id)
+    except SlicerProfileError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": e.code, "detail": str(e)},
+        )
+
+    build_limits = profile.build_volume
+
     # ── 2.5 解析尺寸、套用縮放、檢查成型範圍 ─────
     try:
         if scale != 100:
@@ -183,16 +222,16 @@ async def slice_estimate(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"error": "INVALID_STL", "detail": str(e)},
         )
-    if any(d > limit for d, limit in zip(dims, BUILD_VOLUME)):
-        raise _oversize_error(dims)
+    if any(d > limit for d, limit in zip(dims, build_limits)):
+        raise _oversize_error(dims, build_limits)
 
     # ── 3. 計算內容特徵雜湊（Content-addressed deterministic ID） ────────────────
-    # 結合原始幾何雜湊、縮放比例與擺放策略，產生命定性 job_id (12 碼十六進位)
+    # 結合原始幾何雜湊、縮放比例、擺放策略與 3MF 設定指紋，產生命定性 job_id (12 碼十六進位)
     if orientation not in ("original", "ground_largest", "algorithm_best"):
         orientation = "original"
 
     content_hash = hashlib.sha256(content).hexdigest()[:16]
-    config_hash = compute_slicer_config_hash()
+    config_hash = profile.config_hash
     job_id = hashlib.sha256(f"{content_hash}_{round(scale, 2)}_{orientation}_{config_hash}".encode()).hexdigest()[:12]
     safe_name = f"{job_id}.stl"
     stl_path = settings.upload_path / safe_name
@@ -216,7 +255,17 @@ async def slice_estimate(
 
     # ── 4. 呼叫切片引擎 ──────────────────────────
     try:
-        result = await slicer_service.estimate(stl_path, orientation=orientation)
+        result = await slicer_service.estimate(
+            stl_path,
+            orientation=orientation,
+            profile_id=profile.profile_id,
+        )
+    except SlicerProfileError as e:
+        _cleanup_file(stl_path)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": e.code, "detail": str(e)},
+        )
     except SliceTimeoutError as e:
         logger.warning(f"⏱️ 切片超時: {e}")
         _cleanup_file(stl_path)
@@ -231,7 +280,7 @@ async def slice_estimate(
         logger.error(f"❌ 切片失敗: {e}")
         _cleanup_file(stl_path)
         if "No object is fully inside the print volume" in (e.stderr or ""):
-            raise _oversize_error(dims)
+            raise _oversize_error(dims, build_limits)
         # 過濾本機路徑與伺服器除錯細節，回傳安全的提示訊息
         safe_msg = "切片處理失敗，請確認 3D 模型網格是否合法且完整。"
         err_text = (str(e) + " " + (e.stderr or "")).lower()
@@ -316,3 +365,111 @@ async def get_gcode(job_id: str):
     if not path.is_file():
         raise HTTPException(status_code=404, detail="G-code not found")
     return FileResponse(path, media_type="text/plain")
+
+
+# ── 3MF 切片設定檔管理 API（供多機台/多線材小後台使用）──────
+
+
+class SetActiveProfileRequest(BaseModel):
+    profile_id: str = Field(..., min_length=1, max_length=64, description="要設為預設啟用的 3MF 設定檔 ID")
+
+
+@router.get(
+    "/slicer/profiles",
+    summary="列出所有 3MF 切片設定檔與當前啟用項目",
+    tags=["切片設定管理"],
+)
+async def list_slicer_profiles():
+    """回傳 profiles/ 目錄下所有已安裝的 .3mf 設定檔清單與當前明確指定的 active_profile_id。"""
+    active_id, profiles = profile_manager.list_profiles()
+    return {
+        "active_profile_id": active_id,
+        "profiles": [p.to_dict(active_id=active_id) for p in profiles],
+    }
+
+
+@router.put(
+    "/slicer/profiles/active",
+    summary="切換預設啟用的 3MF 切片設定檔",
+    tags=["切片設定管理"],
+)
+async def set_active_slicer_profile(
+    req: SetActiveProfileRequest,
+    authorization: str | None = Header(None),
+):
+    """指定當前預設使用的 3MF 設定檔（寫入 profiles/active.json，立即生效免重啟）。"""
+    _require_admin(authorization)
+    try:
+        prof = profile_manager.set_active_profile_id(req.profile_id)
+        return {
+            "success": True,
+            "active_profile_id": prof.profile_id,
+            "profile": prof.to_dict(active_id=prof.profile_id),
+        }
+    except SlicerProfileError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": e.code, "detail": str(e)},
+        )
+
+
+@router.post(
+    "/slicer/profiles",
+    summary="上傳新增或覆蓋 3MF 切片設定檔",
+    tags=["切片設定管理"],
+)
+async def upload_slicer_profile(
+    file: UploadFile = File(..., description="由 OrcaSlicer 匯出的 .3mf 專案設定檔"),
+    profile_id: str | None = Form(None, description="自訂設定檔 ID（未傳則取上傳檔名 stem）"),
+    set_active: bool = Form(False, description="上傳後是否立即設為預設啟用的設定檔"),
+    authorization: str | None = Header(None),
+):
+    """上傳 .3mf 切片設定檔，驗證內含合法 Metadata/project_settings.config 後存入 profiles/。"""
+    _require_admin(authorization)
+    raw = await file.read(10 * 1024 * 1024 + 1)
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="3MF 設定檔大小不可超過 10MB。",
+        )
+    target_id = (profile_id or "").strip() or Path(file.filename or "").stem
+    try:
+        prof = profile_manager.save_profile(raw, target_id, set_active=set_active)
+        active_id = profile_manager.get_active_profile_id()
+        return {
+            "success": True,
+            "active_profile_id": active_id,
+            "profile": prof.to_dict(active_id=active_id),
+        }
+    except SlicerProfileError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": e.code, "detail": str(e)},
+        )
+
+
+@router.delete(
+    "/slicer/profiles/{profile_id}",
+    summary="刪除指定的 3MF 切片設定檔",
+    tags=["切片設定管理"],
+)
+async def delete_slicer_profile(
+    profile_id: str,
+    authorization: str | None = Header(None),
+):
+    """刪除指定的 .3mf 設定檔（禁止刪除當前啟用中的設定檔）。"""
+    _require_admin(authorization)
+    try:
+        profile_manager.delete_profile(profile_id)
+        active_id, profiles = profile_manager.list_profiles()
+        return {
+            "success": True,
+            "deleted_profile_id": profile_id,
+            "active_profile_id": active_id,
+            "profiles": [p.to_dict(active_id=active_id) for p in profiles],
+        }
+    except SlicerProfileError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": e.code, "detail": str(e)},
+        )

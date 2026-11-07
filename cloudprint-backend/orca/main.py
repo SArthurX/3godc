@@ -28,12 +28,9 @@ logger = logging.getLogger("orca-service")
 
 app = FastAPI(title="OrcaSlicer Cloud Service", version="1.0.0")
 
-DATADIR = Path(__file__).parent / "datadir"
-USER_SUBDIR = DATADIR / "user" / "28c5aa3a-2211-45f8-af3e-d834a2596f84" / "_local" / "b6dd285b-9afe-4b14-a3e7-2108cae243c1"
-MACHINE_PROFILE = USER_SUBDIR / "machine" / "Creality Ender-3 V3 KE.json"
-PROCESS_PROFILE = USER_SUBDIR / "process" / "0.20mm Standard @Ender-3 V3 KE.json"
-DEFAULT_FILAMENT = os.getenv("DEFAULT_FILAMENT", "Wellshow PETG Matte @Ender-3 V3 KE.json")
-FILAMENT_PROFILE = USER_SUBDIR / "filament" / DEFAULT_FILAMENT
+PROFILES_DIR = Path(os.getenv("ORCA_PROFILES_DIR", str(Path(__file__).parent / "profiles")))
+ACTIVE_CONFIG_FILE = PROFILES_DIR / "active.json"
+DEFAULT_ACTIVE_PROFILE = os.getenv("ORCA_ACTIVE_PROFILE", "").strip()
 
 ORCA_BIN = os.getenv("ORCA_BIN", "/usr/local/bin/orca-slicer")
 JOBS_DIR = Path(os.getenv("JOBS_DIR", "/tmp/orca_jobs"))
@@ -209,21 +206,132 @@ def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
 import hashlib
 import json
 
+_PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_profile_cache: dict[str, tuple[tuple[int, int], dict]] = {}
 
-def compute_config_hash() -> str:
-    h = hashlib.sha256()
-    for p in [MACHINE_PROFILE, PROCESS_PROFILE, FILAMENT_PROFILE]:
-        if p.exists():
-            try:
-                with open(p, "rb") as f:
-                    data = json.load(f)
-                canonical = json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
-                h.update(canonical)
-            except Exception:
-                h.update(p.name.encode("utf-8"))
-        else:
-            h.update(p.name.encode("utf-8"))
-    return h.hexdigest()[:8]
+
+def _first_float(val: object, default: float) -> float:
+    try:
+        if isinstance(val, list) and val:
+            return float(val[0])
+        if val is not None:
+            return float(val)  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        pass
+    return default
+
+
+def _validate_profile_id(profile_id: str) -> str:
+    clean = (profile_id or "").strip()
+    if clean.lower().endswith(".3mf"):
+        clean = clean[:-4]
+    if not _PROFILE_ID_RE.fullmatch(clean):
+        raise ValueError(f"無效的 3MF 設定檔代號: '{profile_id}'")
+    return clean
+
+
+def get_active_profile_id() -> str | None:
+    """讀取當前明確指定的 active_profile_id（優先讀 profiles/active.json，次讀 ORCA_ACTIVE_PROFILE）。
+    絕不自動猜測或隨便抓取目錄下的檔案。
+    """
+    if ACTIVE_CONFIG_FILE.is_file():
+        try:
+            data = json.loads(ACTIVE_CONFIG_FILE.read_text(encoding="utf-8"))
+            aid = str(data.get("active_profile_id") or "").strip()
+            if aid:
+                return _validate_profile_id(aid)
+        except Exception as e:
+            logger.warning(f"讀取 {ACTIVE_CONFIG_FILE} 失敗: {e}")
+
+    if DEFAULT_ACTIVE_PROFILE:
+        return _validate_profile_id(DEFAULT_ACTIVE_PROFILE)
+
+    return None
+
+
+def _extract_profile_meta_from_proj(proj: dict, profile_id: str, filename: str) -> dict:
+    canonical = json.dumps(proj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    config_hash = hashlib.sha256(canonical).hexdigest()[:8]
+
+    machine_name = str(proj.get("printer_settings_id") or proj.get("printer_model") or "Unknown Machine")
+    process_name = str(proj.get("print_settings_id") or "Unknown Process")
+    fila_list = proj.get("filament_settings_id")
+    filament_name = (
+        str(fila_list[0])
+        if isinstance(fila_list, list) and fila_list
+        else str(fila_list or "Unknown Filament")
+    )
+    ftype_list = proj.get("filament_type")
+    filament_type = (
+        str(ftype_list[0])
+        if isinstance(ftype_list, list) and ftype_list
+        else str(ftype_list or "PLA")
+    )
+    curr_bed_type = str(proj.get("curr_bed_type") or "High Temp Plate")
+    nozzle_target = _first_float(
+        proj.get("nozzle_temperature_initial_layer") or proj.get("nozzle_temperature"),
+        215.0,
+    )
+    bed_target = _first_float(
+        proj.get("hot_plate_temp_initial_layer") or proj.get("hot_plate_temp"),
+        60.0,
+    )
+
+    cli_cfg = dict(proj)
+    cli_cfg["from"] = "User"
+    cli_cfg["type"] = "process"
+    cli_cfg["name"] = process_name
+    cli_cfg.pop("inherits", None)
+    cli_settings_json = json.dumps(cli_cfg, ensure_ascii=False).encode("utf-8")
+
+    return {
+        "profile_id": profile_id,
+        "filename": filename,
+        "config_hash": config_hash,
+        "machine": machine_name,
+        "process": process_name,
+        "filament": filament_name,
+        "filament_type": filament_type,
+        "curr_bed_type": curr_bed_type,
+        "nozzle_target": nozzle_target,
+        "bed_target": bed_target,
+        "cli_settings_json": cli_settings_json,
+    }
+
+
+def load_3mf_profile(profile_id: str | None = None) -> dict:
+    """從 profiles/{profile_id}.3mf 內嵌的 Metadata/project_settings.config 讀取完整切片設定。
+    嚴格遵守不盲猜原則：若未傳入 profile_id 且未設定 active_profile_id，直接拋出 ValueError。
+    """
+    target_id = (profile_id or "").strip()
+    if target_id:
+        target_id = _validate_profile_id(target_id)
+    else:
+        active_id = get_active_profile_id()
+        if not active_id:
+            raise ValueError("未指定 3MF 切片設定檔，且未設定預設啟用的 active profile")
+        target_id = active_id
+
+    target = PROFILES_DIR / f"{target_id}.3mf"
+    if not target.is_file():
+        raise FileNotFoundError(f"找不到指定的 3MF 切片設定檔: {target.name}")
+
+    st = target.stat()
+    mtime_key = (st.st_mtime_ns, st.st_size)
+    cached = _profile_cache.get(target_id)
+    if cached and cached[0] == mtime_key:
+        return cached[1]
+
+    with zipfile.ZipFile(target, "r") as z:
+        if "Metadata/project_settings.config" not in z.namelist():
+            raise ValueError(f"3MF 檔案 '{target.name}' 缺少 Metadata/project_settings.config")
+        raw = z.read("Metadata/project_settings.config")
+        proj: dict = json.loads(raw)
+
+    info = _extract_profile_meta_from_proj(proj, target_id, target.name)
+    info["path"] = target.resolve()
+    _profile_cache[target_id] = (mtime_key, info)
+    return info
 
 
 class SliceResponse(BaseModel):
@@ -232,6 +340,7 @@ class SliceResponse(BaseModel):
     estimated_print_time_sec: int
     estimated_print_time_human: str
     gcode_filename: str
+    profile_id: str = ""
     config_hash: str = "default"
     nozzle_target: float = 205.0
     bed_target: float = 60.0
@@ -243,33 +352,79 @@ def root():
         "status": "ok",
         "service": "OrcaSlicer Cloud Microservice",
         "health": "/health",
+        "profiles": "/profiles",
         "docs": "/docs",
     }
 
 
 @app.get("/health")
 def health():
-    cfg_hash = compute_config_hash()
-    return {
-        "status": "ok",
-        "config_hash": cfg_hash,
-        "filament": FILAMENT_PROFILE.name,
-        "orca_bin_exists": Path(ORCA_BIN).exists(),
-        "profiles": {
-            "machine": MACHINE_PROFILE.exists(),
-            "process": PROCESS_PROFILE.exists(),
-            "filament": FILAMENT_PROFILE.exists(),
-        },
-    }
+    try:
+        prof = load_3mf_profile()
+        return {
+            "status": "ok",
+            "active_profile_id": prof["profile_id"],
+            "config_hash": prof["config_hash"],
+            "profile_3mf": prof["filename"],
+            "filament": prof["filament"],
+            "machine": prof["machine"],
+            "process": prof["process"],
+            "orca_bin_exists": Path(ORCA_BIN).exists(),
+            "profiles": {
+                "profile_3mf": True,
+                "machine": True,
+                "process": True,
+                "filament": True,
+            },
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"切片設定檔未就緒: {e}",
+        )
 
 
 @app.get("/config-hash")
-def get_config_hash():
+def get_config_hash(profile_id: str | None = None):
+    try:
+        prof = load_3mf_profile(profile_id)
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
     return {
-        "config_hash": compute_config_hash(),
-        "filament": FILAMENT_PROFILE.name,
-        "machine": MACHINE_PROFILE.name,
-        "process": PROCESS_PROFILE.name,
+        "profile_id": prof["profile_id"],
+        "config_hash": prof["config_hash"],
+        "profile_3mf": prof["filename"],
+        "filament": prof["filament"],
+        "machine": prof["machine"],
+        "process": prof["process"],
+    }
+
+
+@app.get("/profiles")
+def list_profiles():
+    active_id = get_active_profile_id()
+    items = []
+    if PROFILES_DIR.is_dir():
+        for p in sorted(PROFILES_DIR.glob("*.3mf")):
+            try:
+                prof = load_3mf_profile(p.stem)
+                items.append({
+                    "profile_id": prof["profile_id"],
+                    "filename": prof["filename"],
+                    "is_active": prof["profile_id"] == active_id,
+                    "config_hash": prof["config_hash"],
+                    "machine": prof["machine"],
+                    "process": prof["process"],
+                    "filament": prof["filament"],
+                    "filament_type": prof["filament_type"],
+                    "nozzle_target": prof["nozzle_target"],
+                    "bed_target": prof["bed_target"],
+                })
+            except Exception as e:
+                logger.warning(f"略過無效的 3MF 設定檔 {p.name}: {e}")
+    return {
+        "active_profile_id": active_id,
+        "profiles": items,
     }
 
 
@@ -281,8 +436,24 @@ async def slice_model(
     ground_largest_face: bool = Form(False, description="相容舊版: 是否以最大平整面貼床"),
     ensure_on_bed: bool = Form(True, description="確保模型底部貼齊熱床 Z=0"),
     enable_support: bool = Form(True, description="啟用自動支撐"),
+    profile_id: str | None = Form(None, description="指定使用的 3MF 設定檔 ID（未傳則讀取 active profile；未設定則報錯）"),
+    profile_settings_json: str | None = Form(None, description="由主後端隨請求直傳之扁平化 3MF 設定 JSON（供小後台動態新增 3MF 免重建容器）"),
 ):
     cleanup_old_jobs(1800)
+
+    # 0. 嚴格解析 3MF 切片設定（絕不盲猜）
+    try:
+        if profile_settings_json:
+            proj = json.loads(profile_settings_json)
+            pid = _validate_profile_id(profile_id or "custom")
+            prof = _extract_profile_meta_from_proj(proj, pid, f"{pid}.3mf")
+        else:
+            prof = load_3mf_profile(profile_id)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"3MF 切片設定檔錯誤: {e}",
+        )
 
     # 1. 驗證縮放範圍 (1% - 1000%)
     if scale < 1.0 or scale > 1000.0:
@@ -344,11 +515,16 @@ async def slice_model(
         input_path.write_bytes(raw_bytes)
         del raw_bytes
 
-        # 組裝 OrcaSlicer 指令
+        # 組裝 OrcaSlicer 指令（直接由 3MF 內嵌設定生成獨立設定檔，免依賴外部 datadir）
+        isolated_datadir = work_dir / "datadir"
+        isolated_datadir.mkdir(parents=True, exist_ok=True)
+        extracted_cfg_path = work_dir / "profile_settings.json"
+        extracted_cfg_path.write_bytes(prof["cli_settings_json"])
+
         cmd = ["xvfb-run", "-a", ORCA_BIN]
-        cmd.extend(["--datadir", str(DATADIR.resolve())])
+        cmd.extend(["--datadir", str(isolated_datadir.resolve())])
         cmd.extend(["--slice", "0"])
-        cmd.extend(["--curr-bed-type", "High Temp Plate"])
+        cmd.extend(["--curr-bed-type", prof["curr_bed_type"]])
 
         if enable_support:
             cmd.append("--enable-support")
@@ -374,9 +550,7 @@ async def slice_model(
         if ensure_on_bed:
             cmd.append("--ensure-on-bed")
 
-        settings_str = f"{MACHINE_PROFILE.resolve()};{PROCESS_PROFILE.resolve()}"
-        cmd.extend(["--load-settings", settings_str])
-        cmd.extend(["--load-filaments", str(FILAMENT_PROFILE.resolve())])
+        cmd.extend(["--load-settings", str(extracted_cfg_path.resolve())])
         cmd.extend(["--outputdir", str(output_dir.resolve())])
         cmd.append(str(input_path.resolve()))
 
@@ -386,6 +560,7 @@ async def slice_model(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            cwd=str(work_dir.resolve()),
         )
 
         try:
@@ -424,7 +599,10 @@ async def slice_model(
             estimated_print_time_sec=time_sec,
             estimated_print_time_human=format_time_human(time_sec),
             gcode_filename=target_gcode.name,
-            config_hash=compute_config_hash(),
+            profile_id=prof["profile_id"],
+            config_hash=prof["config_hash"],
+            nozzle_target=prof["nozzle_target"],
+            bed_target=prof["bed_target"],
         )
 
     except HTTPException:

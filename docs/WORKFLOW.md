@@ -13,16 +13,19 @@
    * 支援 `.stl` 與 `.3mf`（`.3mf` 由後端萃取幾何 Binary STL）。
    * 前端提供「模型縮放 (Scale)」（10~200%）與「擺放策略 (Orientation)」兩組拉桿。
 2. **防抖排程請求**：
-   * 使用者滑動拉桿時，前端暫停前次請求，防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（含 `file`、`scale`、`orientation`）。
+   * 使用者滑動拉桿時，前端暫停前次請求，防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（含 `file`、`scale`、`orientation`、選填 `profile_id`）。
 3. **Cloudflare Worker 轉發**：
    * `worker.js` 攔截 `/api/*`，替換 Header `Host: api.quantumiceball.com`，經 Cloudflare Tunnel 穿透至樹莓派。
-4. **樹莓派轉發雲端切片**：
-   * `slicer.py` 將 STL 發送至 Google Cloud Run（`https://cloudprint-quantumiceball.cloud.run/slice`）。
-   * Cloud Run 在容器內以 `xvfb-run` 調度 OrcaSlicer 執行切片。
-5. **G-code 回傳與持久化**：
+4. **3MF 設定檔嚴格解析與尺寸檢核**：
+   * 後端由 `ProfileManager` 解析請求指定的 `profile_id`（若未帶則讀取 `orca/profiles/active.json` 或 `ORCA_ACTIVE_PROFILE`）。若未指定或 `.3mf` 檔案不存在，立即回傳 HTTP 422（`PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不盲猜目錄下的設定檔。
+   * 依據 `.3mf` 內建的 `build_volume`（由 `printable_area` 與 `printable_height` 動態推算）檢查縮放後模型外框尺寸，超限則回傳 `MODEL_OVERSIZE`。
+5. **樹莓派轉發雲端切片（或本地 CLI 切片）**：
+   * `slicer.py` 將 STL 連同 `profile_id` 與攤平後的 `profile_settings_json` 發送至 Google Cloud Run（`https://cloudprint-quantumiceball.cloud.run/slice`）。
+   * Cloud Run（或本地 OrcaSlicer CLI）在獨立臨時工作目錄（`cwd=job_temp_dir`）中透過 `--load-settings project_settings.json` 載入完整機台、工藝與線材參數執行切片。
+6. **G-code 回傳與持久化**：
    * 樹莓派收到 `job_id` 後下載 G-code 至本地 `gcodes/{job_id}.gcode`。
    * 計算報價後回傳 `SliceEstimateResponse`（含克重、時間、價格、`job_id`）。
-6. **前端 3D 工具路徑預覽**：
+7. **前端 3D 工具路徑預覽**：
    * 前端取得 `job_id` 後呼叫 `/api/v1/gcode/{job_id}`。
    * `gcodeParser.worker.js` 在 Web Worker 中解析擠出軌跡與層高，渲染彩色分層路徑。
 
@@ -35,6 +38,22 @@
 | `failed` | STL + 錯誤訊息 | 切片預覽分頁 disabled |
 
 - 使用者手動切過分頁後，切片完成時不強制跳轉，以免打斷使用者操作。
+
+### 1.3 3MF 切片設定檔管理與嚴格選擇機制
+
+1. **設定檔目錄結構 (`cloudprint-backend/orca/profiles/`)**：
+   * 存放多個由 OrcaSlicer 匯出的 `.3mf` 專案設定檔（如 `ke.3mf`），以及記錄預設啟用設定檔的 `active.json`（格式：`{"active_profile_id": "ke"}`）。
+2. **`Metadata/project_settings.config` 單一真相來源**：
+   * OrcaSlicer 儲存 `.3mf` 時會將 Machine、Process、Filament 所有 770+ 項參數攤平寫入 `Metadata/project_settings.config`。
+   * `ThreeMFProfile` 載入時自動將 `"from": "project"` 轉換為 `"from": "User"`、設定 `"type": "process"` 並移除 `"inherits"`，使無頭 `OrcaSlicer --load-settings` 能單檔一次載入所有機台、工藝與線材設定，不再依賴傳統 40+ 個碎裂的 `datadir` JSON 檔案。
+3. **嚴格拒絕盲猜 (Strict No-Guessing)**：
+   * 解析順序：`請求指定 profile_id` → `環境變數 ORCA_ACTIVE_PROFILE` → `orca/profiles/active.json`。
+   * 若上述皆未指定，或指定的 `{profile_id}.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422），**絕不隨便抓取目錄下第一個 `.3mf` 頂替**。
+4. **動態管理 API**：
+   * `GET /api/v1/slicer/profiles`：列出所有 `.3mf` 設定檔摘要（機台、工藝、線材、噴嘴/熱床目標溫度、列印範圍、`config_hash`）與當前 `active_profile_id`。
+   * `PUT /api/v1/slicer/profiles/active`：切換預設啟用之 `profile_id`（需管理員 Token）。
+   * `POST /api/v1/slicer/profiles`：上傳新增或覆寫 `.3mf` 設定檔，上傳時即時驗證內部 `Metadata/project_settings.config` 合法性（需管理員 Token）。
+   * `DELETE /api/v1/slicer/profiles/{profile_id}`：刪除指定 `.3mf` 設定檔，並保護當前啟用設定檔不被誤刪（需管理員 Token）。
 
 ---
 
@@ -79,14 +98,17 @@
 
 ## 四、模型檔案儲存架構
 
-### 4.1 命定性特徵雜湊
+### 4.1 命定性特徵雜湊（含 3MF 設定檔雜湊）
 
 ```python
 content_hash = hashlib.sha256(content).hexdigest()[:16]
-job_id = hashlib.sha256(f"{content_hash}_{round(scale, 2)}_{orientation}".encode()).hexdigest()[:12]
+config_hash = profile.config_hash  # SHA-256(Metadata/project_settings.config)[:8]
+job_id = hashlib.sha256(
+    f"{content_hash}_{round(scale, 2)}_{orientation}_{config_hash}".encode()
+).hexdigest()[:12]
 ```
 
-只要模型幾何、縮放與擺放完全一致，`job_id` 永遠恆同。
+只要模型幾何、縮放、擺放與 `.3mf` 切片設定檔內容完全一致，`job_id` 永遠恆同；一旦切換 `.3mf` 設定檔或調整切片參數（如層高、填充率、線材），`config_hash` 隨之改變並自動區隔快取。
 
 ### 4.2 G-code 雙軌儲存
 

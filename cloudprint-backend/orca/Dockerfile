@@ -37,9 +37,9 @@ COPY requirements.txt .
 RUN python3 -m venv /app/venv && \
     /app/venv/bin/pip install --no-cache-dir -r requirements.txt
 
-# 4. 複製微服務程式碼與切片參數配置
+# 4. 複製微服務程式碼與 3MF 切片參數設定檔目錄
 COPY main.py .
-COPY datadir ./datadir
+COPY profiles ./profiles
 
 ENV PATH="/app/venv/bin:$PATH"
 ENV PORT=8000

@@ -111,9 +111,9 @@ flowchart TD
 
 > 本專案定位為任何人皆可 Clone 並直接部署的 3D 列印雲端服務開源專案。
 
-1. **無私有預設值 (No Private Presets)**：倉庫不預載任何特定品牌線材、私有路徑、硬編碼 IP 或特定機台型號。
-2. **冷啟動引導 (Setup Wizard)**：系統無設定檔時自動導向初始化精靈，管理者可拖曳上傳 OrcaSlicer `.orca_printer` 設定檔完成初始化。
-3. **前後台職責分離**：前台訪客只讀取公開選項；後台管理者擁有完整 CRUD 權限。
+1. **無私有預設值 (No Private Presets)**：倉庫不預載任何硬編碼機台參數或私有路徑；切片設定統一由 `orca/profiles/` 目錄下的 `.3mf` 專案設定檔管理。
+2. **嚴格指定、拒絕盲猜 (Strict Profile Selection)**：當未透過請求指定 `profile_id` 且未於 `active.json`（或環境變數 `ORCA_ACTIVE_PROFILE`）明確設定啟用之 `.3mf` 時，系統立即報錯攔截（HTTP 422），絕不隨意挑選目錄下的 `.3mf` 切片。
+3. **前後台職責分離**：前台訪客只讀取公開選項與啟用設定檔資訊；後台管理者擁有完整 `.3mf` 設定檔上傳、切換與刪除權限。
 
 ---
 
@@ -123,10 +123,10 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Admin["後台管理者 Web UI"] -->|管理配置| API["/api/v1/admin/*"]
+    Admin["後台管理者 Web UI"] -->|管理配置| API["/api/v1/slicer/profiles & /api/v1/admin/*"]
     
     subgraph ConfigDomains ["四大管理範疇"]
-        D1["1. 切片設定檔管理<br>• 機台 Machine<br>• 工藝 Process<br>• 線材 Filament<br>• 支援 .orca_printer 匯入"]
+        D1["1. 切片設定檔管理 (.3mf)<br>• 單一 .3mf 整合機台/工藝/線材<br>• 多設定檔動態切換與上傳<br>• 嚴格指定校驗（拒絕盲猜）"]
         D2["2. 硬體與列印機通訊<br>• Moonraker URL<br>• 鏡頭串流/快照 URL<br>• 鏡頭畫面翻轉/旋轉"]
         D3["3. 計價與營運規則<br>• 每克單價 / 線材獨立單價<br>• 最低起印費 / 運費<br>• 最大上傳檔案大小"]
         D4["4. 切片運算引擎<br>• 本機 CLI vs 遠端微服務<br>• R2 資產網域<br>• 切片超時設定"]
@@ -138,10 +138,12 @@ flowchart TD
     API --> D4
 ```
 
-#### 4.1 切片設定檔管理 (Slicer Profiles)
-- **三元組架構**：OrcaSlicer 所需的 `machine`、`process`、`filament`。
-- **匯入/匯出**：支援拖曳上傳 `*.orca_printer`（Zip 包含三類 JSON），上傳時後端校驗 `"type"` 屬性防呆。
-- **啟用管理**：管理者可勾選哪些線材允許出現在前台供顧客選擇，並設定預設切片配方。
+#### 4.1 切片設定檔管理 (3MF Slicer Profiles)
+- **單一 `.3mf` 專案設定檔架構**：取代過去維護數十個分散的 `machine` / `process` / `filament` JSON 與 `datadir` 目錄，直接讀取 OrcaSlicer 匯出的 `.3mf` 專案檔內建之 `Metadata/project_settings.config`（已將機台、工藝、線材完整攤平合併為單一 JSON）。
+- **多設定檔集中管理 (`orca/profiles/`)**：
+  - 目錄下可存放多個 `.3mf` 設定檔（例如 `ke.3mf`、`petg_020.3mf`），由 `active.json`（或環境變數 `ORCA_ACTIVE_PROFILE`）明確指定當前預設 `active_profile_id`。
+  - 自動從 `.3mf` 解析機台名稱 (`printer_model`)、工藝名稱 (`print_settings_id`)、線材名稱與材質 (`filament_type`)、噴嘴與熱床目標溫度 (`nozzle_temperature` / `hot_plate_temp`)、列印範圍 (`printable_area` + `printable_height` → `build_volume`) 以及 8 碼設定特徵雜湊 (`config_hash`)。
+- **嚴格指定機制（Fail-Fast）**：若請求未帶 `profile_id` 且系統未設定 `active_profile_id`，或指定的 `{profile_id}.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意抓檔案替補。
 
 #### 4.2 硬體與列印機通訊 (Hardware)
 - Moonraker API 位址（HTTP / WebSocket）
@@ -160,22 +162,17 @@ flowchart TD
 
 ### 動態切片引擎改造
 
-切片請求接收 `filament_id` 與 `process_id`，從資料庫動態讀取 Profile JSON 並組裝 CLI 參數：
+切片請求可指定 `profile_id`（未傳則讀取 `active.json` 的 `active_profile_id`），由 `ProfileManager` 從 `{profile_id}.3mf` 提取 `Metadata/project_settings.config`，將 `"from"` 轉換為 `"User"`、`"type"` 設為 `"process"` 並移除 `"inherits"` 後，以獨立臨時目錄執行無頭切片：
 ```bash
-OrcaSlicer --slice 0 \
-  --load-settings "/tmp/run_{req_id}/machine.json;/tmp/run_{req_id}/process.json" \
-  --load-filaments "/tmp/run_{req_id}/filament.json" \
+OrcaSlicer \
+  --datadir "/tmp/run_{req_id}/datadir" \
+  --load-settings "/tmp/run_{req_id}/project_settings.json" \
+  --orient 0 --ensure-on-bed \
+  --slice 0 \
   --outputdir "/tmp/run_{req_id}/" input.stl
 ```
 
-上傳設定檔時嚴格校驗 `"type"` 屬性：
-```python
-def validate_orca_profile(data: dict) -> str:
-    profile_type = data.get("type")
-    if profile_type not in ("machine", "process", "filament"):
-        raise ValueError("Invalid OrcaSlicer profile: missing or illegal 'type' field.")
-    return profile_type
-```
+若啟用遠端 Cloud Run 切片，主後端會將解析後的 `profile_id` 與 `profile_settings_json` 隨同 STL 一併轉發至微服務，確保本機與雲端切片參數 100% 同步且無須重新部署容器映像檔。
 
 ### 前端管理後台 UI 規劃
 
@@ -348,7 +345,11 @@ erDiagram
 | 方法 | 路徑 | 說明 |
 |------|------|------|
 | `GET` | `/health` | 伺服器健康檢查 |
-| `POST` | `/api/v1/slice-estimate` | STL 切片試算 |
+| `POST` | `/api/v1/slice-estimate` | STL/3MF 切片試算（支援選填 `profile_id` 並依 `.3mf` 設定檔檢查模型尺寸） |
+| `GET` | `/api/v1/slicer/profiles` | 列出所有可用 `.3mf` 切片設定檔與目前啟用之 `active_profile_id` |
+| `PUT` | `/api/v1/slicer/profiles/active` | 切換預設啟用之 `.3mf` 設定檔（需管理員認證） |
+| `POST` | `/api/v1/slicer/profiles` | 上傳新增或覆寫 `.3mf` 切片設定檔（需管理員認證） |
+| `DELETE` | `/api/v1/slicer/profiles/{profile_id}` | 刪除指定 `.3mf` 設定檔，禁止刪除啟用中設定檔（需管理員認證） |
 | `GET` | `/api/v1/gcode/{job_id}` | 下載切片 G-code |
 | `POST` | `/api/v1/printables/resolve` | Printables 模型解析 |
 | `GET` | `/api/v1/printables/stl` | 下載 Printables STL |
@@ -387,6 +388,8 @@ erDiagram
 |------|--------|------|
 | `MOCK_SLICER` | `false` | Mock 模式 |
 | `ORCA_SLICER_PATH` | `/Applications/OrcaSlicer.app/...` | OrcaSlicer 執行檔路徑 |
+| `ORCA_PROFILES_DIR` | `orca/profiles` | `.3mf` 切片設定檔存放目錄 |
+| `ORCA_ACTIVE_PROFILE` | `""` | 指定啟用之 `.3mf` 設定檔 ID（若未設則讀取 `orca/profiles/active.json`） |
 | `SLICE_TIMEOUT_SEC` | `120` | 切片超時秒數 |
 | `PRICE_PER_GRAM` | `3` | 每克單價 |
 | `MIN_PRINT_FEE` | `80` | 最低起印費 |
@@ -405,13 +408,12 @@ erDiagram
 - 後端切片試算 + G-code 預覽 + Moonraker 實機列印 + SSE 遙測 + 攝影機串流
 
 ### Phase 2：後端資料層與配置服務
-- [ ] 建立 SQLite 資料庫模型（SystemSetting, SlicerProfile, ActiveRecipe）
-- [ ] 動態讀取機制取代硬編碼參數
-- [ ] 動態 `compute_slicer_config_hash()` 從資料庫計算
+- [x] `.3mf` 專案設定檔動態解析與多設定檔管理（`ProfileManager` + `orca/profiles/` + 嚴格指定校驗）
+- [x] 動態 `config_hash` 與 `build_volume` 從 `.3mf` 計算並納入快取雜湊
+- [ ] 建立 SQLite 資料庫模型（SystemSetting）
 
 ### Phase 3：後台管理 API 與 Admin 前端
-- [ ] Profile CRUD 與 `.orca_printer` Zip 解析器
-- [ ] Active Recipe 切換 API
+- [x] `.3mf` Profile CRUD（列表、切換啟用、上傳、刪除）API
 - [ ] Vue Router `/admin` 子路由與認證 Guard
 - [ ] 設定檔管理、硬體配置、計價規則 UI
 

@@ -15,15 +15,15 @@
 cloudprint-backend/
 ├── app/
 │   ├── main.py              ✅ FastAPI 入口、CORS 白名單、安全標頭中間件
-│   ├── config.py            ✅ Pydantic Settings
+│   ├── config.py            ✅ Pydantic Settings（含 ORCA_PROFILES_DIR / ORCA_ACTIVE_PROFILE）
 │   ├── api/v1/
 │   │   ├── router.py        ✅ API 路由聚合器
-│   │   ├── slice.py         ✅ 切片試算 + G-code 下載
+│   │   ├── slice.py         ✅ 切片試算 + .3mf 設定檔管理 CRUD API + G-code 下載
 │   │   ├── printer.py       ✅ 遙測、SSE、快照、管理員調度開印、緊急停止
 │   │   ├── printables.py    ✅ Printables 匯入
 │   │   └── orders.py        ✅ 訂單查詢（需 access_token 驗證）
 │   ├── services/
-│   │   ├── slicer.py        ✅ OrcaSlicer CLI + 雙層快取 + Semaphore 並行控制
+│   │   ├── slicer.py        ✅ ProfileManager (.3mf 解析与嚴格校驗) + OrcaSlicer CLI + 雙層快取
 │   │   ├── printables.py    ✅ Printables GraphQL 客戶端
 │   │   ├── stl_utils.py     ✅ STL 外框尺寸解析
 │   │   ├── moonraker.py     ✅ MoonrakerClient
@@ -32,6 +32,12 @@ cloudprint-backend/
 │   │   └── gcode_utils.py   ✅ G-code 安全掃描器
 │   └── schemas/
 │       └── slice.py         ✅ Pydantic models
+└── orca/
+    ├── main.py              ✅ Cloud Run 無頭切片微服務（支援多 .3mf 設定檔與遠端設定注入）
+    ├── Dockerfile           ✅ 封裝 OrcaSlicer AppImage + profiles/
+    └── profiles/
+        ├── active.json      ✅ 明確指定預設啟用之 .3mf 設定檔 ID
+        └── ke.3mf           ✅ OrcaSlicer 完整專案設定檔（Metadata/project_settings.config）
 ```
 
 **已驗證功能**：
@@ -45,6 +51,7 @@ cloudprint-backend/
 8. ✅ G-code 安全掃描（溫度/指令白名單）
 9. ✅ 1MB 分塊流式上傳防 OOM
 10. ✅ 雙層切片快取（前端 Map + 後端記憶體/磁碟/R2）
+11. ✅ `.3mf` 專案設定檔動態管理與嚴格指定校驗（廢除 44 個碎裂 JSON 與 `orca/datadir`，支援多機台/多線材 `.3mf` 切換與熱插拔上傳）
 
 #### Frontend — `cloudprint-frontend/`
 
@@ -76,7 +83,8 @@ cloudprint-frontend/src/
 
 ### ⏳ 待完成功能
 
-- [ ] 後端 STL 尺寸超限檢查（A2）
+- [x] 後端 STL 尺寸超限檢查（A2，依 `.3mf` 設定檔動態解析 `build_volume`）
+- [x] `.3mf` 多設定檔動態管理 API（列表、切換啟用、上傳新增、刪除）
 - [ ] 正式資料庫（PostgreSQL + Alembic）
 - [ ] 綠界 ECPay 金流整合
 - [ ] 綠界 C2C 7-11 物流整合
@@ -279,7 +287,7 @@ cloudprint-frontend/src/
 ### Part A 驗收清單
 - [x] 上傳 STL → 切片期間顯示 STL → 完成自動切換預覽
 - [x] 使用者手動切分頁後不強制跳轉
-- [ ] 上傳超限模型時後端回 `MODEL_OVERSIZE`
+- [x] 上傳超限模型時後端回 `MODEL_OVERSIZE`
 - [x] G-code 端點路徑穿越全部回 404
 - [ ] G-code 回應帶 `Content-Encoding: gzip`；SSE 不帶
 - [x] 正式 build 中無手動拖入 G-code 介面
@@ -298,5 +306,22 @@ cloudprint-frontend/src/
 
 ---
 
-*最後更新：2026-11-03*
+*最後更新：2026-11-08*
 *CloudPrint Project — Development Changelog & Security Audit Tracker*
+
+
+---
+
+## 八、3MF 切片設定檔管理架構重構（2026-11-08）
+
+### 根源性重構：以單一 `.3mf` 取代傳統 44 個碎裂 JSON 與 `datadir`
+- **移除 `cloudprint-backend/orca/datadir/`**：刪除過往需同步維護 44 個 system/user machine、process、filament JSON 檔案的舊架構，統一收納至 [`cloudprint-backend/orca/profiles/`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/orca/profiles)。
+- **直接解析 `.3mf` 內建 `Metadata/project_settings.config`**：
+  - [`app/services/slicer.py`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py) 新增 [`ThreeMFProfile`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L43-L61) 與 [`ProfileManager`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L97-L295)。
+  - 自動從 `{profile_id}.3mf` 萃取 770+ 項完整機台、工藝、線材攤平參數，計算 8 碼 SHA-256 `config_hash`、推算 `build_volume`（`printable_area` + `printable_height`）與噴嘴/熱床目標溫度，並轉為無頭 CLI 相容之 `--load-settings` JSON（`"from": "User"`, `"type": "process"`，移除 `"inherits"`）。
+  - 修正 OrcaSlicer CLI 執行時產生 `00000.log` 污染專案目錄的問題（指定 `cwd=job_temp_dir`）。
+- **嚴格指定機制（拒絕盲猜）**：
+  - 若請求未傳入 `profile_id` 且 [`orca/profiles/active.json`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/orca/profiles/active.json)（或 `ORCA_ACTIVE_PROFILE`）未明確指定，或指定的 `.3mf` 不存在，立即拋出 [`SlicerProfileError`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L64-L70)（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意挑選目錄下的 `.3mf`。
+- **多設定檔管理 API 與雲端切片微服務同步**：
+  - [`app/api/v1/slice.py`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/slice.py) 新增 `GET /api/v1/slicer/profiles`、`PUT /api/v1/slicer/profiles/active`、`POST /api/v1/slicer/profiles`、`DELETE /api/v1/slicer/profiles/{profile_id}`，供日後小後台管理多機台與多線材設定檔。
+  - [`orca/main.py`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/orca/main.py) 與 [`orca/Dockerfile`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/orca/Dockerfile) 同步改用 `profiles/`，並支援由主後端在 `POST /slice` 時直接注入 `profile_settings_json` 動態切片。
