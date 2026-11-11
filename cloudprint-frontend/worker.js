@@ -8,9 +8,20 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
 
-    // ── 0. 邊緣安全防禦：Content-Length (50MB) 與內部端點阻斷 ──
+    // ── 0. 邊緣安全防禦：Content-Length 強制檢查 (25MB/50MB) 與內部端點阻斷 ──
     const clHeader = request.headers.get('content-length')
-    if (clHeader) {
+    if (url.pathname === '/api/v1/slice-estimate' && request.method === 'POST') {
+      if (!clHeader) {
+        return jsonResponse({ error: 'LENGTH_REQUIRED', detail: '上傳請求必須包含 Content-Length 標頭' }, 411)
+      }
+      const clBytes = parseInt(clHeader, 10)
+      if (isNaN(clBytes) || clBytes < 0) {
+        return jsonResponse({ error: 'LENGTH_REQUIRED', detail: '無效的 Content-Length 標頭' }, 411)
+      }
+      if (clBytes > 25 * 1024 * 1024) {
+        return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳模型大小超過 25MB 邊緣切片上限' }, 413)
+      }
+    } else if (clHeader) {
       const clBytes = parseInt(clHeader, 10)
       if (!isNaN(clBytes) && clBytes > 50 * 1024 * 1024) {
         return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳檔案大小超過 50MB 上限' }, 413)

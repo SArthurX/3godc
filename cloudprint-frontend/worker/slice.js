@@ -1,5 +1,19 @@
 import { jsonResponse, buildSliceEstimatePayload, runBackground, sha256Hex } from './utils.js'
 import { checkAndRecordSliceQuota } from './rateLimit.js'
+import { handleBackendProxy } from './proxy.js'
+
+const MAX_EDGE_SLICE_BYTES = 25 * 1024 * 1024
+
+function buildFallbackRequest(request, formData) {
+  const headers = new Headers(request.headers)
+  headers.delete('content-type')
+  headers.delete('content-length')
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+    body: formData,
+  })
+}
 
 let cachedConfigHash = null
 let lastConfigHashFetch = 0
@@ -33,11 +47,16 @@ async function getConfigHash(env) {
  * 若發生例外需降級交由樹莓派處理則回傳 null。
  */
 export async function handleSliceEstimate(request, env, ctx) {
+  let formData = null
   try {
-    const cloneReq = request.clone()
-    const formData = await cloneReq.formData()
+    formData = await request.formData()
     const file = formData.get('file')
-    if (!file || typeof file.arrayBuffer !== 'function') return null
+    if (!file || typeof file.arrayBuffer !== 'function') {
+      return jsonResponse({ error: 'INVALID_REQUEST', detail: '請上傳模型檔案 (file)' }, 400)
+    }
+    if (typeof file.size === 'number' && file.size > MAX_EDGE_SLICE_BYTES) {
+      return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳模型大小超過 25MB 邊緣切片上限' }, 413)
+    }
 
     const VALID_ORIENTATIONS = ['original', 'ground_largest', 'algorithm_best']
     let orientation = String(formData.get('orientation') || 'original')
@@ -51,6 +70,9 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
 
     const fileBuffer = await file.arrayBuffer()
+    if (fileBuffer.byteLength > MAX_EDGE_SLICE_BYTES) {
+      return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳模型大小超過 25MB 邊緣切片上限' }, 413)
+    }
     const filename = file.name || 'model.stl'
 
     // 3.1 計算幾何特徵雜湊 (contentHash) 與命定性任務 ID (jobId)
@@ -142,7 +164,9 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
 
     // 3.4 未命中快取：先執行 IP 切片配額防護，通過後才呼叫 Cloud Run 切片微服務
-    if (!env.REMOTE_SLICER_URL) return null
+    if (!env.REMOTE_SLICER_URL) {
+      return handleBackendProxy(buildFallbackRequest(request, formData), new URL(request.url), env, ctx)
+    }
 
     const quota = await checkAndRecordSliceQuota(request, env, ctx)
     if (!quota.allowed) {
@@ -150,7 +174,7 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
 
     const sliceFormData = new FormData()
-    sliceFormData.append('file', new Blob([fileBuffer]), filename)
+    sliceFormData.append('file', file, filename)
     sliceFormData.append('scale', String(scale))
     sliceFormData.append('orientation', orientation)
 
@@ -165,7 +189,9 @@ export async function handleSliceEstimate(request, env, ctx) {
       body: sliceFormData,
     })
 
-    if (!sliceResp.ok) return null
+    if (!sliceResp.ok) {
+      return handleBackendProxy(buildFallbackRequest(request, formData), new URL(request.url), env, ctx)
+    }
 
     const sliceData = await sliceResp.json()
     const weightG = Math.round(Number(sliceData.model_weight_g || 0) * 100) / 100
@@ -263,6 +289,9 @@ export async function handleSliceEstimate(request, env, ctx) {
     )
   } catch (err) {
     console.warn('[Worker Direct Slice Warning, falling back to RPi]:', err)
+    if (formData) {
+      return handleBackendProxy(buildFallbackRequest(request, formData), new URL(request.url), env, ctx)
+    }
     return null
   }
 }
