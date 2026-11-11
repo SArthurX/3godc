@@ -4,37 +4,38 @@
 
 ---
 
-## 1. 核心觀念：免每次手動部署的秘訣（軟連結 Symbolic Link）
+## 1. 核心觀念：由 root 擁有 systemd 服務設定檔（防範本地提權）
 
-**不要用 `cp` 複製服務設定檔，而是用 `ln -sf` 建立軟連結！**
+**切勿使用 `ln -sf` 軟連結指向 `rpi` 可寫的倉庫目錄！**
 
-將 `/etc/systemd/system/*.service` 軟連結指向本倉庫：
+應使用 `install` 將服務設定檔複製為 `root:root` 擁有且僅 root 可寫的檔案：
 ```bash
-sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/cloudprint-backend.service /etc/systemd/system/
-sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/webhook.service /etc/systemd/system/
+sudo rm -f /etc/systemd/system/cloudprint-backend.service /etc/systemd/system/webhook.service
+sudo install -o root -g root -m 644 /home/rpi/3godc/cloudprint-backend/ci/cloudprint-backend.service /etc/systemd/system/
+sudo install -o root -g root -m 644 /home/rpi/3godc/cloudprint-backend/ci/webhook.service /etc/systemd/system/
+sudo systemctl daemon-reload
 ```
-未來只要本機 `git push`：
-1. 樹莓派上的 Webhook 自動執行 `deploy.sh`。
-2. `git reset --hard` 更新了 `ci/*.service`，因為是軟連結，systemd 的設定檔會**自動同步更新**。
-3. `deploy.sh` 會自動執行 `systemctl daemon-reload` 並重啟服務，**完全無需手動複製或 SSH 重啟**！
+若之後有修改 `ci/*.service`，請透過 SSH 手動執行上述 `install` 與 `daemon-reload`。
 
-> ⚠️ **注意**：`deploy.sh` 腳本由 `webhook.service` 觸發，因此腳本內只重啟 `cloudprint-backend`，切勿重啟 `webhook.service` 本身，否則部署進程會被自己殺死。
+> ⚠️ **注意**：`deploy.sh` 腳本由 `webhook.service` 觸發，因此腳本內優先重啟 `cloudprint-backend`。
 
 ---
 
 ## 2. 樹莓派一次性初始化設定
 
-在樹莓派上執行以下設定，允許自動化腳本免密碼重啟與管理服務：
+在樹莓派上執行以下設定，允許自動化腳本免密碼重啟服務：
 
-### (1) 開放窄化免密碼 sudo 權限（嚴格限定特定 systemctl 動作，杜絕任意 mv/ln 提權）
+### (1) 開放窄化免密碼 sudo 權限（僅限 restart 指定服務，不包含 daemon-reload）
 ```bash
-echo "rpi ALL=(ALL) NOPASSWD: /bin/systemctl daemon-reload, /usr/bin/systemctl daemon-reload, /bin/systemctl restart cloudprint-backend.service, /usr/bin/systemctl restart cloudprint-backend.service, /bin/systemctl restart webhook.service, /usr/bin/systemctl restart webhook.service" | sudo tee /etc/sudoers.d/cloudprint-deploy
+echo "rpi ALL=(ALL) NOPASSWD: /bin/systemctl restart cloudprint-backend.service, /usr/bin/systemctl restart cloudprint-backend.service, /bin/systemctl restart webhook.service, /usr/bin/systemctl restart webhook.service" | sudo tee /etc/sudoers.d/cloudprint-deploy
+sudo chmod 440 /etc/sudoers.d/cloudprint-deploy
 ```
 
-### (2) 一次性建立軟連結與啟用服務
+### (2) 一次性安裝 unit 檔與啟用服務
 ```bash
-sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/cloudprint-backend.service /etc/systemd/system/
-sudo ln -sf /home/rpi/3godc/cloudprint-backend/ci/webhook.service /etc/systemd/system/
+sudo rm -f /etc/systemd/system/cloudprint-backend.service /etc/systemd/system/webhook.service
+sudo install -o root -g root -m 644 /home/rpi/3godc/cloudprint-backend/ci/cloudprint-backend.service /etc/systemd/system/
+sudo install -o root -g root -m 644 /home/rpi/3godc/cloudprint-backend/ci/webhook.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable cloudprint-backend.service webhook.service
 cd /home/rpi/3godc/cloudprint-backend

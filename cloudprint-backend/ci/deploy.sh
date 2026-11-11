@@ -18,8 +18,7 @@ git reset --hard origin/main
 echo "=== Syncing Python Environment with uv ==="
 /home/rpi/.local/bin/uv sync --locked
 
-echo "=== Reloading systemd & Restarting Services ==="
-sudo systemctl daemon-reload
+echo "=== Restarting Services ==="
 sudo systemctl restart cloudprint-backend.service
 sudo systemctl restart webhook.service || true
 

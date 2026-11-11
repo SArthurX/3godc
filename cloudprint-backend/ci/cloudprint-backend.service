@@ -10,6 +10,10 @@ WorkingDirectory=/home/rpi/3godc/cloudprint-backend
 ExecStart=/home/rpi/.local/bin/uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/rpi/3godc/cloudprint-backend/data /home/rpi/3godc/cloudprint-backend/uploads /home/rpi/3godc/cloudprint-backend/gcodes /tmp
+PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target
