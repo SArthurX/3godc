@@ -206,6 +206,6 @@ async def download_stl(model_id: str, file_id: str) -> tuple[str, bytes, Printab
             file_name = re.sub(r"\.3mf$", ".stl", file_name, flags=re.IGNORECASE)
         except ThreeMFParseError as e:
             logger.error(f"3MF 解析轉 STL 失敗: {e}")
-            raise PrintablesError("PARSE_FAILED", f"3MF 轉 STL 失敗: {e}", 422)
+            raise PrintablesError("PARSE_FAILED", "3MF 檔案解析失敗，無法提取 3D 幾何模型", 422)
 
     return file_name, data_bytes, model

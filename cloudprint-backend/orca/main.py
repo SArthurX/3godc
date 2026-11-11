@@ -394,9 +394,10 @@ def health():
             },
         }
     except Exception as e:
+        logger.warning(f"健康檢查讀取 3MF 設定檔失敗: {e}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"切片設定檔未就緒: {e}",
+            detail="切片設定檔未就緒或格式無效",
         )
 
 
@@ -405,7 +406,8 @@ def get_config_hash(profile_id: str | None = None):
     try:
         prof = load_3mf_profile(profile_id)
     except Exception as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
+        logger.warning(f"讀取 3MF 設定檔雜湊失敗: {e}")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="找不到或無法解析指定的切片設定檔")
     return {
         "profile_id": prof["profile_id"],
         "config_hash": prof["config_hash"],
@@ -460,9 +462,10 @@ async def slice_model(
     try:
         prof = load_3mf_profile(profile_id)
     except Exception as e:
+        logger.warning(f"3MF 切片設定檔錯誤: {e}")
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"3MF 切片設定檔錯誤: {e}",
+            detail="找不到或無法解析指定的 3MF 切片設定檔",
         )
 
     # 1. 驗證縮放範圍 (1% - 1000%，並阻擋 NaN / Inf)
@@ -516,9 +519,10 @@ async def slice_model(
                 raw_bytes = extract_stl_from_3mf(raw_bytes)
                 ext = ".stl"
             except Exception as e:
+                logger.warning(f"[{job_id}] 3MF 解析失敗: {e}")
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=f"3MF 解析失敗或格式不合法: {e}",
+                    detail="3MF 解析失敗或格式不合法，請確認檔案包含有效 3D 幾何網格。",
                 )
 
         input_path = work_dir / f"model{ext}"

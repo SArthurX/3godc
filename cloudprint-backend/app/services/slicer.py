@@ -171,8 +171,9 @@ def _parse_3mf_bytes(raw_3mf: bytes, profile_id: str, path: Path) -> ThreeMFProf
     except SlicerProfileError:
         raise
     except Exception as e:
+        logger.warning(f"解析 3MF 設定檔 '{path.name}' 失敗: {e}")
         raise SlicerProfileError(
-            f"無法解析 3MF 設定檔 '{path.name}': {e}",
+            f"無法解析 3MF 設定檔 '{path.name}'",
             code="INVALID_3MF_PROFILE",
         )
 
@@ -311,7 +312,7 @@ class ProfileManager:
         path = self.profiles_dir / f"{target_id}.3mf"
         if not path.is_file():
             raise SlicerProfileError(
-                f"找不到指定的 3MF 切片設定檔: '{target_id}.3mf'（搜尋目錄: {self.profiles_dir}）",
+                f"找不到指定的 3MF 切片設定檔: '{target_id}.3mf'",
                 code="PROFILE_NOT_FOUND",
             )
 

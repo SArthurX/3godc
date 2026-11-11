@@ -157,16 +157,13 @@ class MoonrakerClient:
             )
 
         except httpx.ConnectError:
-            telemetry.error_message = (
-                f"無法連線到列印機 ({self._base_url})，"
-                "請確認列印機電源與網路連接。"
-            )
+            telemetry.error_message = "無法連線到列印機，請確認列印機電源與網路連接。"
             logger.warning(f"⚠️  Moonraker 連線失敗: {self._base_url}")
         except httpx.TimeoutException:
             telemetry.error_message = "列印機回應逾時。"
             logger.warning("⚠️  Moonraker 回應逾時")
         except Exception as e:
-            telemetry.error_message = f"查詢列印機狀態時發生錯誤: {e}"
+            telemetry.error_message = "查詢列印機狀態時發生內部錯誤。"
             logger.error(f"❌  Moonraker 查詢錯誤: {e}")
 
         return telemetry
