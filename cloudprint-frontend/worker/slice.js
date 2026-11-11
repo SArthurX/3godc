@@ -63,10 +63,12 @@ export async function handleSliceEstimate(request, env, ctx) {
       orientation = 'original'
     }
 
-    let scale = parseFloat(formData.get('scale') || '100')
-    if (isNaN(scale) || scale < 10.0 || scale > 1000.0) {
-      scale = 100.0
+    const rawScale = formData.get('scale')
+    const parsedScale = rawScale === null || rawScale === '' ? 100.0 : Number(rawScale)
+    if (!Number.isFinite(parsedScale) || parsedScale < 1.0 || parsedScale > 1000.0) {
+      return jsonResponse({ error: 'INVALID_SCALE', detail: '縮放比例必須介於 1% 到 1000% 之間。' }, 422)
     }
+    const scale = Math.round(parsedScale * 100) / 100
 
     const fileBuffer = await file.arrayBuffer()
     if (fileBuffer.byteLength > MAX_EDGE_SLICE_BYTES) {
@@ -79,7 +81,7 @@ export async function handleSliceEstimate(request, env, ctx) {
     let configHash = await getConfigHash(env)
     let jobId = null
     if (configHash) {
-      const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${Math.round(scale)}_${orientation}_${configHash}`)
+      const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${scale}_${orientation}_${configHash}`)
       jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
     }
 
@@ -203,7 +205,7 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
     if (!jobId) {
       const effectiveHash = configHash || sliceData.job_id || 'dynamic'
-      const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${Math.round(scale)}_${orientation}_${effectiveHash}`)
+      const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${scale}_${orientation}_${effectiveHash}`)
       jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
     }
     const weightG = Math.round(Number(sliceData.model_weight_g || 0) * 100) / 100
@@ -213,10 +215,10 @@ export async function handleSliceEstimate(request, env, ctx) {
     const nozzleTarget = Number(sliceData.nozzle_target || 205)
     const bedTarget = Number(sliceData.bed_target || 60)
 
-    // 計費公式（與後端完全一致）
-    const costPerGram = 3
-    const minOrderPrice = 80
-    const shippingCost = 60
+    // 計費公式（可由環境變數覆蓋，預設與後端完全一致）
+    const costPerGram = Number(env.PRICE_PER_GRAM) || 3
+    const minOrderPrice = Number(env.MIN_PRINT_FEE) || 80
+    const shippingCost = Number(env.SHIPPING_FEE) || 60
     const materialCost = Math.max(minOrderPrice, Math.ceil(weightG * costPerGram))
     const totalPrice = materialCost + shippingCost
 
@@ -264,7 +266,7 @@ export async function handleSliceEstimate(request, env, ctx) {
             .bind(
               jobId,
               contentHash,
-              Math.round(scale),
+              scale,
               orientation,
               weightG,
               timeSec,
