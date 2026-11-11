@@ -8,6 +8,8 @@ CloudPrint Backend — 訂單 API (v1)
 import logging
 import re
 import secrets
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Header, status
 
@@ -113,21 +115,44 @@ async def get_order_by_id(
     )
     enriched["printer_state"] = telemetry.state.value
 
-    # 若機台列印完成或終止，持久化更新訂單狀態以釋放急停與攝影機權限
+    # 僅在機台正在列印該筆訂單時合併即時進度與狀態，並持久化寫入 finished_at
     oid = order.get("id") or order.get("orderId")
-    if telemetry.state == PrinterState.PRINTING:
-        enriched["status"] = "printing"
-        enriched["progress"] = round(telemetry.progress * 100, 1)
-    elif telemetry.state == PrinterState.COMPLETE:
-        enriched["status"] = "completed"
+    order_file = Path(order.get("gcode_filename") or order.get("filename") or "").name
+    current_file = Path(telemetry.filename or "").name
+    is_mine = bool(order_file and order_file == current_file)
+
+    if order.get("status") == "printing":
+        if is_mine and telemetry.state in (PrinterState.PRINTING, PrinterState.PAUSED):
+            enriched["status"] = "printing"
+            enriched["progress"] = round(telemetry.progress * 100, 1)
+        elif is_mine and telemetry.state == PrinterState.COMPLETE:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            enriched["status"] = "completed"
+            enriched["progress"] = 100
+            enriched["finished_at"] = now_iso
+            if oid:
+                order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                order["status"] = "completed"
+                order["finished_at"] = now_iso
+        elif is_mine and telemetry.state in (PrinterState.ERROR, PrinterState.CANCELLED):
+            now_iso = datetime.now(timezone.utc).isoformat()
+            enriched["status"] = "failed"
+            enriched["finished_at"] = now_iso
+            if oid:
+                order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                order["status"] = "failed"
+                order["finished_at"] = now_iso
+        elif not is_mine and telemetry.is_connected:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            enriched["status"] = "completed"
+            enriched["progress"] = 100
+            enriched["finished_at"] = now_iso
+            if oid:
+                order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                order["status"] = "completed"
+                order["finished_at"] = now_iso
+    elif order.get("status") == "completed":
         enriched["progress"] = 100
-        if oid and order.get("status") == "printing":
-            order_store.update(oid, {"status": "completed"})
-            order["status"] = "completed"
-    elif telemetry.state == PrinterState.ERROR:
-        if oid and order.get("status") == "printing":
-            order_store.update(oid, {"status": "failed"})
-            order["status"] = "failed"
 
     enriched["stream_url"] = "/api/v1/printer/camera/ws"
     if "filename" in enriched and enriched["filename"]:

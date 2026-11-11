@@ -9,8 +9,11 @@ API 文件：
     http://localhost:8000/redoc  (ReDoc)
 """
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,6 +29,37 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 logger = logging.getLogger(__name__)
+
+
+async def _order_status_sync():
+    """定期同步 Moonraker 狀態與 printing 訂單，確保完工或失敗時自動更新狀態與 finished_at。"""
+    from app.services.moonraker import moonraker, PrinterState
+    from app.services.orders import order_store
+
+    while True:
+        try:
+            t = await moonraker.get_telemetry()
+            current = Path(t.filename or "").name
+            now_iso = datetime.now(timezone.utc).isoformat()
+            for o in order_store.list_all(limit=500):
+                if o.get("status") != "printing":
+                    continue
+                oid = o.get("id") or o.get("orderId")
+                if not oid:
+                    continue
+                order_file = Path(o.get("gcode_filename") or o.get("filename") or "").name
+                mine = bool(order_file and order_file == current)
+                if mine and t.state == PrinterState.COMPLETE:
+                    order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                elif mine and t.state in (PrinterState.ERROR, PrinterState.CANCELLED):
+                    order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                elif not mine and t.is_connected:
+                    order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"背景同步訂單狀態失敗: {e}")
+        await asyncio.sleep(10)
 
 
 # ── Lifespan（啟動/關閉事件）─────────────────────
@@ -52,11 +86,16 @@ async def lifespan(app: FastAPI):
     logger.info(f"   🖨️  Moonraker: {settings.moonraker_host}")
     logger.info(f"   📷 攝影機: {settings.webcam_stream_url}")
 
-    yield
-
-    # Shutdown
-    await moonraker.close()
-    logger.info("👋 CloudPrint Backend 關閉")
+    sync_task = asyncio.create_task(_order_status_sync())
+    try:
+        yield
+    finally:
+        sync_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await sync_task
+        # Shutdown
+        await moonraker.close()
+        logger.info("👋 CloudPrint Backend 關閉")
 
 
 
