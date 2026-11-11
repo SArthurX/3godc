@@ -181,6 +181,11 @@ function onPricingFocusOut(event) {
         </div>
 
         <address class="not-italic flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-warm-gray">
+          <span v-if="contactInfo.location">工作室 {{ contactInfo.location }}</span>
+
+          <span v-if="contactInfo.hours">服務時間 {{ contactInfo.hours }}</span>
+          <span v-if="contactInfo.hours && contactInfo.location" aria-hidden="true" class="text-clay">·</span>
+
           <span v-if="contactInfo.email">
             信箱 <a :href="`mailto:${contactInfo.email}`" class="hover:text-terracotta transition-colors">{{ contactInfo.email }}</a>
           </span>
@@ -190,11 +195,6 @@ function onPricingFocusOut(event) {
             電話 <a :href="`tel:${contactInfo.phone}`" class="hover:text-terracotta transition-colors">{{ contactInfo.phone }}</a>
           </span>
           <span v-if="contactInfo.phone && (contactInfo.hours || contactInfo.location)" aria-hidden="true" class="text-clay">·</span>
-
-          <span v-if="contactInfo.hours">服務時間 {{ contactInfo.hours }}</span>
-          <span v-if="contactInfo.hours && contactInfo.location" aria-hidden="true" class="text-clay">·</span>
-
-          <span v-if="contactInfo.location">工作室 {{ contactInfo.location }}</span>
         </address>
 
         <p class="tracking-wide shrink-0">
