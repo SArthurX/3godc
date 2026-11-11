@@ -67,8 +67,14 @@ export function usePrintables() {
     error.value = ''
     status.value = 'downloading'
     try {
-      const qs = new URLSearchParams({ model_id: model.value.model_id, file_id: file.id })
-      const resp = await fetch(`/api/v1/printables/stl?${qs}`)
+      const resp = await fetch('/api/v1/printables/stl', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CloudPrint-Client': '1',
+        },
+        body: JSON.stringify({ model_id: model.value.model_id, file_id: file.id }),
+      })
       if (!resp.ok) {
         error.value = await readError(resp, 'STL 下載失敗，請稍後再試')
         status.value = 'choosing'

@@ -2,13 +2,16 @@
 CloudPrint Backend — Printables 匯入
 
 POST /api/v1/printables/resolve   貼上網址 → 回傳模型資訊與 STL 檔案清單
-GET  /api/v1/printables/stl       下載指定 STL（前端取得後走既有的預覽與切片報價流程）
+POST /api/v1/printables/stl       下載指定 STL（前端取得後走既有的預覽與切片報價流程）
 """
 
+import asyncio
 import logging
+import time
+from collections import deque
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -24,9 +27,48 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# 限制同時只能有 1 個 Printables 檔案下載，防止樹莓派記憶體耗盡
+_download_semaphore = asyncio.Semaphore(1)
+
+# 簡易每 IP 速率限制：每 60 秒最多 3 次下載
+_RATE_WINDOW_SEC = 60.0
+_RATE_MAX_HITS = 3
+_ip_hits: dict[str, deque[float]] = {}
+
+
+def _check_download_rate_limit(request: Request) -> None:
+    ip = (
+        request.headers.get("cf-connecting-ip")
+        or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
+    now = time.monotonic()
+    q = _ip_hits.get(ip)
+    if q is None:
+        q = deque()
+        _ip_hits[ip] = q
+    while q and now - q[0] > _RATE_WINDOW_SEC:
+        q.popleft()
+    if len(q) >= _RATE_MAX_HITS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"error": "RATE_LIMIT_EXCEEDED", "detail": "下載過於頻繁，請稍後再試。"},
+        )
+    q.append(now)
+    # 防止字典無限成長
+    if len(_ip_hits) > 1000:
+        stale = [k for k, v in _ip_hits.items() if not v or now - v[-1] > _RATE_WINDOW_SEC]
+        for k in stale:
+            _ip_hits.pop(k, None)
+
 
 class ResolveRequest(BaseModel):
     url: str = Field(..., max_length=500, description="Printables 模型頁面網址")
+
+
+class DownloadStlRequest(BaseModel):
+    model_id: str = Field(..., pattern=r"^\d{1,12}$")
+    file_id: str = Field(..., pattern=r"^\d{1,12}$")
 
 
 class PrintablesFileOut(BaseModel):
@@ -75,17 +117,24 @@ async def resolve(req: ResolveRequest):
     )
 
 
-@router.get("/stl", summary="下載 Printables 模型的 STL 檔案")
+@router.post("/stl", summary="下載 Printables 模型的 STL 檔案")
 async def get_stl(
-    model_id: str = Query(..., pattern=r"^\d{1,12}$"),
-    file_id: str = Query(..., pattern=r"^\d{1,12}$"),
+    req: DownloadStlRequest,
+    request: Request,
 ):
-    try:
-        name, content, _ = await download_stl(model_id, file_id)
-    except PrintablesError as e:
-        raise _http(e)
-    return Response(
-        content=content,
-        media_type="model/stl",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
-    )
+    _check_download_rate_limit(request)
+    if _download_semaphore.locked():
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={"error": "SERVER_BUSY", "detail": "目前已有模型下載進行中，請稍後幾秒再試。"},
+        )
+    async with _download_semaphore:
+        try:
+            name, content, _ = await download_stl(req.model_id, req.file_id)
+        except PrintablesError as e:
+            raise _http(e)
+        return Response(
+            content=content,
+            media_type="model/stl",
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+        )
