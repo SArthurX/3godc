@@ -257,6 +257,28 @@ class MoonrakerClient:
             logger.error(f"❌  啟動列印失敗: {e}")
             return False
 
+    async def delete_gcode(self, filename: str) -> bool:
+        """
+        從 Moonraker 刪除已完成或已失敗的 G-code 檔案，釋放機台儲存空間。
+
+        呼叫 Moonraker:
+            DELETE /server/files/gcodes/{filename}
+        """
+        safe_name = Path(filename).name
+        if not safe_name:
+            return False
+        try:
+            client = await self._get_client()
+            resp = await client.delete(f"/server/files/gcodes/{safe_name}")
+            if resp.status_code == 404:
+                return True
+            resp.raise_for_status()
+            logger.info(f"🗑️  已從 Moonraker 清理 G-code: {safe_name}")
+            return True
+        except Exception as e:
+            logger.warning(f"Moonraker G-code 清理失敗 ({safe_name}): {e}")
+            return False
+
     # ── 緊急停止 ──────────────────────────────────────
 
     async def emergency_stop(self) -> bool:

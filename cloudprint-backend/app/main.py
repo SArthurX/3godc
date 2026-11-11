@@ -11,6 +11,7 @@ API 文件：
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 async def _order_status_sync():
-    """定期同步 Moonraker 狀態與 printing 訂單，確保完工或失敗時自動更新狀態與 finished_at。"""
+    """定期同步 Moonraker 狀態與 printing 訂單，確保完工或失敗時自動更新狀態、finished_at 並清理機台 G-code。"""
     from app.services.moonraker import moonraker, PrinterState
     from app.services.orders import order_store
 
@@ -41,7 +42,8 @@ async def _order_status_sync():
             t = await moonraker.get_telemetry()
             current = Path(t.filename or "").name
             now_iso = datetime.now(timezone.utc).isoformat()
-            for o in order_store.list_all(limit=500):
+            all_orders = order_store.list_all(limit=500)
+            for o in all_orders:
                 if o.get("status") != "printing":
                     continue
                 oid = o.get("id") or o.get("orderId")
@@ -49,17 +51,65 @@ async def _order_status_sync():
                     continue
                 order_file = Path(o.get("gcode_filename") or o.get("filename") or "").name
                 mine = bool(order_file and order_file == current)
+                transitioned = False
                 if mine and t.state == PrinterState.COMPLETE:
                     order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                    transitioned = True
                 elif mine and t.state in (PrinterState.ERROR, PrinterState.CANCELLED):
                     order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                    transitioned = True
                 elif not mine and t.is_connected:
                     order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                    transitioned = True
+
+                if transitioned and order_file:
+                    still_needed = any(
+                        (other.get("id") or other.get("orderId")) != oid
+                        and other.get("status") in ("queued", "printing")
+                        and Path(other.get("gcode_filename") or other.get("filename") or "").name == order_file
+                        for other in all_orders
+                    )
+                    if not still_needed:
+                        await moonraker.delete_gcode(order_file)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             logger.warning(f"背景同步訂單狀態失敗: {e}")
         await asyncio.sleep(10)
+
+
+async def _storage_cleanup_loop():
+    """每小時定期清理 uploads/ 與 gcodes/ 中超過 24 小時且無活躍訂單引用的殘留檔案，防止 SD 卡爆滿。"""
+    from app.services.orders import order_store
+
+    max_age_sec = 86400.0  # 24 hours
+    while True:
+        try:
+            now_ts = time.time()
+            active_files = {
+                Path(o.get("gcode_filename") or o.get("filename") or "").name
+                for o in order_store.list_all(limit=500)
+                if o.get("status") in ("queued", "printing")
+            }
+            for folder in (settings.upload_path, settings.gcode_path):
+                if not folder.exists():
+                    continue
+                for fpath in folder.iterdir():
+                    if not fpath.is_file() or fpath.name.startswith("."):
+                        continue
+                    if fpath.name in active_files:
+                        continue
+                    try:
+                        if now_ts - fpath.stat().st_mtime > max_age_sec:
+                            fpath.unlink(missing_ok=True)
+                            logger.info(f"🧹 已自動清理過期暫存檔: {fpath.name}")
+                    except OSError:
+                        pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"定期清理暫存檔失敗: {e}")
+        await asyncio.sleep(3600)
 
 
 # ── Lifespan（啟動/關閉事件）─────────────────────
@@ -87,12 +137,15 @@ async def lifespan(app: FastAPI):
     logger.info(f"   📷 攝影機: {settings.webcam_stream_url}")
 
     sync_task = asyncio.create_task(_order_status_sync())
+    cleanup_task = asyncio.create_task(_storage_cleanup_loop())
     try:
         yield
     finally:
         sync_task.cancel()
+        cleanup_task.cancel()
         with suppress(asyncio.CancelledError):
             await sync_task
+            await cleanup_task
         # Shutdown
         await moonraker.close()
         logger.info("👋 CloudPrint Backend 關閉")
