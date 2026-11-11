@@ -19,7 +19,6 @@ let cachedConfigHash = null
 let lastConfigHashFetch = 0
 
 async function getConfigHash(env) {
-  if (env.SLICER_CONFIG_HASH) return env.SLICER_CONFIG_HASH
   const now = Date.now()
   if (cachedConfigHash && now - lastConfigHashFetch < 60000) {
     return cachedConfigHash
@@ -38,7 +37,7 @@ async function getConfigHash(env) {
       }
     } catch (_) {}
   }
-  return cachedConfigHash || '9d1e7429'
+  return cachedConfigHash || null
 }
 
 /**
@@ -77,9 +76,12 @@ export async function handleSliceEstimate(request, env, ctx) {
 
     // 3.1 計算幾何特徵雜湊 (contentHash) 與命定性任務 ID (jobId)
     const contentHash = (await sha256Hex(fileBuffer)).slice(0, 16)
-    const configHash = await getConfigHash(env)
-    const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${Math.round(scale)}_${orientation}_${configHash}`)
-    const jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
+    let configHash = await getConfigHash(env)
+    let jobId = null
+    if (configHash) {
+      const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${Math.round(scale)}_${orientation}_${configHash}`)
+      jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
+    }
 
     // 3.2 背景永久儲存原始 STL/3MF 模型至 R2（去重存儲）
     if (env.R2_STORAGE) {
@@ -101,8 +103,8 @@ export async function handleSliceEstimate(request, env, ctx) {
       })
     }
 
-    // 3.3 優先查 Cloudflare D1 快取
-    if (env.DB) {
+    // 3.3 優先查 Cloudflare D1 快取（僅在已取得有效 configHash 時查詢）
+    if (jobId && env.DB) {
       try {
         const row = await env.DB.prepare('SELECT * FROM slice_cache WHERE job_id = ?').bind(jobId).first()
         if (row) {
@@ -130,7 +132,7 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
 
     // 3.3b 次查 R2 Metadata 快取
-    if (env.R2_STORAGE) {
+    if (jobId && env.R2_STORAGE) {
       const existing = await env.R2_STORAGE.head(`gcodes/${jobId}.gcode`)
       if (existing && existing.customMetadata?.weightG) {
         const meta = existing.customMetadata
@@ -194,6 +196,16 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
 
     const sliceData = await sliceResp.json()
+    if (!configHash && sliceData.config_hash) {
+      configHash = sliceData.config_hash
+      cachedConfigHash = configHash
+      lastConfigHashFetch = Date.now()
+    }
+    if (!jobId) {
+      const effectiveHash = configHash || sliceData.job_id || 'dynamic'
+      const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${Math.round(scale)}_${orientation}_${effectiveHash}`)
+      jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
+    }
     const weightG = Math.round(Number(sliceData.model_weight_g || 0) * 100) / 100
     const timeSec = Number(sliceData.estimated_print_time_sec || 0)
     const timeHuman = sliceData.estimated_print_time_human || `${Math.round(timeSec / 60)} 分鐘`
