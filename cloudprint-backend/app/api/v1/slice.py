@@ -40,6 +40,9 @@ router = APIRouter()
 # 預設成型體積 fallback (mm)，實際檢查時優先讀取選用之 3MF 設定檔內嵌尺寸
 BUILD_VOLUME = (220.0, 220.0, 240.0)
 
+# 限制同一時間最多處理 1 個模型的記憶體解析與縮放，防止樹莓派 512MB RAM OOM
+_parse_semaphore = asyncio.Semaphore(1)
+
 
 def _require_admin(authorization: str | None) -> None:
     """驗證管理員 Bearer Token（用於切換預設 3MF、上傳與刪除設定檔）。"""
@@ -186,24 +189,11 @@ async def slice_estimate(
             },
         )
 
-    spooled.seek(0)
-    content = spooled.read()
-    spooled.close()
-
-    # ── 2.1 如果是 .3mf，萃取為純幾何 Binary STL ─────
-    if lower_name.endswith(".3mf") and content.startswith(b"PK\x03\x04"):
-        try:
-            content = await asyncio.to_thread(extract_stl_from_3mf, content)
-        except ThreeMFParseError as e:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail={"error": "INVALID_3MF", "detail": f"3MF 格式錯誤或無法解析: {e}"},
-            )
-
     # ── 2.2 嚴格取得當前啟用的 3MF 設定檔（不接受客戶端指定其他機型設定檔）────
     try:
         profile = load_3mf_profile(None)
     except SlicerProfileError as e:
+        spooled.close()
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": e.code, "detail": str(e)},
@@ -211,16 +201,31 @@ async def slice_estimate(
 
     build_limits = profile.build_volume
 
-    # ── 2.5 解析尺寸、套用縮放、檢查成型範圍 ─────
-    try:
-        if scale != 100:
-            content = await asyncio.to_thread(scale_stl, content, scale / 100)
-        dims = await asyncio.to_thread(stl_dimensions, content)
-    except StlParseError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"error": "INVALID_STL", "detail": str(e)},
-        )
+    async with _parse_semaphore:
+        spooled.seek(0)
+        content = spooled.read()
+        spooled.close()
+
+        # ── 2.1 如果是 .3mf，萃取為純幾何 Binary STL ─────
+        if lower_name.endswith(".3mf") and content.startswith(b"PK\x03\x04"):
+            try:
+                content = await asyncio.to_thread(extract_stl_from_3mf, content)
+            except ThreeMFParseError as e:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail={"error": "INVALID_3MF", "detail": f"3MF 格式錯誤或無法解析: {e}"},
+                )
+
+        # ── 2.5 解析尺寸、套用縮放、檢查成型範圍 ─────
+        try:
+            if scale != 100:
+                content = await asyncio.to_thread(scale_stl, content, scale / 100)
+            dims = await asyncio.to_thread(stl_dimensions, content)
+        except StlParseError as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"error": "INVALID_STL", "detail": str(e)},
+            )
     if any(d > limit for d, limit in zip(dims, build_limits)):
         raise _oversize_error(dims, build_limits)
 

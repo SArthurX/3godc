@@ -18,7 +18,8 @@ class ThreeMFParseError(Exception):
     pass
 
 
-MAX_UNCOMPRESSED_3MF_SIZE = 100 * 1024 * 1024  # 100MB
+MAX_UNCOMPRESSED_3MF_SIZE = 20 * 1024 * 1024  # 20MB（保護樹莓派 512MB RAM）
+MAX_TRIANGLES = 500_000
 
 
 def extract_stl_from_3mf(data: bytes) -> bytes:
@@ -27,7 +28,7 @@ def extract_stl_from_3mf(data: bytes) -> bytes:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             total_uncompressed = sum(info.file_size for info in z.infolist())
             if total_uncompressed > MAX_UNCOMPRESSED_3MF_SIZE:
-                raise ThreeMFParseError(f"3MF 解壓總容量超過安全上限 ({total_uncompressed // 1024 // 1024}MB > 100MB)")
+                raise ThreeMFParseError(f"3MF 解壓總容量超過安全上限 ({total_uncompressed // 1024 // 1024}MB > 20MB)")
 
             model_names = [n for n in z.namelist() if n.endswith(".model")]
             if not model_names:
@@ -72,6 +73,8 @@ def extract_stl_from_3mf(data: bytes) -> bytes:
 
                                             num_v = len(vertices)
                                             if 0 <= v1 < num_v and 0 <= v2 < num_v and 0 <= v3 < num_v:
+                                                if len(all_triangles) >= MAX_TRIANGLES:
+                                                    raise ThreeMFParseError(f"模型面數過多（超過上限 {MAX_TRIANGLES}），請簡化網格後再試")
                                                 all_triangles.append((vertices[v1], vertices[v2], vertices[v3]))
 
             if not all_triangles:

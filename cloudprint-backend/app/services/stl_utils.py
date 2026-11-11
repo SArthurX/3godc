@@ -4,11 +4,13 @@ STL 工具：解析外框尺寸、等比例縮放（僅用標準函式庫）。
 支援 binary 與 ASCII STL；縮放結果一律輸出為 binary STL。
 """
 
+import math
 import re
 import struct
 
 _TRI = struct.Struct("<12fH")
 _FLOAT_RE = re.compile(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)")
+MAX_TRIANGLES = 500_000
 
 
 class StlParseError(Exception):
@@ -22,49 +24,104 @@ def _is_binary(data: bytes) -> bool:
     return 84 + 50 * count == len(data)
 
 
-def _vertices(data: bytes):
-    """回傳所有頂點 (x, y, z) 的 list。"""
+def stl_dimensions(data: bytes) -> tuple[float, float, float]:
+    """回傳模型外框尺寸 (X, Y, Z)，邊讀邊計算 min/max 以避免大型頂點列表耗盡記憶體。"""
     if _is_binary(data):
         count = struct.unpack_from("<I", data, 80)[0]
-        verts = []
-        for t in _TRI.iter_unpack(data[84:84 + 50 * count]):
-            verts.append((t[3], t[4], t[5]))
-            verts.append((t[6], t[7], t[8]))
-            verts.append((t[9], t[10], t[11]))
-        return verts
+        if count == 0:
+            raise StlParseError("STL 中沒有任何三角形")
+        if count > MAX_TRIANGLES:
+            raise StlParseError(f"模型面數過多（{count} > 上限 {MAX_TRIANGLES}），請簡化網格後再試")
+        lo = [math.inf, math.inf, math.inf]
+        hi = [-math.inf, -math.inf, -math.inf]
+        mv = memoryview(data)[84 : 84 + 50 * count]
+        for t in _TRI.iter_unpack(mv):
+            for i in (3, 6, 9):
+                for a in range(3):
+                    v = t[i + a]
+                    if v < lo[a]:
+                        lo[a] = v
+                    if v > hi[a]:
+                        hi[a] = v
+        return (hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
+
     if data.lstrip()[:5].lower() != b"solid":
         raise StlParseError("不是有效的 STL 檔案")
+
+    lo = [math.inf, math.inf, math.inf]
+    hi = [-math.inf, -math.inf, -math.inf]
+    v_count = 0
     try:
-        verts = [(float(a), float(b), float(c)) for a, b, c in _FLOAT_RE.findall(data)]
+        for m in _FLOAT_RE.finditer(data):
+            x, y, z = float(m.group(1)), float(m.group(2)), float(m.group(3))
+            v_count += 1
+            if v_count > MAX_TRIANGLES * 3:
+                raise StlParseError(f"模型面數過多（超過上限 {MAX_TRIANGLES}），請簡化網格後再試")
+            for a, v in enumerate((x, y, z)):
+                if v < lo[a]:
+                    lo[a] = v
+                if v > hi[a]:
+                    hi[a] = v
     except ValueError:
         raise StlParseError("STL 內容格式錯誤")
-    if not verts:
-        raise StlParseError("STL 中沒有任何三角形")
-    return verts
 
-
-def stl_dimensions(data: bytes) -> tuple[float, float, float]:
-    """回傳模型外框尺寸 (X, Y, Z)，單位與檔案相同（通常為 mm）。"""
-    verts = _vertices(data)
-    if not verts:
+    if v_count < 3:
         raise StlParseError("STL 中沒有任何三角形")
-    xs, ys, zs = zip(*verts)
-    return (max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+    return (hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
 
 
 def scale_stl(data: bytes, factor: float) -> bytes:
-    """等比例縮放並輸出 binary STL。"""
-    verts = _vertices(data)
-    n = len(verts) // 3
+    """等比例縮放並輸出 binary STL，邊讀邊寫入 bytearray 以節省記憶體。"""
+    if _is_binary(data):
+        count = struct.unpack_from("<I", data, 80)[0]
+        if count == 0:
+            raise StlParseError("STL 中沒有任何三角形")
+        if count > MAX_TRIANGLES:
+            raise StlParseError(f"模型面數過多（{count} > 上限 {MAX_TRIANGLES}），請簡化網格後再試")
+        out = bytearray(b"CloudPrint scaled".ljust(80, b"\0"))
+        out += struct.pack("<I", count)
+        mv = memoryview(data)[84 : 84 + 50 * count]
+        for t in _TRI.iter_unpack(mv):
+            out += _TRI.pack(
+                0.0, 0.0, 0.0,
+                t[3] * factor, t[4] * factor, t[5] * factor,
+                t[6] * factor, t[7] * factor, t[8] * factor,
+                t[9] * factor, t[10] * factor, t[11] * factor,
+                0,
+            )
+        return bytes(out)
+
+    if data.lstrip()[:5].lower() != b"solid":
+        raise StlParseError("不是有效的 STL 檔案")
+
     out = bytearray(b"CloudPrint scaled".ljust(80, b"\0"))
-    out += struct.pack("<I", n)
-    for i in range(n):
-        a, b, c = verts[3 * i], verts[3 * i + 1], verts[3 * i + 2]
-        out += _TRI.pack(
-            0.0, 0.0, 0.0,
-            a[0] * factor, a[1] * factor, a[2] * factor,
-            b[0] * factor, b[1] * factor, b[2] * factor,
-            c[0] * factor, c[1] * factor, c[2] * factor,
-            0,
-        )
+    out += b"\x00\x00\x00\x00"  # 預留 count 欄位
+    tri_count = 0
+    tri_verts: list[tuple[float, float, float]] = []
+    try:
+        for m in _FLOAT_RE.finditer(data):
+            tri_verts.append((
+                float(m.group(1)) * factor,
+                float(m.group(2)) * factor,
+                float(m.group(3)) * factor,
+            ))
+            if len(tri_verts) == 3:
+                tri_count += 1
+                if tri_count > MAX_TRIANGLES:
+                    raise StlParseError(f"模型面數過多（超過上限 {MAX_TRIANGLES}），請簡化網格後再試")
+                a, b, c = tri_verts
+                out += _TRI.pack(
+                    0.0, 0.0, 0.0,
+                    a[0], a[1], a[2],
+                    b[0], b[1], b[2],
+                    c[0], c[1], c[2],
+                    0,
+                )
+                tri_verts.clear()
+    except ValueError:
+        raise StlParseError("STL 內容格式錯誤")
+
+    if tri_count == 0:
+        raise StlParseError("STL 中沒有任何三角形")
+    struct.pack_into("<I", out, 80, tri_count)
     return bytes(out)
