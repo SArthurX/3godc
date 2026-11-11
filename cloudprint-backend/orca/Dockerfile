@@ -21,8 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # 2. 下載官方 OrcaSlicer Linux AppImage 並解壓（避免 Docker 缺乏 FUSE 支援）
-ARG ORCA_VERSION=v2.5.0-alpha
-ARG ORCA_URL="https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.0-alpha/OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.0-alpha.AppImage"
+ARG ORCA_VERSION=v2.5.0
+ARG ORCA_URL="https://github.com/OrcaSlicer/OrcaSlicer/releases/download/${ORCA_VERSION}/OrcaSlicer_Linux_AppImage_Ubuntu2404_${ORCA_VERSION}.AppImage"
 
 WORKDIR /opt/orcaslicer
 RUN wget -q "$ORCA_URL" -O OrcaSlicer.AppImage \
