@@ -132,10 +132,9 @@ async def stream_telemetry():
             detail=f"即時遙測串流連線數已達上限 ({_MAX_SSE_CONNECTIONS})，請稍後再試或使用 Polling 端點。",
         )
 
-    _active_sse_connections += 1
-
     async def event_generator():
         global _active_sse_connections
+        _active_sse_connections += 1
         logger.info(f"📡 SSE 客戶端連線（當前活躍連線數: {_active_sse_connections}）")
         try:
             while True:
@@ -487,7 +486,9 @@ async def print_local(
 
     raw_mat, raw_ship, calculated_total = calculate_price(weight_g)
 
-    # 4. 驗證優惠碼（在開印前完整校驗，若無效立即 400 退出，絕不開印！）
+    all_existing = order_store.list_all(limit=500)
+
+    # 4. 驗證優惠碼（在開印前完整校驗，若無效或已使用過立即 400 退出，絕不開印！）
     discount_amount = 0
     applied_coupon: str | None = None
     if req.coupon_code:
@@ -497,6 +498,18 @@ async def print_local(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"無效或已過期的優惠碼: '{req.coupon_code}'",
             )
+        norm_phone = re.sub(r"\D", "", req.customer_phone or "")
+        if norm_phone:
+            for existing_order in all_existing:
+                if existing_order.get("status") in ("failed", "cancelled", "stopped"):
+                    continue
+                existing_phone = re.sub(r"\D", "", str((existing_order.get("customer") or {}).get("phone") or ""))
+                existing_coupon = (existing_order.get("pricing") or {}).get("coupon_code")
+                if existing_phone == norm_phone and existing_coupon == coupon.code:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"此手機號碼已使用過優惠碼 '{coupon.code}'，每組門號限折抵一次。",
+                    )
         discount_amount = coupon.discount
         applied_coupon = coupon.code
 
@@ -509,7 +522,6 @@ async def print_local(
     order_id = f"CP{now.strftime('%Y%m%d')}-{secrets.token_hex(3)}"
     access_token = secrets.token_urlsafe(24)
 
-    all_existing = order_store.list_all(limit=500)
     queue_position = sum(1 for o in all_existing if o.get("status") in ("queued", "printing")) + 1
     initial_status = "printing" if is_admin else "queued"
 

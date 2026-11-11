@@ -56,7 +56,9 @@ export async function handleBackendProxy(request, url, env, ctx) {
           backendData = await clonedResp.json()
         } catch (_) {}
         const orderId = backendData?.order_id || orderPayload.order_id || `CP${Date.now()}`
-        const jobId = orderPayload.job_id || ''
+        const jobId =
+          orderPayload.job_id ||
+          String(orderPayload.gcode_filename || backendData?.filename || '').replace(/\.gcode$/i, '')
         const matCost = backendData?.pricing?.material_cost ?? 80
         const shipCost = backendData?.pricing?.shipping_cost ?? 60
         const totalPrice = backendData?.pricing?.total_price ?? matCost + shipCost

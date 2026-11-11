@@ -274,29 +274,6 @@ async function handleFormSubmit(formData) {
   router.push(trackingUrl)
 }
 
-// 略過機台錯誤、僅建立展示訂單（容錯備用）
-function proceedOffline() {
-  if (!lastFormData.value) return
-  const orderId = generateOrderId()
-  const orderData = {
-    orderId,
-    id: orderId,
-    createdAt: new Date().toLocaleDateString('zh-TW', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    }),
-    status: 'queued',
-    progress: 0,
-    queuePosition: 1,
-    customer: lastFormData.value,
-    pricing: pricingData.value || {},
-  }
-  sessionStorage.setItem('cloudprint_order', JSON.stringify(orderData))
-  sessionStorage.setItem(`order_${orderId}`, JSON.stringify(orderData))
-  router.push(`/order/${orderId}`)
-}
-
 onMounted(() => {
   const stored = loadStoredPricing()
   if (!stored) {
@@ -561,14 +538,7 @@ onMounted(() => {
                   @click="handleFormSubmit(lastFormData)"
                   class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors cursor-pointer"
                 >
-                  重試連線
-                </button>
-                <button
-                  type="button"
-                  @click="proceedOffline"
-                  class="px-3 py-1.5 rounded text-warm-gray hover:text-charcoal underline underline-offset-2 transition-colors cursor-pointer ml-auto"
-                >
-                  略過並進入訂單追蹤
+                  重試送出訂單
                 </button>
               </div>
             </div>
