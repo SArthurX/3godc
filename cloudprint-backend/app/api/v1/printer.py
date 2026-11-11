@@ -22,7 +22,7 @@ from app.services.moonraker import moonraker, PrinterState
 from app.services.camera import camera_broadcaster
 from app.services.gcode_utils import scan_gcode_safety
 from app.services.orders import order_store
-from app.services.slicer import calculate_price, parse_gcode_metadata, slicer_service
+from app.services.slicer import calculate_price, parse_gcode_metadata, slicer_service, load_3mf_profile, SlicerProfileError
 from app.services.coupons import validate_coupon
 from app.config import settings
 
@@ -468,6 +468,15 @@ async def print_local(
     queue_position = sum(1 for o in all_existing if o.get("status") in ("queued", "printing")) + 1
     initial_status = "printing" if is_admin else "queued"
 
+    active_profile_id = None
+    active_config_hash = None
+    try:
+        active_prof = load_3mf_profile(None)
+        active_profile_id = active_prof.profile_id
+        active_config_hash = active_prof.config_hash
+    except SlicerProfileError:
+        pass
+
     order_record = {
         "id": order_id,
         "orderId": order_id,
@@ -479,6 +488,8 @@ async def print_local(
         "bed_target": bed_target,
         "filename": target_path.name,
         "gcode_filename": target_path.name,
+        "profile_id": active_profile_id,
+        "config_hash": active_config_hash,
         "created_at": now.isoformat(),
         "customer": {
             "name": req.customer_name or "本地用戶",
@@ -649,6 +660,21 @@ async def dispatch_next_print(
 
     actual_order_id = target_order.get("id") or target_order.get("orderId")
     gcode_filename = target_order.get("filename") or target_order.get("gcode_filename") or f"{actual_order_id}.gcode"
+
+    # 確認訂單記錄的切片設定檔與機台當前啟用的設定檔一致
+    try:
+        current_prof = load_3mf_profile(None)
+        order_prof_id = target_order.get("profile_id")
+        order_cfg_hash = target_order.get("config_hash")
+        if (order_prof_id and order_prof_id != current_prof.profile_id) or (
+            order_cfg_hash and order_cfg_hash != current_prof.config_hash
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="訂單切片設定檔與當前機台設定檔不一致，請重新切片後再試。",
+            )
+    except SlicerProfileError:
+        pass
 
     import tempfile
     tmp_dir = Path(tempfile.gettempdir()) / "cloudprint_jobs"

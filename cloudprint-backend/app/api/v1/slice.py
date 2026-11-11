@@ -102,7 +102,6 @@ async def slice_estimate(
     file: UploadFile = File(..., description="STL 3D 模型檔案（≤ 50MB）"),
     scale: float = Form(100, ge=1, le=1000, description="等比例縮放百分比"),
     orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
-    profile_id: str | None = Form(None, description="指定使用的 3MF 設定檔代號（未傳則使用明確設定之 active profile；未設定則報錯）"),
 ):
     """上傳 STL 檔案，執行 OrcaSlicer 切片試算。
 
@@ -201,9 +200,9 @@ async def slice_estimate(
                 detail={"error": "INVALID_3MF", "detail": f"3MF 格式錯誤或無法解析: {e}"},
             )
 
-    # ── 2.2 嚴格取得 3MF 設定檔（未指定且無預設 active profile 時立即報錯，絕不猜測）────
+    # ── 2.2 嚴格取得當前啟用的 3MF 設定檔（不接受客戶端指定其他機型設定檔）────
     try:
-        profile = load_3mf_profile(profile_id)
+        profile = load_3mf_profile(None)
     except SlicerProfileError as e:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -367,109 +366,21 @@ async def get_gcode(job_id: str):
     return FileResponse(path, media_type="text/plain")
 
 
-# ── 3MF 切片設定檔管理 API（供多機台/多線材小後台使用）──────
-
-
-class SetActiveProfileRequest(BaseModel):
-    profile_id: str = Field(..., min_length=1, max_length=64, description="要設為預設啟用的 3MF 設定檔 ID")
+# ── 3MF 切片設定檔查詢 API（唯讀，統一以版本庫 profiles/ 與部署為唯一來源）──────
 
 
 @router.get(
     "/slicer/profiles",
-    summary="列出所有 3MF 切片設定檔與當前啟用項目",
+    summary="列出所有 3MF 切片設定檔與當前啟用項目（管理員唯讀）",
     tags=["切片設定管理"],
 )
-async def list_slicer_profiles():
+async def list_slicer_profiles(
+    authorization: str | None = Header(None),
+):
     """回傳 profiles/ 目錄下所有已安裝的 .3mf 設定檔清單與當前明確指定的 active_profile_id。"""
+    _require_admin(authorization)
     active_id, profiles = profile_manager.list_profiles()
     return {
         "active_profile_id": active_id,
         "profiles": [p.to_dict(active_id=active_id) for p in profiles],
     }
-
-
-@router.put(
-    "/slicer/profiles/active",
-    summary="切換預設啟用的 3MF 切片設定檔",
-    tags=["切片設定管理"],
-)
-async def set_active_slicer_profile(
-    req: SetActiveProfileRequest,
-    authorization: str | None = Header(None),
-):
-    """指定當前預設使用的 3MF 設定檔（寫入 profiles/active.json，立即生效免重啟）。"""
-    _require_admin(authorization)
-    try:
-        prof = profile_manager.set_active_profile_id(req.profile_id)
-        return {
-            "success": True,
-            "active_profile_id": prof.profile_id,
-            "profile": prof.to_dict(active_id=prof.profile_id),
-        }
-    except SlicerProfileError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"error": e.code, "detail": str(e)},
-        )
-
-
-@router.post(
-    "/slicer/profiles",
-    summary="上傳新增或覆蓋 3MF 切片設定檔",
-    tags=["切片設定管理"],
-)
-async def upload_slicer_profile(
-    file: UploadFile = File(..., description="由 OrcaSlicer 匯出的 .3mf 專案設定檔"),
-    profile_id: str | None = Form(None, description="自訂設定檔 ID（未傳則取上傳檔名 stem）"),
-    set_active: bool = Form(False, description="上傳後是否立即設為預設啟用的設定檔"),
-    authorization: str | None = Header(None),
-):
-    """上傳 .3mf 切片設定檔，驗證內含合法 Metadata/project_settings.config 後存入 profiles/。"""
-    _require_admin(authorization)
-    raw = await file.read(10 * 1024 * 1024 + 1)
-    if len(raw) > 10 * 1024 * 1024:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="3MF 設定檔大小不可超過 10MB。",
-        )
-    target_id = (profile_id or "").strip() or Path(file.filename or "").stem
-    try:
-        prof = profile_manager.save_profile(raw, target_id, set_active=set_active)
-        active_id = profile_manager.get_active_profile_id()
-        return {
-            "success": True,
-            "active_profile_id": active_id,
-            "profile": prof.to_dict(active_id=active_id),
-        }
-    except SlicerProfileError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"error": e.code, "detail": str(e)},
-        )
-
-
-@router.delete(
-    "/slicer/profiles/{profile_id}",
-    summary="刪除指定的 3MF 切片設定檔",
-    tags=["切片設定管理"],
-)
-async def delete_slicer_profile(
-    profile_id: str,
-    authorization: str | None = Header(None),
-):
-    """刪除指定的 .3mf 設定檔（禁止刪除當前啟用中的設定檔）。"""
-    _require_admin(authorization)
-    try:
-        profile_manager.delete_profile(profile_id)
-        active_id, profiles = profile_manager.list_profiles()
-        return {
-            "success": True,
-            "deleted_profile_id": profile_id,
-            "active_profile_id": active_id,
-            "profiles": [p.to_dict(active_id=active_id) for p in profiles],
-        }
-    except SlicerProfileError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"error": e.code, "detail": str(e)},
-        )
