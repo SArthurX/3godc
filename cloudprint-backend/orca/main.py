@@ -282,6 +282,8 @@ def _extract_profile_meta_from_proj(proj: dict, profile_id: str, filename: str) 
     cli_cfg["type"] = "process"
     cli_cfg["name"] = process_name
     cli_cfg.pop("inherits", None)
+    cli_cfg["post_process"] = []
+    cli_cfg.pop("filename_format", None)
     cli_settings_json = json.dumps(cli_cfg, ensure_ascii=False).encode("utf-8")
 
     return {
@@ -437,18 +439,12 @@ async def slice_model(
     ensure_on_bed: bool = Form(True, description="確保模型底部貼齊熱床 Z=0"),
     enable_support: bool = Form(True, description="啟用自動支撐"),
     profile_id: str | None = Form(None, description="指定使用的 3MF 設定檔 ID（未傳則讀取 active profile；未設定則報錯）"),
-    profile_settings_json: str | None = Form(None, description="由主後端隨請求直傳之扁平化 3MF 設定 JSON（供小後台動態新增 3MF 免重建容器）"),
 ):
     cleanup_old_jobs(1800)
 
-    # 0. 嚴格解析 3MF 切片設定（絕不盲猜）
+    # 0. 嚴格解析內建 3MF 切片設定（絕不盲猜，且不接受呼叫端直接傳入任意設定 JSON）
     try:
-        if profile_settings_json:
-            proj = json.loads(profile_settings_json)
-            pid = _validate_profile_id(profile_id or "custom")
-            prof = _extract_profile_meta_from_proj(proj, pid, f"{pid}.3mf")
-        else:
-            prof = load_3mf_profile(profile_id)
+        prof = load_3mf_profile(profile_id)
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

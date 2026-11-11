@@ -209,6 +209,8 @@ def _parse_3mf_bytes(raw_3mf: bytes, profile_id: str, path: Path) -> ThreeMFProf
     cli_cfg["type"] = "process"
     cli_cfg["name"] = process_name
     cli_cfg.pop("inherits", None)
+    cli_cfg["post_process"] = []
+    cli_cfg.pop("filename_format", None)
     cli_settings_json = json.dumps(cli_cfg, ensure_ascii=False).encode("utf-8")
 
     return ThreeMFProfile(
@@ -707,8 +709,7 @@ class SlicerService:
         orientation: str = "original",
     ) -> SliceResult:
         """呼叫遠端 OrcaSlicer 雲端微服務執行切片（透過 Semaphore 限制並行防刷）。
-        同時將本機解析之 profile_id 與扁平化 profile_settings_json 傳送給遠端，
-        確保小後台新增或切換的 .3mf 設定檔在無狀態 Cloud Run 容器上也能即時生效。
+        僅傳遞 profile_id，由遠端服務載入容器內建的受信任 .3mf 設定檔。
         """
         async with self._remote_slice_semaphore:
             logger.info(
@@ -726,7 +727,6 @@ class SlicerService:
                         data = {
                             "orientation": orientation,
                             "profile_id": profile.profile_id,
-                            "profile_settings_json": profile.cli_settings_json.decode("utf-8"),
                         }
                         resp = await client.post(
                             settings.remote_slicer_url,
