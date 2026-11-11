@@ -162,6 +162,18 @@ async def stream_telemetry():
 # ── 管理員與攝影機存取授權校驗 ──────────────────────────
 
 
+def is_order_on_printer(order: dict, telemetry) -> bool:
+    """訂單必須是 printing，且機台當下正在印這張訂單的 G-code。"""
+    if order.get("status") != "printing":
+        return False
+    if telemetry.state not in (PrinterState.PRINTING, PrinterState.PAUSED):
+        return False
+    expected_name = order.get("gcode_filename") or order.get("filename")
+    if not expected_name:
+        return False
+    return Path(telemetry.filename or "").name == Path(expected_name).name
+
+
 def verify_admin_auth(authorization: str | None) -> bool:
     """
     檢查管理員 Bearer 憑證：
@@ -779,12 +791,14 @@ async def emergency_stop(
 
     # 權限驗證
     is_authorized = False
+    active_order = None
     if verify_admin_auth(authorization):
         is_authorized = True
     elif x_order_token:
         active_order = order_store.get_by_token(x_order_token)
-        if active_order and active_order.get("status") in ("printing", "queued"):
-            is_authorized = True
+        if active_order:
+            telemetry = await moonraker.get_telemetry()
+            is_authorized = is_order_on_printer(active_order, telemetry)
 
     if not is_authorized:
         raise HTTPException(
@@ -797,10 +811,14 @@ async def emergency_stop(
         return {"success": False, "message": "緊急停止訊號發送失敗"}
 
     # 觸發成功後，若有使用訂單 Token，將該訂單狀態更新為 stopped 避免權限永久有效
-    if x_order_token:
-        active_order = order_store.get_by_token(x_order_token)
-        if active_order and active_order.get("id"):
-            order_store.update(active_order["id"], {"status": "stopped"})
+    if active_order and active_order.get("id"):
+        order_store.update(
+            active_order["id"],
+            {
+                "status": "stopped",
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
 
     return {"success": True, "message": "已觸發緊急停止！機台加熱與運動已中止。"}
 
