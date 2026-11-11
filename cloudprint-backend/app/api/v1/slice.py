@@ -82,7 +82,13 @@ def _require_admin(authorization: str | None) -> None:
             detail="需要管理員授權憑證 (Authorization: Bearer <token>)",
         )
     parts = authorization.strip().split()
-    if len(parts) != 2 or parts[0].lower() != "bearer" or not secrets.compare_digest(parts[1], settings.admin_token):
+    if (
+        len(parts) != 2
+        or parts[0].lower() != "bearer"
+        or not secrets.compare_digest(
+            parts[1].encode("utf-8"), settings.admin_token.encode("utf-8")
+        )
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="管理員授權憑證無效。",

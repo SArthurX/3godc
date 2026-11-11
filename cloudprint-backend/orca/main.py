@@ -53,7 +53,9 @@ def verify_orca_auth(authorization: str | None = Header(None)):
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="授權格式錯誤，必須為 Bearer <token>",
             )
-        if not secrets.compare_digest(parts[1], ORCA_API_KEY):
+        if not secrets.compare_digest(
+            parts[1].encode("utf-8"), ORCA_API_KEY.encode("utf-8")
+        ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="無效的 API 密鑰",

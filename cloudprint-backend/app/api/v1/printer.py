@@ -185,7 +185,9 @@ def verify_admin_auth(authorization: str | None) -> bool:
         return False
     parts = authorization.strip().split()
     if len(parts) == 2 and parts[0].lower() == "bearer":
-        return secrets.compare_digest(parts[1], settings.admin_token)
+        return secrets.compare_digest(
+            parts[1].encode("utf-8"), settings.admin_token.encode("utf-8")
+        )
     return False
 
 

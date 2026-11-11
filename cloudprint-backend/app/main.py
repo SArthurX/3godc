@@ -195,7 +195,9 @@ async def verify_custom_header(request: Request, call_next):
             if auth_header and settings.admin_token:
                 parts = auth_header.strip().split()
                 if len(parts) == 2 and parts[0].lower() == "bearer":
-                    is_valid_admin = secrets.compare_digest(parts[1], settings.admin_token)
+                    is_valid_admin = secrets.compare_digest(
+                        parts[1].encode("utf-8"), settings.admin_token.encode("utf-8")
+                    )
 
             if client_header != "1" and not is_valid_admin:
                 return Response(
