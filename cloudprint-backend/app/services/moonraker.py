@@ -209,6 +209,15 @@ class MoonrakerClient:
                     timeout=60.0,
                 )
             resp.raise_for_status()
+            if print_immediately:
+                try:
+                    payload = resp.json()
+                    res = payload.get("result", payload) if isinstance(payload, dict) else {}
+                    if isinstance(res, dict) and res.get("print_started") is False:
+                        logger.warning(f"⚠️  Moonraker 已接收檔案但未啟動列印 (print_started=False): {gcode_path.name}")
+                        return False
+                except Exception:
+                    pass
             logger.info(f"✅  gcode 上傳成功: {gcode_path.name} (print_immediately={print_immediately})")
             return True
 

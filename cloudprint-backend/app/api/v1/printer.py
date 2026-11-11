@@ -355,6 +355,8 @@ from pydantic import BaseModel, Field
 # 嚴格比對可避免路徑穿越、萬用字元，以及誤印他人模型。
 _GCODE_NAME_RE = re.compile(r"^[0-9a-f]{12}\.gcode$")
 _MAX_R2_GCODE_BYTES = 100 * 1024 * 1024  # 100MB 上限
+_print_lock = asyncio.Lock()
+_PRINT_READY_STATES = (PrinterState.STANDBY, PrinterState.COMPLETE, PrinterState.CANCELLED)
 
 
 async def _resolve_or_download_gcode(safe_name: str) -> Path | None:
@@ -424,7 +426,6 @@ class PrintLocalRequest(BaseModel):
     shipping_store_name: str | None = Field(default="7-ELEVEN 門市")
     shipping_store_id: str | None = Field(default="")
     coupon_code: str | None = Field(default=None, description="可選折扣優惠碼（例如 WELCOME20）")
-    force: bool = Field(default=False, description="若機台處於列印中是否強制覆蓋啟動（僅限管理員）")
 
 
 @router.post(
@@ -434,29 +435,19 @@ class PrintLocalRequest(BaseModel):
 )
 async def print_local(
     req: PrintLocalRequest,
-    authorization: str | None = Header(None, description="管理員 Bearer 憑證（若使用 force=True 強制開印時必須）"),
+    authorization: str | None = Header(None, description="管理員 Bearer 憑證"),
 ):
     """
     階段一核心端點：
     將本地切片生成的 G-code 檔案上傳至 Ender 3 V3 KE (Moonraker) 並啟動列印。
 
     嚴格安全流程：
-    1. 檢查 force 權限（僅管理員允許強制覆蓋列印中機台）
-    2. 以 `{job_id}.gcode` 精確尋找 G-code（本地或 R2，絕不猜測或印最新檔）
-    3. G-code 安全掃描（防止 M112 急停、M81 斷電、M28 覆寫檔案等惡意注入）
-    4. 伺服器端解析克重與計價、核銷優惠碼（所有驗證在開印前完成！）
-    5. 檢查機台連線與當前狀態
-    6. 建立伺服器端不可篡改之訂單紀錄（由後端產生 high-entropy order_id 與 access_token）
-    7. 呼叫 Moonraker API 上傳並啟動列印（若啟動失敗則將訂單標記為 failed 並拋出異常）
-    8. 列印任務成功下發後，清理暫存 G-code
+    1. 以 `{job_id}.gcode` 精確尋找 G-code（本地或 R2，絕不猜測或印最新檔）
+    2. G-code 安全掃描（防止 M112 急停、M81 斷電、M28 覆寫檔案等惡意注入）
+    3. 伺服器端解析克重與計價、核銷優惠碼（所有驗證在開印前完成！）
+    4. 建立伺服器端不可篡改之訂單紀錄（由後端產生 high-entropy order_id 與 access_token）
+    5. 管理員直印時透過互斥鎖確認機台為待機狀態，再呼叫 Moonraker 上傳並啟動列印
     """
-    # 0. 權限檢查：若要求 force 強制覆蓋列印中的機台，必須具備管理員權限
-    if req.force and not verify_admin_auth(authorization):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="強制覆蓋當前列印任務 (force=True) 需要管理員授權憑證 (Authorization)。",
-        )
-
     # 1. 尋找 G-code 檔案（存放於 settings.gcode_path，不再寫入 /tmp）
     safe_name = req.gcode_filename
     if not _GCODE_NAME_RE.fullmatch(safe_name):
@@ -511,25 +502,7 @@ async def print_local(
 
     is_admin = verify_admin_auth(authorization)
 
-    # 5. 若為管理員直接直印，檢查機台連線與當前狀態（非管理員則進入排隊佇列，無需阻塞於硬體連線）
-    if is_admin:
-        telemetry = await moonraker.get_telemetry()
-        if not telemetry.is_connected:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="無法連線到列印機，請確認 Ender 3 V3 KE 已開機並連上區域網路。",
-            )
-
-        if telemetry.state == PrinterState.PRINTING and not req.force:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"機台目前正在列印中（進度: {round(telemetry.progress * 100, 1)}%）。"
-                    "請等待當前工作完成後再試。"
-                ),
-            )
-
-    # 6. 後端生成不可猜測的高熵值訂單序號與存取權杖（絕不採用前端指定 order_id）
+    # 5. 後端生成不可猜測的高熵值訂單序號與存取權杖（絕不採用前端指定 order_id）
     now = datetime.now(timezone.utc)
     order_id = f"CP{now.strftime('%Y%m%d')}-{secrets.token_hex(3)}"
     access_token = secrets.token_urlsafe(24)
@@ -582,16 +555,15 @@ async def print_local(
         },
     }
 
-    try:
-        order_store.create(order_record)
-    except ValueError as e:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(e),
-        )
-
     # 方案 A：一般訪客/顧客下單，建立排隊待審訂單 (queued)，不直接啟動實體印表機硬體！
     if not is_admin:
+        try:
+            order_store.create(order_record)
+        except ValueError as e:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(e),
+            )
         logger.info(f"📋 訂單 {order_id} 已成功加入排隊佇列 (排隊順位: 第 {queue_position} 位)")
         return {
             "success": True,
@@ -615,20 +587,42 @@ async def print_local(
             },
         }
 
-    # 7. 若為管理員授權呼叫，直接上傳檔案並啟動列印
-    upload_success = await moonraker.upload_gcode(str(target_path), print_immediately=True)
-    if not upload_success:
-        logger.warning("直接列印上傳失敗，嘗試分步啟動...")
-        step1 = await moonraker.upload_gcode(str(target_path), print_immediately=False)
-        step2 = await moonraker.start_print(target_path.name) if step1 else False
-        if not (step1 and step2):
-            order_record["status"] = "failed"
-            order_store.update(order_id, {"status": "failed"})
-            _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
+    # 6. 若為管理員授權呼叫，在互斥鎖內確認機台就緒、建立訂單、上傳檔案並啟動列印
+    async with _print_lock:
+        telemetry = await moonraker.get_telemetry()
+        if not telemetry.is_connected:
             raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台狀態。",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="無法連線到列印機，請確認 Ender 3 V3 KE 已開機並連上區域網路。",
             )
+
+        if telemetry.state not in _PRINT_READY_STATES:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"機台目前狀態為 '{telemetry.state.value}'（非待機空閒），無法啟動新列印工作。",
+            )
+
+        try:
+            order_store.create(order_record)
+        except ValueError as e:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(e),
+            )
+
+        upload_success = await moonraker.upload_gcode(str(target_path), print_immediately=True)
+        if not upload_success:
+            logger.warning("直接列印上傳失敗，嘗試分步啟動...")
+            step1 = await moonraker.upload_gcode(str(target_path), print_immediately=False)
+            step2 = await moonraker.start_print(target_path.name) if step1 else False
+            if not (step1 and step2):
+                order_record["status"] = "failed"
+                order_store.update(order_id, {"status": "failed"})
+                _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台狀態。",
+                )
 
     _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
 
@@ -659,7 +653,6 @@ async def print_local(
 
 class DispatchNextRequest(BaseModel):
     order_id: str | None = Field(default=None, description="指定訂單編號（選填），未指定則以 FIFO 佇列自動取下一筆")
-    force: bool = Field(default=False, description="若機台目前非空閒是否強制開印")
 
 
 @router.post(
@@ -676,7 +669,7 @@ async def dispatch_next_print(
     管理員於後台或透過 API 觸發開印下一批排隊訂單。
     嚴格權限與狀態檢查：
     1. 驗證管理員 Bearer Token
-    2. 檢查機台當前狀態（若非空閒且未帶 force 則拒絕）
+    2. 在互斥鎖內檢查機台當前狀態（僅允許 standby/complete/cancelled 開印）
     3. 從 order_store 提取最早排隊的 queued 訂單（或指定 order_id）
     4. 檢索 G-code 檔案並進行安全掃描
     5. 下發至 Moonraker 上傳並啟動列印
@@ -688,105 +681,110 @@ async def dispatch_next_print(
             detail="調度開印端點需要管理員授權憑證 (Authorization: Bearer <token>)。",
         )
 
-    force = req.force if req else False
     target_order_id = req.order_id if req else None
 
-    # 1. 檢查機台連線與當前狀態
-    telemetry = await moonraker.get_telemetry()
-    if telemetry.state == PrinterState.PRINTING and not force:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"機台目前正在列印中（進度 {round(telemetry.progress * 100, 1)}%），無法調度新任務。如需強制開印請帶入 force=True。",
-        )
-
-    # 2. 獲取排隊中訂單
-    all_orders = order_store.list_all(limit=500)
-    queued_orders = [o for o in all_orders if o.get("status") == "queued"]
-    # 依建立時間正序排列 (FIFO)
-    queued_orders.sort(key=lambda x: x.get("created_at", ""))
-
-    target_order = None
-    if target_order_id:
-        for o in queued_orders:
-            if o.get("id") == target_order_id or o.get("orderId") == target_order_id:
-                target_order = o
-                break
-        if not target_order:
-            existing = order_store.get(target_order_id)
-            if not existing:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到指定的訂單紀錄: {target_order_id}")
+    async with _print_lock:
+        # 1. 檢查機台連線與當前狀態
+        telemetry = await moonraker.get_telemetry()
+        if not telemetry.is_connected:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"訂單 {target_order_id} 當前狀態為 '{existing.get('status')}'，非排隊中 (queued) 狀態，無法調度開印。",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="無法連線到列印機，請確認機台已開機並連上網路。",
             )
-    else:
-        if queued_orders:
-            target_order = queued_orders[0]
-
-    if not target_order:
-        return {
-            "success": False,
-            "dispatched": False,
-            "message": "目前排隊佇列中無待印訂單 (Queue is empty)。",
-            "remaining_queue_count": 0,
-        }
-
-    actual_order_id = target_order.get("id") or target_order.get("orderId")
-    gcode_filename = target_order.get("filename") or target_order.get("gcode_filename") or f"{actual_order_id}.gcode"
-
-    # 確認訂單記錄的切片設定檔與機台當前啟用的設定檔一致
-    try:
-        current_prof = load_3mf_profile(None)
-        order_prof_id = target_order.get("profile_id")
-        order_cfg_hash = target_order.get("config_hash")
-        if (order_prof_id and order_prof_id != current_prof.profile_id) or (
-            order_cfg_hash and order_cfg_hash != current_prof.config_hash
-        ):
+        if telemetry.state not in _PRINT_READY_STATES:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="訂單切片設定檔與當前機台設定檔不一致，請重新切片後再試。",
+                detail=f"機台目前狀態為 '{telemetry.state.value}'（非空閒就緒狀態），無法調度新任務。",
             )
-    except SlicerProfileError:
-        pass
 
-    target_path = await _resolve_or_download_gcode(gcode_filename)
-    if not target_path or not target_path.exists():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"找不到訂單 {actual_order_id} 對應之 G-code 切片檔案 ({gcode_filename})，請確認切片產物是否存在。",
-        )
+        # 2. 獲取排隊中訂單
+        all_orders = order_store.list_all(limit=500)
+        queued_orders = [o for o in all_orders if o.get("status") == "queued"]
+        # 依建立時間正序排列 (FIFO)
+        queued_orders.sort(key=lambda x: x.get("created_at", ""))
 
-    # 3. G-code 安全掃描
-    is_safe, error_msg = scan_gcode_safety(target_path)
-    if not is_safe:
-        order_store.update(actual_order_id, {"status": "failed", "error_message": error_msg})
-        _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"G-code 安全掃描未通過: {error_msg}",
-        )
+        target_order = None
+        if target_order_id:
+            for o in queued_orders:
+                if o.get("id") == target_order_id or o.get("orderId") == target_order_id:
+                    target_order = o
+                    break
+            if not target_order:
+                existing = order_store.get(target_order_id)
+                if not existing:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到指定的訂單紀錄: {target_order_id}")
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"訂單 {target_order_id} 當前狀態為 '{existing.get('status')}'，非排隊中 (queued) 狀態，無法調度開印。",
+                )
+        else:
+            if queued_orders:
+                target_order = queued_orders[0]
 
-    # 4. 上傳並開印
-    upload_success = await moonraker.upload_gcode(str(target_path), print_immediately=True)
-    if not upload_success:
-        step1 = await moonraker.upload_gcode(str(target_path), print_immediately=False)
-        step2 = await moonraker.start_print(target_path.name) if step1 else False
-        if not (step1 and step2):
-            order_store.update(actual_order_id, {"status": "failed"})
+        if not target_order:
+            return {
+                "success": False,
+                "dispatched": False,
+                "message": "目前排隊佇列中無待印訂單 (Queue is empty)。",
+                "remaining_queue_count": 0,
+            }
+
+        actual_order_id = target_order.get("id") or target_order.get("orderId")
+        gcode_filename = target_order.get("filename") or target_order.get("gcode_filename") or f"{actual_order_id}.gcode"
+
+        # 確認訂單記錄的切片設定檔與機台當前啟用的設定檔一致
+        try:
+            current_prof = load_3mf_profile(None)
+            order_prof_id = target_order.get("profile_id")
+            order_cfg_hash = target_order.get("config_hash")
+            if (order_prof_id and order_prof_id != current_prof.profile_id) or (
+                order_cfg_hash and order_cfg_hash != current_prof.config_hash
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="訂單切片設定檔與當前機台設定檔不一致，請重新切片後再試。",
+                )
+        except SlicerProfileError:
+            pass
+
+        target_path = await _resolve_or_download_gcode(gcode_filename)
+        if not target_path or not target_path.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"找不到訂單 {actual_order_id} 對應之 G-code 切片檔案 ({gcode_filename})，請確認切片產物是否存在。",
+            )
+
+        # 3. G-code 安全掃描
+        is_safe, error_msg = scan_gcode_safety(target_path)
+        if not is_safe:
+            order_store.update(actual_order_id, {"status": "failed", "error_message": error_msg})
             _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
             raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台連線。",
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"G-code 安全掃描未通過: {error_msg}",
             )
 
-    # 5. 更新訂單狀態為 printing 並清理本地暫存 G-code（若無其他排隊訂單共用）
-    order_store.update(actual_order_id, {
-        "status": "printing",
-        "started_at": datetime.now(timezone.utc).isoformat(),
-    })
-    _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
+        # 4. 上傳並開印
+        upload_success = await moonraker.upload_gcode(str(target_path), print_immediately=True)
+        if not upload_success:
+            step1 = await moonraker.upload_gcode(str(target_path), print_immediately=False)
+            step2 = await moonraker.start_print(target_path.name) if step1 else False
+            if not (step1 and step2):
+                order_store.update(actual_order_id, {"status": "failed"})
+                _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台連線。",
+                )
 
-    remaining_count = len([o for o in queued_orders if (o.get("id") or o.get("orderId")) != actual_order_id])
+        # 5. 更新訂單狀態為 printing 並清理本地暫存 G-code（若無其他排隊訂單共用）
+        order_store.update(actual_order_id, {
+            "status": "printing",
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        })
+        _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
+
+        remaining_count = len([o for o in queued_orders if (o.get("id") or o.get("orderId")) != actual_order_id])
 
     logger.info(f"🚀 管理員已成功下發開印訂單: {actual_order_id} (檔案: {target_path.name})")
 
