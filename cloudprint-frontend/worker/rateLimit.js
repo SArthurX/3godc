@@ -51,46 +51,44 @@ export async function checkAndRecordSliceQuota(request, env, ctx) {
       const hourKey = `h:${Math.floor(now / 3600000)}`
       const dayKey = `d:${Math.floor(now / 86400000)}`
 
-      const { results } = await env.DB.prepare(
-        'SELECT window_key, hits FROM slice_rate_limits WHERE ip = ? AND window_key IN (?, ?, ?)'
-      )
-        .bind(clientIp, minKey, hourKey, dayKey)
-        .all()
-
-      const counts = {}
-      for (const r of results || []) {
-        counts[r.window_key] = Number(r.hits || 0)
-      }
-
-      if ((counts[minKey] || 0) >= maxPerMin) {
-        return { allowed: false, detail: `切片操作過於頻繁（每分鐘上限 ${maxPerMin} 次），請稍候一分鐘再試。` }
-      }
-      if ((counts[hourKey] || 0) >= maxPerHour) {
-        return { allowed: false, detail: `您本小時的免費即時切片次數已達上限（${maxPerHour} 次），請稍後再試或直接聯繫我們。` }
-      }
-      if ((counts[dayKey] || 0) >= maxPerDay) {
-        return { allowed: false, detail: `您今日的免費即時切片次數已達上限（${maxPerDay} 次），如有大量印製報價需求歡迎直接聯絡我們。` }
-      }
-
       const upsertStmt = env.DB.prepare(`
         INSERT INTO slice_rate_limits (ip, window_key, hits, updated_at)
         VALUES (?, ?, 1, ?)
         ON CONFLICT(ip, window_key) DO UPDATE SET hits = hits + 1, updated_at = excluded.updated_at
+        RETURNING window_key, hits
       `)
-      const recordTask = async () => {
-        try {
-          await env.DB.batch([
-            upsertStmt.bind(clientIp, minKey, now),
-            upsertStmt.bind(clientIp, hourKey, now),
-            upsertStmt.bind(clientIp, dayKey, now),
-            env.DB.prepare('DELETE FROM slice_rate_limits WHERE updated_at < ?').bind(now - 90000000),
-          ])
-        } catch (e) {
-          console.warn('[D1 RateLimit Update Warning]:', e)
+
+      const batchResults = await env.DB.batch([
+        upsertStmt.bind(clientIp, minKey, now),
+        upsertStmt.bind(clientIp, hourKey, now),
+        upsertStmt.bind(clientIp, dayKey, now),
+      ])
+
+      const counts = {}
+      for (const res of batchResults || []) {
+        for (const r of res?.results || []) {
+          counts[r.window_key] = Number(r.hits || 0)
         }
       }
-      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(recordTask())
-      else await recordTask()
+
+      const cleanupTask = async () => {
+        try {
+          await env.DB.prepare('DELETE FROM slice_rate_limits WHERE updated_at < ?').bind(now - 90000000).run()
+        } catch (e) {
+          console.warn('[D1 RateLimit Cleanup Warning]:', e)
+        }
+      }
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(cleanupTask())
+
+      if ((counts[minKey] || 0) > maxPerMin) {
+        return { allowed: false, detail: `切片操作過於頻繁（每分鐘上限 ${maxPerMin} 次），請稍候一分鐘再試。` }
+      }
+      if ((counts[hourKey] || 0) > maxPerHour) {
+        return { allowed: false, detail: `您本小時的免費即時切片次數已達上限（${maxPerHour} 次），請稍後再試或直接聯繫我們。` }
+      }
+      if ((counts[dayKey] || 0) > maxPerDay) {
+        return { allowed: false, detail: `您今日的免費即時切片次數已達上限（${maxPerDay} 次），如有大量印製報價需求歡迎直接聯絡我們。` }
+      }
     } catch (err) {
       console.warn('[D1 RateLimit Check Warning]:', err)
     }

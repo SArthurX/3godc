@@ -10,6 +10,7 @@ import hashlib
 import logging
 import re
 import secrets
+import time
 import uuid
 from pathlib import Path
 
@@ -42,6 +43,30 @@ BUILD_VOLUME = (220.0, 220.0, 240.0)
 
 # 限制同一時間最多處理 1 個模型的記憶體解析與縮放，防止樹莓派 512MB RAM OOM
 _parse_semaphore = asyncio.Semaphore(1)
+_slice_ip_history: dict[str, list[float]] = {}
+
+
+def _check_slice_rate_limit(request: Request) -> None:
+    client_ip = (
+        request.headers.get("cf-connecting-ip")
+        or (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
+    now = time.monotonic()
+    history = [ts for ts in _slice_ip_history.get(client_ip, []) if now - ts < 3600.0]
+    min_hits = sum(1 for ts in history if now - ts < 60.0)
+    if min_hits >= 5 or len(history) >= 15:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "error": "RATE_LIMITED",
+                "detail": "切片請求過於頻繁，請稍候再試。",
+            },
+        )
+    if len(_slice_ip_history) > 1000 and client_ip not in _slice_ip_history:
+        _slice_ip_history.pop(next(iter(_slice_ip_history)), None)
+    history.append(now)
+    _slice_ip_history[client_ip] = history
 
 
 def _require_admin(authorization: str | None) -> None:
@@ -117,7 +142,8 @@ async def slice_estimate(
     5. 解析 gcode，計算報價
     6. 回傳 SliceEstimateResponse
     """
-    # ── 0. 檢查 Content-Length 標頭 ────────────
+    # ── 0. 檢查單 IP 切片速率限制與 Content-Length 標頭 ──
+    _check_slice_rate_limit(request)
     cl_header = request.headers.get("content-length")
     if cl_header and cl_header.isdigit():
         if int(cl_header) > settings.max_upload_bytes:

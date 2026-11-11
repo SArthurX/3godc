@@ -85,27 +85,7 @@ export async function handleSliceEstimate(request, env, ctx) {
       jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
     }
 
-    // 3.2 背景永久儲存原始 STL/3MF 模型至 R2（去重存儲）
-    if (env.R2_STORAGE) {
-      runBackground(ctx, async () => {
-        try {
-          const ext = filename.toLowerCase().endsWith('.3mf') ? '3mf' : 'stl'
-          const stlKey = `models/${contentHash}.${ext}`
-          const exists = await env.R2_STORAGE.head(stlKey)
-          if (!exists) {
-            await env.R2_STORAGE.put(stlKey, fileBuffer, {
-              httpMetadata: { contentType: 'application/octet-stream' },
-              customMetadata: { originalFilename: encodeURIComponent(filename) },
-            })
-            console.log(`[R2] 原始模型 ${stlKey} 已成功保存至 R2`)
-          }
-        } catch (err) {
-          console.warn('[R2 STL Save Error]:', err)
-        }
-      })
-    }
-
-    // 3.3 優先查 Cloudflare D1 快取（僅在已取得有效 configHash 時查詢）
+    // 3.2 優先查 Cloudflare D1 快取（僅在已取得有效 configHash 時查詢）
     if (jobId && env.DB) {
       try {
         const row = await env.DB.prepare('SELECT * FROM slice_cache WHERE job_id = ?').bind(jobId).first()
@@ -133,7 +113,7 @@ export async function handleSliceEstimate(request, env, ctx) {
       }
     }
 
-    // 3.3b 次查 R2 Metadata 快取
+    // 3.2b 次查 R2 Metadata 快取
     if (jobId && env.R2_STORAGE) {
       const existing = await env.R2_STORAGE.head(`gcodes/${jobId}.gcode`)
       if (existing && existing.customMetadata?.weightG) {
@@ -167,14 +147,14 @@ export async function handleSliceEstimate(request, env, ctx) {
       }
     }
 
-    // 3.4 未命中快取：先執行 IP 切片配額防護，通過後才呼叫 Cloud Run 切片微服務
-    if (!env.REMOTE_SLICER_URL) {
-      return handleBackendProxy(buildFallbackRequest(request, formData), new URL(request.url), env, ctx)
-    }
-
+    // 3.3 未命中快取：先執行 IP 切片配額防護（無論走 Cloud Run 或降級樹莓派皆須受配額限制）
     const quota = await checkAndRecordSliceQuota(request, env, ctx)
     if (!quota.allowed) {
       return jsonResponse({ error: 'RATE_LIMITED', detail: quota.detail }, 429)
+    }
+
+    if (!env.REMOTE_SLICER_URL) {
+      return handleBackendProxy(buildFallbackRequest(request, formData), new URL(request.url), env, ctx)
     }
 
     const sliceFormData = new FormData()
@@ -194,6 +174,14 @@ export async function handleSliceEstimate(request, env, ctx) {
     })
 
     if (!sliceResp.ok) {
+      // 4xx 為模型格式錯誤、超尺寸或無效參數，直接回傳客戶端，絕不降級打到樹莓派
+      if (sliceResp.status >= 400 && sliceResp.status < 500) {
+        let errBody = { error: 'SLICE_REJECTED', detail: '模型格式或切片參數無效' }
+        try {
+          errBody = await sliceResp.json()
+        } catch (_) {}
+        return jsonResponse(errBody, sliceResp.status)
+      }
       return handleBackendProxy(buildFallbackRequest(request, formData), new URL(request.url), env, ctx)
     }
 
@@ -207,6 +195,26 @@ export async function handleSliceEstimate(request, env, ctx) {
       const effectiveHash = configHash || sliceData.job_id || 'dynamic'
       const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${scale}_${orientation}_${effectiveHash}`)
       jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
+    }
+
+    // 3.4 僅在通過配額檢查且切片成功後，背景儲存原始 STL/3MF 模型至 R2（去重存儲）
+    if (env.R2_STORAGE) {
+      runBackground(ctx, async () => {
+        try {
+          const ext = filename.toLowerCase().endsWith('.3mf') ? '3mf' : 'stl'
+          const stlKey = `models/${contentHash}.${ext}`
+          const exists = await env.R2_STORAGE.head(stlKey)
+          if (!exists) {
+            await env.R2_STORAGE.put(stlKey, fileBuffer, {
+              httpMetadata: { contentType: 'application/octet-stream' },
+              customMetadata: { originalFilename: encodeURIComponent(filename) },
+            })
+            console.log(`[R2] 原始模型 ${stlKey} 已成功保存至 R2`)
+          }
+        } catch (err) {
+          console.warn('[R2 STL Save Error]:', err)
+        }
+      })
     }
     const weightG = Math.round(Number(sliceData.model_weight_g || 0) * 100) / 100
     const timeSec = Number(sliceData.estimated_print_time_sec || 0)
