@@ -62,10 +62,12 @@ export async function handleOrderQuery(request, url, env) {
     }
 
     const row = await env.DB.prepare('SELECT * FROM orders WHERE order_id = ?').bind(orderId).first()
-    if (!row) return null
+    if (!row) {
+      return jsonResponse({ detail: '找不到指定的訂單紀錄，或驗證資訊不相符。' }, 404)
+    }
 
     // 驗證 access_token 或電話
-    const reqToken = url.searchParams.get('token')
+    const reqToken = request.headers.get('x-order-token') || url.searchParams.get('token')
     const reqPhone = url.searchParams.get('phone')?.replace(/\D/g, '')
     let rawData = {}
     try {
@@ -77,13 +79,10 @@ export async function handleOrderQuery(request, url, env) {
 
     const tokenMatch = reqToken && expectedToken && safeCompare(reqToken, expectedToken)
     const phoneMatch =
-      reqPhone && storedPhone && (reqPhone === storedPhone || (reqPhone.length >= 3 && storedPhone.endsWith(reqPhone)))
+      reqPhone && storedPhone && reqPhone.length >= 8 && (reqPhone === storedPhone || storedPhone.endsWith(reqPhone))
 
     if (!tokenMatch && !phoneMatch) {
-      return jsonResponse(
-        { detail: '查詢此訂單詳情需提供專屬存取權杖 (access_token) 或訂單編號搭配登記電話末三碼驗證。' },
-        403
-      )
+      return jsonResponse({ detail: '找不到指定的訂單紀錄，或驗證資訊不相符。' }, 404)
     }
 
     return jsonResponse({
