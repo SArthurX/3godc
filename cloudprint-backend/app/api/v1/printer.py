@@ -354,6 +354,60 @@ from pydantic import BaseModel, Field
 # G-code 檔名必須是切片產物 `{job_id}.gcode`（job_id 為 12 碼小寫十六進位）。
 # 嚴格比對可避免路徑穿越、萬用字元，以及誤印他人模型。
 _GCODE_NAME_RE = re.compile(r"^[0-9a-f]{12}\.gcode$")
+_MAX_R2_GCODE_BYTES = 100 * 1024 * 1024  # 100MB 上限
+
+
+async def _resolve_or_download_gcode(safe_name: str) -> Path | None:
+    """從 settings.gcode_path 尋找 G-code；若無則以串流方式從 R2 下載（上限 100MB），不再寫入 /tmp。"""
+    if not _GCODE_NAME_RE.fullmatch(safe_name):
+        return None
+
+    gcode_dir = settings.gcode_path
+    gcode_dir.mkdir(parents=True, exist_ok=True)
+    target = gcode_dir / safe_name
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+
+    if settings.r2_public_domain:
+        r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{safe_name}"
+        tmp_part = gcode_dir / f"{safe_name}.part.{secrets.token_hex(4)}"
+        try:
+            import httpx
+            total = 0
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                async with client.stream("GET", r2_url, follow_redirects=False) as resp:
+                    if resp.status_code != 200:
+                        return None
+                    with open(tmp_part, "wb") as f:
+                        async for chunk in resp.aiter_bytes(256 * 1024):
+                            total += len(chunk)
+                            if total > _MAX_R2_GCODE_BYTES:
+                                raise ValueError("R2 G-code 超過 100MB 上限")
+                            f.write(chunk)
+            if total > 0:
+                tmp_part.replace(target)
+                logger.info(f"📥 已從 Cloudflare R2 串流下載 G-code 至 SD 卡: {safe_name} ({total / 1024:.1f} KB)")
+                return target
+        except Exception as e:
+            logger.warning(f"從 R2 下載 G-code 失敗: {e}")
+        finally:
+            tmp_part.unlink(missing_ok=True)
+
+    return None
+
+
+def _cleanup_gcode_if_unreferenced(gcode_filename: str, exclude_order_id: str | None = None) -> None:
+    """當訂單開印完成下發或失敗時，若無其他 queued 訂單引用同一份 G-code，則刪除本地檔案釋放空間。"""
+    for o in order_store.list_all(limit=500):
+        oid = o.get("id") or o.get("orderId")
+        if exclude_order_id and oid == exclude_order_id:
+            continue
+        if o.get("status") == "queued" and (o.get("gcode_filename") or o.get("filename")) == gcode_filename:
+            return
+    try:
+        (settings.gcode_path / gcode_filename).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class PrintLocalRequest(BaseModel):
@@ -403,14 +457,7 @@ async def print_local(
             detail="強制覆蓋當前列印任務 (force=True) 需要管理員授權憑證 (Authorization)。",
         )
 
-    import tempfile
-    tmp_dir = Path(tempfile.gettempdir()) / "cloudprint_jobs"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-
-    gcode_dir = settings.gcode_path
-    target_path: Path | None = None
-
-    # 1. 尋找 G-code 檔案
+    # 1. 尋找 G-code 檔案（存放於 settings.gcode_path，不再寫入 /tmp）
     safe_name = req.gcode_filename
     if not _GCODE_NAME_RE.fullmatch(safe_name):
         raise HTTPException(
@@ -418,24 +465,7 @@ async def print_local(
             detail="切片檔案檔名格式無效，請重新切片後再試。",
         )
 
-    if (tmp_dir / safe_name).is_file():
-        target_path = tmp_dir / safe_name
-    elif (gcode_dir / safe_name).is_file():
-        target_path = gcode_dir / safe_name
-    elif settings.r2_public_domain:
-        r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{safe_name}"
-        try:
-            import httpx
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                r2_resp = await client.get(r2_url)
-                if r2_resp.status_code == 200:
-                    candidate = tmp_dir / safe_name
-                    candidate.write_bytes(r2_resp.content)
-                    target_path = candidate
-                    logger.info(f"📥 已從 Cloudflare R2 即時抓取 G-code 至記憶體 (/tmp): {safe_name} ({len(r2_resp.content)/1024:.1f} KB)")
-        except Exception as e:
-            logger.warning(f"從 R2 下載 G-code 失敗: {e}")
-
+    target_path = await _resolve_or_download_gcode(safe_name)
     if not target_path or not target_path.exists():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -446,6 +476,7 @@ async def print_local(
     is_safe, scan_err = scan_gcode_safety(target_path)
     if not is_safe:
         logger.error(f"🚨 阻擋危險 G-code 上傳: {scan_err}")
+        _cleanup_gcode_if_unreferenced(safe_name)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"G-code 包含非法或危險指令，已拒絕發送至機台: {scan_err}",
@@ -593,10 +624,13 @@ async def print_local(
         if not (step1 and step2):
             order_record["status"] = "failed"
             order_store.update(order_id, {"status": "failed"})
+            _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台狀態。",
             )
+
+    _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
 
     return {
         "success": True,
@@ -715,29 +749,7 @@ async def dispatch_next_print(
     except SlicerProfileError:
         pass
 
-    import tempfile
-    tmp_dir = Path(tempfile.gettempdir()) / "cloudprint_jobs"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    gcode_dir = settings.gcode_path
-
-    target_path: Path | None = None
-    if (tmp_dir / gcode_filename).is_file():
-        target_path = tmp_dir / gcode_filename
-    elif (gcode_dir / gcode_filename).is_file():
-        target_path = gcode_dir / gcode_filename
-    elif settings.r2_public_domain:
-        r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{gcode_filename}"
-        try:
-            import httpx
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                r2_resp = await client.get(r2_url)
-                if r2_resp.status_code == 200:
-                    candidate = tmp_dir / gcode_filename
-                    candidate.write_bytes(r2_resp.content)
-                    target_path = candidate
-        except Exception as e:
-            logger.warning(f"從 R2 下載 G-code 失敗: {e}")
-
+    target_path = await _resolve_or_download_gcode(gcode_filename)
     if not target_path or not target_path.exists():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -748,6 +760,7 @@ async def dispatch_next_print(
     is_safe, error_msg = scan_gcode_safety(target_path)
     if not is_safe:
         order_store.update(actual_order_id, {"status": "failed", "error_message": error_msg})
+        _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"G-code 安全掃描未通過: {error_msg}",
@@ -760,16 +773,18 @@ async def dispatch_next_print(
         step2 = await moonraker.start_print(target_path.name) if step1 else False
         if not (step1 and step2):
             order_store.update(actual_order_id, {"status": "failed"})
+            _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台連線。",
             )
 
-    # 5. 更新訂單狀態為 printing
+    # 5. 更新訂單狀態為 printing 並清理本地暫存 G-code（若無其他排隊訂單共用）
     order_store.update(actual_order_id, {
         "status": "printing",
         "started_at": datetime.now(timezone.utc).isoformat(),
     })
+    _cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
 
     remaining_count = len([o for o in queued_orders if (o.get("id") or o.get("orderId")) != actual_order_id])
 
