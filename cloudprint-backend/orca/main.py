@@ -8,6 +8,7 @@ OrcaSlicer Cloud Slicing Microservice
 import asyncio
 import io
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -26,7 +27,14 @@ from pydantic import BaseModel
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(message)s")
 logger = logging.getLogger("orca-service")
 
-app = FastAPI(title="OrcaSlicer Cloud Service", version="1.0.0")
+_ENABLE_DOCS = os.getenv("ENABLE_DOCS", "").lower() == "true"
+app = FastAPI(
+    title="OrcaSlicer Cloud Service",
+    version="1.0.0",
+    docs_url="/docs" if _ENABLE_DOCS else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if _ENABLE_DOCS else None,
+)
 
 PROFILES_DIR = Path(os.getenv("ORCA_PROFILES_DIR", str(Path(__file__).parent / "profiles")))
 ACTIVE_CONFIG_FILE = PROFILES_DIR / "active.json"
@@ -36,30 +44,36 @@ ORCA_BIN = os.getenv("ORCA_BIN", "/usr/local/bin/orca-slicer")
 JOBS_DIR = Path(os.getenv("JOBS_DIR", "/tmp/orca_jobs"))
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
-ORCA_API_KEY = os.getenv("ORCA_API_KEY", "")
+ORCA_API_KEY = os.getenv("ORCA_API_KEY", "").strip()
+_JOB_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+_slice_semaphore = asyncio.Semaphore(1)
 
 
 def verify_orca_auth(authorization: str | None = Header(None)):
-    """若設定了 ORCA_API_KEY，強制驗證 Bearer Token 防止未授權呼叫。"""
-    if ORCA_API_KEY:
-        if not authorization:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="缺少授權憑證 (Authorization: Bearer <key>)",
-            )
-        parts = authorization.strip().split()
-        if len(parts) != 2 or parts[0].lower() != "bearer":
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="授權格式錯誤，必須為 Bearer <token>",
-            )
-        if not secrets.compare_digest(
-            parts[1].encode("utf-8"), ORCA_API_KEY.encode("utf-8")
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="無效的 API 密鑰",
-            )
+    """強制要求設定並驗證 ORCA_API_KEY Bearer Token，防止未授權公網呼叫。"""
+    if not ORCA_API_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="服務尚未設定 ORCA_API_KEY，拒絕未保護存取",
+        )
+    if not authorization:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="缺少授權憑證 (Authorization: Bearer <key>)",
+        )
+    parts = authorization.strip().split()
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="授權格式錯誤，必須為 Bearer <token>",
+        )
+    if not secrets.compare_digest(
+        parts[1].encode("utf-8"), ORCA_API_KEY.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="無效的 API 密鑰",
+        )
 
 
 def cleanup_old_jobs(max_age_sec: int = 1800):
@@ -356,8 +370,6 @@ def root():
         "status": "ok",
         "service": "OrcaSlicer Cloud Microservice",
         "health": "/health",
-        "profiles": "/profiles",
-        "docs": "/docs",
     }
 
 
@@ -388,7 +400,7 @@ def health():
         )
 
 
-@app.get("/config-hash")
+@app.get("/config-hash", dependencies=[Depends(verify_orca_auth)])
 def get_config_hash(profile_id: str | None = None):
     try:
         prof = load_3mf_profile(profile_id)
@@ -404,7 +416,7 @@ def get_config_hash(profile_id: str | None = None):
     }
 
 
-@app.get("/profiles")
+@app.get("/profiles", dependencies=[Depends(verify_orca_auth)])
 def list_profiles():
     active_id = get_active_profile_id()
     items = []
@@ -453,11 +465,11 @@ async def slice_model(
             detail=f"3MF 切片設定檔錯誤: {e}",
         )
 
-    # 1. 驗證縮放範圍 (1% - 1000%)
-    if scale < 1.0 or scale > 1000.0:
+    # 1. 驗證縮放範圍 (1% - 1000%，並阻擋 NaN / Inf)
+    if not math.isfinite(scale) or scale < 1.0 or scale > 1000.0:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="縮放比例 scale 必須介於 1.0% 至 1000.0% 之間",
+            detail="縮放比例 scale 必須為介於 1.0% 至 1000.0% 之間的有效數值",
         )
 
     job_id = uuid.uuid4().hex[:12]
@@ -554,19 +566,20 @@ async def slice_model(
 
         logger.info(f"[{job_id}] 執行切片: {' '.join(cmd)}")
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=str(work_dir.resolve()),
-        )
+        async with _slice_semaphore:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=str(work_dir.resolve()),
+            )
 
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=180.0)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="切片逾時（超過 180 秒）")
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=180.0)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+                raise HTTPException(status_code=status.HTTP_504_GATEWAY_TIMEOUT, detail="切片逾時（超過 180 秒）")
 
         stdout_str = stdout.decode("utf-8", errors="ignore").strip()
         stderr_str = stderr.decode("utf-8", errors="ignore").strip()
@@ -616,8 +629,10 @@ async def slice_model(
 
 @app.get("/download/{job_id}")
 def download_gcode(job_id: str, auth: None = Depends(verify_orca_auth)):
-    gcode_dir = JOBS_DIR / job_id / "output"
-    if not gcode_dir.exists():
+    if not _JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(status_code=400, detail="無效的任務編號格式")
+    gcode_dir = (JOBS_DIR / job_id / "output").resolve()
+    if not str(gcode_dir).startswith(str(JOBS_DIR.resolve()) + os.sep) or not gcode_dir.exists():
         raise HTTPException(status_code=404, detail="找不到該切片任務的輸出檔案")
     gcode_files = list(gcode_dir.glob("*.gcode"))
     if not gcode_files:
