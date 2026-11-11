@@ -188,12 +188,12 @@ def verify_admin_auth(authorization: str | None) -> bool:
     return False
 
 
-def verify_camera_access(token: str | None, authorization: str | None = None) -> bool:
+async def verify_camera_access(token: str | None, authorization: str | None = None) -> bool:
     """
     驗證攝影機快照與即時串流之存取權限。
     放行條件：
     1. 管理員持有合法 admin_token（僅限 Authorization Header: Bearer <token>，禁止 URL query 洩漏）
-    2. 客戶持有目前正在列印中的有效訂單 access_token，或該訂單建立於 24 小時內（防止永久窺探機台環境）
+    2. 客戶持有目前正在機台上列印中的有效訂單 access_token，或該訂單完工後 30 分鐘內（防止排隊訂單或過期訂單窺探機台環境）
     """
     if verify_admin_auth(authorization):
         return True
@@ -202,18 +202,21 @@ def verify_camera_access(token: str | None, authorization: str | None = None) ->
         order = order_store.get_by_token(token)
         if order:
             order_status = order.get("status")
-            if order_status in ("printing", "queued"):
-                return True
-            # 若訂單已結束，且非異常狀態，僅在完工後 30 分鐘內保留查看縮時快照
-            created_at_str = order.get("created_at")
-            if created_at_str and order_status not in ("failed", "cancelled", "stopped"):
-                try:
-                    dt = datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
-                    now = datetime.now(timezone.utc)
-                    if (now - dt).total_seconds() < 1800:  # 完工後 30 分鐘內可查看回放快照
-                        return True
-                except Exception:
-                    pass
+            if order_status == "printing":
+                telemetry = await moonraker.get_telemetry()
+                return is_order_on_printer(order, telemetry)
+            if order_status == "completed":
+                finished_at_str = order.get("finished_at")
+                if finished_at_str:
+                    try:
+                        dt = datetime.fromisoformat(finished_at_str.replace("Z", "+00:00"))
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        now = datetime.now(timezone.utc)
+                        if 0 <= (now - dt).total_seconds() < 1800:
+                            return True
+                    except Exception:
+                        pass
 
     return False
 
@@ -229,13 +232,14 @@ def verify_camera_access(token: str | None, authorization: str | None = None) ->
 )
 async def get_snapshot(
     token: str | None = Query(None, description="訂單 access_token"),
+    x_order_token: str | None = Header(None, alias="X-Order-Token", description="訂單 access_token"),
     authorization: str | None = Header(None, description="管理員 Bearer Token"),
 ):
     """
     代理取得攝影機即時 JPEG 快照。
     必須出示訂單有效之 access_token 或管理員憑證。
     """
-    if not verify_camera_access(token, authorization):
+    if not await verify_camera_access(x_order_token or token, authorization):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="存取攝影機快照需提供有效管理員權杖 (Authorization) 或訂單之有效 access_token 憑證。",
@@ -260,12 +264,13 @@ async def get_snapshot(
 )
 async def get_stream_info(
     token: str | None = Query(None, description="訂單 access_token"),
+    x_order_token: str | None = Header(None, alias="X-Order-Token", description="訂單 access_token"),
     authorization: str | None = Header(None, description="管理員 Bearer Token"),
 ):
     """
     回傳攝影機串流安全代理端點，杜絕內網 LAN IP 外洩。需提供有效授權憑證。
     """
-    if not verify_camera_access(token, authorization):
+    if not await verify_camera_access(x_order_token or token, authorization):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="查詢攝影機串流端點需提供有效管理員權杖或訂單之 access_token 憑證。",
@@ -293,7 +298,7 @@ async def websocket_camera(
     """
     auth_header = websocket.headers.get("authorization")
     client_token = token or websocket.query_params.get("token")
-    if not verify_camera_access(client_token, auth_header):
+    if not await verify_camera_access(client_token, auth_header):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized camera access")
         return
 
