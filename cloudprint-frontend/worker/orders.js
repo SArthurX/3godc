@@ -26,17 +26,30 @@ function maskEmail(e) {
 }
 
 /**
- * 4. 訂單查詢與 D1 雲端高可用讀取 (/api/v1/orders/:orderId)
+ * 4. 訂單查詢與 D1 雲端高可用讀取 (GET /api/v1/orders/:orderId 或 POST /api/v1/orders/lookup)
  */
 export async function handleOrderQuery(request, url, env) {
-  const orderId = url.pathname.split('/').pop()
-  if (!orderId || !env.DB) return null
+  if (!env.DB) return null
+
+  let bodyObj = null
+  let bodyText = null
+  if (request.method === 'POST') {
+    try {
+      bodyText = await request.text()
+      bodyObj = JSON.parse(bodyText || '{}')
+    } catch (_) {
+      return jsonResponse({ detail: '請求格式錯誤。' }, 400)
+    }
+  }
+
+  const orderId = (request.method === 'POST' ? bodyObj?.order_id : url.pathname.split('/').pop())?.trim()
+  if (!orderId) return jsonResponse({ detail: '缺少訂單編號。' }, 400)
 
   try {
     // 優先向樹莓派取得 Moonraker 即時進度與溫度（若樹莓派離線則回傳 D1 備援）
     if (env.TUNNEL_BACKEND_URL) {
       try {
-        const targetUrl = new URL(url.pathname + url.search, env.TUNNEL_BACKEND_URL)
+        const targetUrl = new URL(url.pathname, env.TUNNEL_BACKEND_URL)
         const rpiHeaders = { host: targetUrl.host }
         if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
           rpiHeaders['CF-Access-Client-Id'] = env.CF_ACCESS_CLIENT_ID
@@ -44,11 +57,17 @@ export async function handleOrderQuery(request, url, env) {
         }
         const auth = request.headers.get('authorization')
         if (auth) rpiHeaders['authorization'] = auth
-        const orderTok = request.headers.get('x-order-token')
+        const orderTok = request.headers.get('x-order-token') || bodyObj?.token
         if (orderTok) rpiHeaders['x-order-token'] = orderTok
+        if (request.method === 'POST') {
+          rpiHeaders['content-type'] = 'application/json'
+          rpiHeaders['x-cloudprint-client'] = request.headers.get('x-cloudprint-client') || '1'
+        }
 
         const rpiResp = await fetch(targetUrl.toString(), {
+          method: request.method,
           headers: rpiHeaders,
+          body: request.method === 'POST' ? bodyText : undefined,
           signal: AbortSignal.timeout(3000),
         })
         if (rpiResp.status === 403 || rpiResp.status === 404) {
@@ -66,9 +85,9 @@ export async function handleOrderQuery(request, url, env) {
       return jsonResponse({ detail: '找不到指定的訂單紀錄，或驗證資訊不相符。' }, 404)
     }
 
-    // 驗證 access_token 或電話
-    const reqToken = request.headers.get('x-order-token') || url.searchParams.get('token')
-    const reqPhone = url.searchParams.get('phone')?.replace(/\D/g, '')
+    // 驗證 access_token 或電話（僅接受標頭與 POST body，不接受 URL query）
+    const reqToken = request.headers.get('x-order-token') || bodyObj?.token
+    const reqPhone = (bodyObj?.phone || '')?.replace(/\D/g, '')
     let rawData = {}
     try {
       rawData = JSON.parse(row.raw_order_json || '{}')

@@ -11,7 +11,8 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Query, Header, status
+from fastapi import APIRouter, HTTPException, Header, status
+from pydantic import BaseModel, Field
 
 from app.services.orders import order_store, sanitize_order_for_public
 from app.services.moonraker import moonraker, PrinterState
@@ -22,55 +23,44 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get(
-    "/{identifier}",
-    summary="查詢訂單詳情",
-    tags=["訂單"],
-)
-async def get_order_by_id(
-    identifier: str,
-    token: Optional[str] = Query(None, description="訂單專屬隨機存取權杖 (access_token)"),
-    phone: Optional[str] = Query(None, description="訂購人聯絡電話（輔助驗證身分）"),
-    x_order_token: Optional[str] = Header(None, alias="X-Order-Token"),
-    authorization: Optional[str] = Header(None),
-):
-    """
-    查詢訂單詳情：
-    支援透過 128-bit 不可猜測之 access_token 直連，
-    或透過人類可讀之 order_id 搭配 token / phone / admin 憑證查詢。
-    回傳結果自動脫敏顧客個人資料（姓名、電話、Email 去識別化）。
-    """
-    order = None
-    is_authorized = False
+class OrderLookupRequest(BaseModel):
+    order_id: str = Field(..., min_length=1, max_length=128, description="訂單編號或 access_token")
+    phone: Optional[str] = Field(default=None, max_length=32, description="訂購人聯絡電話（至少 8 碼）")
+    token: Optional[str] = Field(default=None, max_length=128, description="訂單專屬存取權杖")
 
-    # 1. 先檢驗 identifier 本身是否直接就是 access_token
+
+async def _resolve_and_authorize_order(
+    identifier: str,
+    client_token: Optional[str],
+    phone: Optional[str],
+    authorization: Optional[str],
+) -> dict:
     order = order_store.get_by_token(identifier)
+    is_authorized = False
     if order:
         is_authorized = True
     else:
-        # 2. identifier 為 order_id，嘗試由 order_store 取得
         order = order_store.get(identifier)
 
-    client_token = token or x_order_token
-
     if not order:
-        # 常數時間虛擬運算以防止計時側錄判定訂單是否存在
         if client_token:
-            secrets.compare_digest(client_token, "dummy_padding_token_for_timing_safety_32b")
+            secrets.compare_digest(
+                client_token.encode("utf-8"),
+                b"dummy_padding_token_for_timing_safety_32b",
+            )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="找不到指定的訂單紀錄，或驗證資訊（Token / 電話號碼）不相符。",
         )
 
-    # 3. 驗證身分授權
     if not is_authorized:
         expected_token = order.get("access_token")
 
-        # 方式 A：核對 access_token（常數時間比對防計時攻擊）
-        if client_token and expected_token and secrets.compare_digest(client_token, expected_token):
+        if client_token and expected_token and secrets.compare_digest(
+            client_token.encode("utf-8"), expected_token.encode("utf-8")
+        ):
             is_authorized = True
 
-        # 方式 B：核對訂單編號 + 完整聯絡電話（需至少 8 碼以上比對，防止爆破末三碼）
         if not is_authorized and phone:
             stored_phone = (
                 order.get("customer", {}).get("phone")
@@ -83,15 +73,15 @@ async def get_order_by_id(
                 if clean_input == clean_stored or clean_stored.endswith(clean_input):
                     is_authorized = True
 
-        # 方式 C：管理員 Authorization Header（Bearer <token> 常數時間比對）
         if not is_authorized and authorization and settings.admin_token:
             parts = authorization.strip().split()
             if len(parts) == 2 and parts[0].lower() == "bearer":
-                if secrets.compare_digest(parts[1], settings.admin_token):
+                if secrets.compare_digest(
+                    parts[1].encode("utf-8"), settings.admin_token.encode("utf-8")
+                ):
                     is_authorized = True
 
     if not is_authorized:
-        # 統一回傳 404，防止攻擊者利用 403 vs 404 狀態碼差異探測枚舉合法訂單編號
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="找不到指定的訂單紀錄，或驗證資訊（Token / 電話號碼）不相符。",
@@ -115,7 +105,6 @@ async def get_order_by_id(
     )
     enriched["printer_state"] = telemetry.state.value
 
-    # 僅在機台正在列印該筆訂單時合併即時進度與狀態，並持久化寫入 finished_at
     oid = order.get("id") or order.get("orderId")
     order_file = Path(order.get("gcode_filename") or order.get("filename") or "").name
     current_file = Path(telemetry.filename or "").name
@@ -158,5 +147,40 @@ async def get_order_by_id(
     if "filename" in enriched and enriched["filename"]:
         enriched["filename"] = "model_print.gcode"
 
-    # 5. 回傳去識別化（脫敏）的公開訂單數據（已剔除 access_token）
     return sanitize_order_for_public(enriched)
+
+
+@router.post(
+    "/lookup",
+    summary="以訂單編號與電話／權杖查詢訂單（避免敏感資訊出現在網址）",
+    tags=["訂單"],
+)
+async def lookup_order(
+    req: OrderLookupRequest,
+    x_order_token: Optional[str] = Header(None, alias="X-Order-Token"),
+    authorization: Optional[str] = Header(None),
+):
+    return await _resolve_and_authorize_order(
+        identifier=req.order_id.strip(),
+        client_token=req.token or x_order_token,
+        phone=req.phone,
+        authorization=authorization,
+    )
+
+
+@router.get(
+    "/{identifier}",
+    summary="查詢訂單詳情（透過 X-Order-Token 或 Authorization 標頭驗證）",
+    tags=["訂單"],
+)
+async def get_order_by_id(
+    identifier: str,
+    x_order_token: Optional[str] = Header(None, alias="X-Order-Token"),
+    authorization: Optional[str] = Header(None),
+):
+    return await _resolve_and_authorize_order(
+        identifier=identifier.strip(),
+        client_token=x_order_token,
+        phone=None,
+        authorization=authorization,
+    )

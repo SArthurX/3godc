@@ -187,7 +187,7 @@ async function handleFormSubmit(formData) {
   const isMyship = formData.shippingMethod === 'myship'
   const finalOrderId = printResult?.order_id || `CP${Date.now()}`
   const accessToken = printResult?.access_token || null
-  const trackingUrl = printResult?.tracking_url || `/order/${finalOrderId}${accessToken ? '?token=' + accessToken : ''}`
+  const trackingUrl = printResult?.tracking_url || `/order/${finalOrderId}${accessToken ? '#token=' + accessToken : ''}`
 
   const orderData = {
     orderId: finalOrderId,

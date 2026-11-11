@@ -56,8 +56,12 @@ export default {
       if (resp) return resp
     }
 
-    // ── 4. 訂單查詢與 D1 高可用讀取 (/api/v1/orders/:orderId) ──
-    if (url.pathname.startsWith('/api/v1/orders/') && request.method === 'GET' && env.DB) {
+    // ── 4. 訂單查詢與 D1 高可用讀取 (GET /api/v1/orders/:orderId 或 POST /api/v1/orders/lookup) ──
+    if (
+      url.pathname.startsWith('/api/v1/orders/') &&
+      (request.method === 'GET' || (request.method === 'POST' && url.pathname === '/api/v1/orders/lookup')) &&
+      env.DB
+    ) {
       const resp = await handleOrderQuery(request, url, env)
       if (resp) return resp
     }

@@ -52,7 +52,22 @@ const nozzleTarget = computed(() => telemetry.value.nozzle_target || orderData.v
 const bedTemp = computed(() => telemetry.value.bed_temp || orderData.value?.bed_temp || orderData.value?.bedTemp || 0)
 const bedTarget = computed(() => telemetry.value.bed_target || orderData.value?.bed_target || orderData.value?.bedTarget || 60)
 const streamUrl = computed(() => telemetry.value.stream_url || '')
-const orderToken = computed(() => orderData.value?.access_token || route.query.token || '')
+function extractFragmentToken() {
+  const hash = (route.hash || (typeof window !== 'undefined' ? window.location.hash : '') || '').replace(/^#/, '')
+  if (!hash) return ''
+  const params = new URLSearchParams(hash)
+  return params.get('token') || ''
+}
+
+const orderToken = computed(() => {
+  const id = route.params.id
+  return (
+    orderData.value?.access_token ||
+    extractFragmentToken() ||
+    (id && typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(`order_token_${id}`) : '') ||
+    ''
+  )
+})
 
 // Helper to construct realistic artisan mock order
 function generateMockOrder(id) {
@@ -102,8 +117,10 @@ function generateMockOrder(id) {
 // 檢查訂單資料：優先 sessionStorage，若無則非同步請求後端 API
 async function checkOrderSource() {
   const currentId = route.params.id
-  const token = route.query.token
-  const phone = route.query.phone
+  const token = extractFragmentToken() || (currentId ? sessionStorage.getItem(`order_token_${currentId}`) : '') || ''
+  if (currentId && currentId !== 'search' && token) {
+    sessionStorage.setItem(`order_token_${currentId}`, token)
+  }
 
   // If route is explicitly 'search', force search form view
   if (currentId === 'search') {
@@ -133,21 +150,21 @@ async function checkOrderSource() {
     }
   }
 
-  // 2. 若有特定 ID 且 sessionStorage 沒有，嘗試從後端 API 取得
-  if (currentId && currentId !== 'search') {
+  // 2. 若有特定 ID 且 sessionStorage 沒有，嘗試從後端 API 取得（透過 X-Order-Token 標頭傳送）
+  if (currentId && currentId !== 'search' && token) {
     try {
-      const params = new URLSearchParams()
-      if (token) params.set('token', token)
-      if (phone) params.set('phone', phone)
-      const q = params.toString() ? `?${params.toString()}` : ''
-      const resp = await fetch(`/api/v1/orders/${currentId}${q}`)
+      const resp = await fetch(`/api/v1/orders/${encodeURIComponent(currentId)}`, {
+        headers: {
+          'X-Order-Token': token,
+        },
+      })
       if (resp.ok) {
         const data = await resp.json()
         orderData.value = data
         hasOrderData.value = true
         orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
         return
-      } else if (resp.status === 403) {
+      } else if (resp.status === 403 || resp.status === 404) {
         const err = await resp.json().catch(() => ({}))
         searchError.value = err.detail || '查詢此訂單需提供正確的存取權杖 (access_token) 或訂單聯絡電話。'
       }
@@ -170,21 +187,33 @@ async function handleSearch(customId) {
   const targetId = (customId || searchQuery.value || '').trim()
   if (!targetId) return
 
-  const params = new URLSearchParams()
-  if (route.query.token) params.set('token', route.query.token)
-  if (searchPhone.value.trim()) params.set('phone', searchPhone.value.trim())
-  const q = params.toString() ? `?${params.toString()}` : ''
+  const token = extractFragmentToken() || sessionStorage.getItem(`order_token_${targetId}`) || ''
+  const phone = searchPhone.value.trim()
 
-  // 嘗試從後端 API 查詢
+  // 嘗試從後端 API 查詢（使用 POST body 避免電話與 token 出現在網址）
   try {
-    const resp = await fetch(`/api/v1/orders/${targetId}${q}`)
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-CloudPrint-Client': '1',
+    }
+    if (token) headers['X-Order-Token'] = token
+    const resp = await fetch('/api/v1/orders/lookup', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        order_id: targetId,
+        phone: phone || null,
+        token: token || null,
+      }),
+    })
     if (resp.ok) {
       const data = await resp.json()
+      const resolvedId = data.id || data.orderId || targetId
       orderData.value = data
       hasOrderData.value = true
       orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
-      sessionStorage.setItem(`order_${targetId}`, JSON.stringify(data))
-      router.push(`/order/${targetId}${q}`)
+      sessionStorage.setItem(`order_${resolvedId}`, JSON.stringify(data))
+      router.push(`/order/${resolvedId}`)
       return
     } else if (resp.status === 403) {
       const err = await resp.json().catch(() => ({}))

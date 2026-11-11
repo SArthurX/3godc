@@ -27,10 +27,10 @@ let reconnectTimer = null
 let currentBlobUrl = null
 let isDestroyed = false
 
-// WebSocket 串流端點網址偵測
-const wsUrl = computed(() => {
-  if (typeof window === 'undefined') return ''
-  const queryStr = props.token ? `?token=${encodeURIComponent(props.token)}` : ''
+// WebSocket 串流端點基底網址偵測
+function buildWsUrl(ticket) {
+  if (typeof window === 'undefined' || !ticket) return ''
+  const queryStr = `?ticket=${encodeURIComponent(ticket)}`
 
   // 雲端正式環境 (Cloudflare Tunnel 直通本機後端)
   if (window.location.hostname.includes('quantumiceball.com')) {
@@ -48,7 +48,7 @@ const wsUrl = computed(() => {
         : window.location.host
 
   return `${protocol}//${host}/api/v1/printer/camera/ws${queryStr}`
-})
+}
 
 watch(
   () => props.token,
@@ -59,11 +59,41 @@ watch(
   }
 )
 
-function connectWebSocket() {
+async function connectWebSocket() {
   if (isDestroyed) return
   cleanupWebSocket()
 
-  const targetUrl = wsUrl.value
+  if (!props.token) {
+    streamStatus.value = 'offline'
+    statusMessage.value = '僅供列印中訂單持有者觀看即時畫面'
+    return
+  }
+
+  let ticket = ''
+  try {
+    const ticketResp = await fetch('/api/v1/printer/camera/ticket', {
+      method: 'POST',
+      headers: {
+        'X-CloudPrint-Client': '1',
+        'X-Order-Token': props.token,
+      },
+    })
+    if (!ticketResp.ok) {
+      streamStatus.value = 'offline'
+      statusMessage.value = ticketResp.status === 403 ? '訂單開印時將自動開啟即時監控畫面' : '攝影機連線失敗'
+      return
+    }
+    const ticketData = await ticketResp.json()
+    ticket = ticketData.ticket || ''
+  } catch (_) {
+    streamStatus.value = 'offline'
+    statusMessage.value = '無法連線至視訊服務，正在自動重連…'
+    scheduleReconnect()
+    return
+  }
+
+  if (isDestroyed || !ticket) return
+  const targetUrl = buildWsUrl(ticket)
   if (!targetUrl) return
 
   try {

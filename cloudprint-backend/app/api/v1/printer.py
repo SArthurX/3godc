@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import secrets
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -221,7 +222,46 @@ async def verify_camera_access(token: str | None, authorization: str | None = No
     return False
 
 
-# ── 攝影機快照代理 ────────────────────────────────────
+# ── 攝影機一次性 Ticket 與快照／串流代理 ─────────────────
+
+_CAMERA_TICKET_TTL_SEC = 60.0
+_camera_tickets: dict[str, float] = {}
+
+
+def _issue_camera_ticket() -> str:
+    now = time.monotonic()
+    expired = [t for t, exp in _camera_tickets.items() if exp <= now]
+    for t in expired:
+        _camera_tickets.pop(t, None)
+    ticket = secrets.token_urlsafe(24)
+    _camera_tickets[ticket] = now + _CAMERA_TICKET_TTL_SEC
+    return ticket
+
+
+def _consume_camera_ticket(ticket: str | None) -> bool:
+    if not ticket:
+        return False
+    now = time.monotonic()
+    exp = _camera_tickets.pop(ticket, None)
+    return exp is not None and exp > now
+
+
+@router.post(
+    "/camera/ticket",
+    summary="換取攝影機 WebSocket 一次性連線票券 (60 秒有效)",
+    tags=["列印機"],
+)
+async def create_camera_ticket(
+    x_order_token: str | None = Header(None, alias="X-Order-Token", description="訂單 access_token"),
+    authorization: str | None = Header(None, description="管理員 Bearer Token"),
+):
+    """以 X-Order-Token 或管理員憑證換取 60 秒單次有效的 WebSocket ticket，避免 token 出現在網址中。"""
+    if not await verify_camera_access(x_order_token, authorization):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="目前無權限觀看機台攝影機畫面。",
+        )
+    return {"ticket": _issue_camera_ticket(), "expires_in": int(_CAMERA_TICKET_TTL_SEC)}
 
 
 @router.get(
@@ -231,18 +271,17 @@ async def verify_camera_access(token: str | None, authorization: str | None = No
     responses={200: {"content": {"image/jpeg": {}}}},
 )
 async def get_snapshot(
-    token: str | None = Query(None, description="訂單 access_token"),
     x_order_token: str | None = Header(None, alias="X-Order-Token", description="訂單 access_token"),
     authorization: str | None = Header(None, description="管理員 Bearer Token"),
 ):
     """
     代理取得攝影機即時 JPEG 快照。
-    必須出示訂單有效之 access_token 或管理員憑證。
+    必須透過標頭出示訂單有效之 access_token 或管理員憑證。
     """
-    if not await verify_camera_access(x_order_token or token, authorization):
+    if not await verify_camera_access(x_order_token, authorization):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="存取攝影機快照需提供有效管理員權杖 (Authorization) 或訂單之有效 access_token 憑證。",
+            detail="存取攝影機快照需提供有效管理員權杖 (Authorization) 或訂單之有效 X-Order-Token 憑證。",
         )
 
     if camera_broadcaster.latest_frame:
@@ -263,17 +302,16 @@ async def get_snapshot(
     tags=["列印機"],
 )
 async def get_stream_info(
-    token: str | None = Query(None, description="訂單 access_token"),
     x_order_token: str | None = Header(None, alias="X-Order-Token", description="訂單 access_token"),
     authorization: str | None = Header(None, description="管理員 Bearer Token"),
 ):
     """
     回傳攝影機串流安全代理端點，杜絕內網 LAN IP 外洩。需提供有效授權憑證。
     """
-    if not await verify_camera_access(x_order_token or token, authorization):
+    if not await verify_camera_access(x_order_token, authorization):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="查詢攝影機串流端點需提供有效管理員權杖或訂單之 access_token 憑證。",
+            detail="查詢攝影機串流端點需提供有效管理員權杖或訂單之 X-Order-Token 憑證。",
         )
 
     return {
@@ -290,15 +328,16 @@ async def get_stream_info(
 @router.websocket("/camera/ws")
 async def websocket_camera(
     websocket: WebSocket,
-    token: str | None = Query(None),
+    ticket: str | None = Query(None),
 ):
     """
     攝影機 WebSocket 超低延遲二進位串流端點。
-    連線前嚴格驗證訂單 access_token 或管理員 Token，未授權者立即拒絕連線 (WS 1008)。
+    連線前嚴格驗證一次性 ticket 或管理員 Authorization Header，未授權者立即拒絕連線 (WS 1008)。
     """
     auth_header = websocket.headers.get("authorization")
-    client_token = token or websocket.query_params.get("token")
-    if not await verify_camera_access(client_token, auth_header):
+    client_ticket = ticket or websocket.query_params.get("ticket")
+    is_allowed = _consume_camera_ticket(client_ticket) or verify_admin_auth(auth_header)
+    if not is_allowed:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized camera access")
         return
 
@@ -527,7 +566,7 @@ async def print_local(
             "success": True,
             "order_id": order_id,
             "access_token": access_token,
-            "tracking_url": f"/order/{order_id}?token={access_token}",
+            "tracking_url": f"/order/{order_id}#token={access_token}",
             "filename": target_path.name,
             "status": "queued",
             "queue_position": queue_position,
@@ -563,7 +602,7 @@ async def print_local(
         "success": True,
         "order_id": order_id,
         "access_token": access_token,
-        "tracking_url": f"/order/{order_id}?token={access_token}",
+        "tracking_url": f"/order/{order_id}#token={access_token}",
         "filename": target_path.name,
         "status": "printing",
         "message": f"檔案 {target_path.name} 已成功發送至 Ender-3 V3 KE，機台已開始運作！",

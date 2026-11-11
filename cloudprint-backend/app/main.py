@@ -123,7 +123,7 @@ app.add_middleware(
     allow_origins=settings.allowed_origins_list,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-CloudPrint-Client"],
+    allow_headers=["Content-Type", "Authorization", "X-CloudPrint-Client", "X-Order-Token"],
 )
 
 # ── 安全防禦：自訂標頭與認證驗證（防範跨站簡單請求直接攻擊）───────
