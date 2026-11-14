@@ -17,8 +17,11 @@ const hasOrderData = ref(false)
 const orderData = ref(null)
 const orderQueuePos = ref(0)
 const copied = ref(false)
+const refreshingStatus = ref(false)
+const verifiedPhone = ref('')
 let copyTimeout = null
 let orderStreamController = null
+let pendingPollTimer = null
 
 // ── 真實遙測（SSE）──────────────────────────────────
 const { telemetry, connected, start: startTelemetry, stop: stopTelemetry } = usePrinterTelemetry()
@@ -41,6 +44,10 @@ const orderStatus = computed(() => {
 })
 
 const paymentError = computed(() => orderData.value?.payment_error || '')
+const isPreConfirmed = computed(() =>
+  ['pending_payment', 'payment_failed', 'cancelled'].includes(orderStatus.value)
+)
+const isAwaitingPayment = computed(() => orderStatus.value === 'pending_payment')
 
 const orderProgress = computed(() => {
   if (orderStatus.value === 'queued') return 0
@@ -118,6 +125,53 @@ function generateMockOrder(id) {
   }
 }
 
+async function fetchLatestOrderFromApi(currentId, token, showBusy = false) {
+  if (!currentId || currentId === 'search' || (!token && !verifiedPhone.value)) {
+    return { ok: false, status: 0 }
+  }
+  if (showBusy) refreshingStatus.value = true
+  try {
+    const resp = token
+      ? await fetch(`/api/v1/orders/${encodeURIComponent(currentId)}`, {
+          headers: {
+            'X-Order-Token': token,
+          },
+        })
+      : await fetch('/api/v1/orders/lookup', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CloudPrint-Client': '1',
+          },
+          body: JSON.stringify({
+            order_id: currentId,
+            phone: verifiedPhone.value,
+          }),
+        })
+    if (resp.ok) {
+      const data = await resp.json()
+      orderData.value = data
+      hasOrderData.value = true
+      orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
+      sessionStorage.setItem(`order_${currentId}`, JSON.stringify(data))
+      return { ok: true, status: resp.status }
+    }
+    const err = await resp.json().catch(() => ({}))
+    return { ok: false, status: resp.status, detail: err.detail }
+  } catch (e) {
+    console.warn('從後端載入訂單失敗:', e)
+    return { ok: false, status: 0 }
+  } finally {
+    if (showBusy) refreshingStatus.value = false
+  }
+}
+
+async function refreshPendingOrder(showBusy = false) {
+  const currentId = route.params.id
+  const token = orderToken.value
+  await fetchLatestOrderFromApi(currentId, token, showBusy)
+}
+
 // 檢查訂單資料：優先 sessionStorage，若無則非同步請求後端 API
 async function checkOrderSource() {
   const currentId = route.params.id
@@ -155,25 +209,10 @@ async function checkOrderSource() {
 
   // 2. 向後端 API 同步最新訂單狀態（透過 X-Order-Token 標頭傳送）
   if (currentId && currentId !== 'search' && token) {
-    try {
-      const resp = await fetch(`/api/v1/orders/${encodeURIComponent(currentId)}`, {
-        headers: {
-          'X-Order-Token': token,
-        },
-      })
-      if (resp.ok) {
-        const data = await resp.json()
-        orderData.value = data
-        hasOrderData.value = true
-        orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
-        sessionStorage.setItem(`order_${currentId}`, JSON.stringify(data))
-        return
-      } else if ((resp.status === 403 || resp.status === 404) && !hasOrderData.value) {
-        const err = await resp.json().catch(() => ({}))
-        searchError.value = err.detail || '查詢此訂單需提供正確的存取權杖 (access_token) 或訂單聯絡電話。'
-      }
-    } catch (e) {
-      console.warn('從後端載入訂單失敗:', e)
+    const res = await fetchLatestOrderFromApi(currentId, token)
+    if (res.ok) return
+    if ((res.status === 403 || res.status === 404) && !hasOrderData.value) {
+      searchError.value = res.detail || '查詢此訂單需提供正確的存取權杖 (access_token) 或訂單聯絡電話。'
     }
   }
 
@@ -215,6 +254,7 @@ async function handleSearch(customId) {
     if (resp.ok) {
       const data = await resp.json()
       const resolvedId = data.id || data.orderId || targetId
+      if (phone) verifiedPhone.value = phone
       orderData.value = data
       hasOrderData.value = true
       orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
@@ -321,24 +361,68 @@ async function startOrderStream() {
   }
 }
 
+function stopPendingPolling() {
+  if (pendingPollTimer) {
+    clearInterval(pendingPollTimer)
+    pendingPollTimer = null
+  }
+}
+
+function syncPendingPolling() {
+  if (hasOrderData.value && isAwaitingPayment.value) {
+    if (!pendingPollTimer) {
+      pendingPollTimer = setInterval(() => {
+        refreshPendingOrder(false)
+      }, 4000)
+    }
+  } else {
+    stopPendingPolling()
+  }
+}
+
+function syncTelemetryConnection() {
+  if (hasOrderData.value && !isPreConfirmed.value) {
+    startTelemetry()
+  } else {
+    stopTelemetry()
+  }
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'visible' && hasOrderData.value && isAwaitingPayment.value) {
+    refreshPendingOrder(false)
+  }
+}
+
 // Lifecycle
 onMounted(async () => {
   await checkOrderSource()
-  startTelemetry() // 開始機台遙測 SSE 連線
+  syncTelemetryConnection()
+  syncPendingPolling()
   startOrderStream() // 開始訂單狀態變更 SSE 推播
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+})
+
+watch([hasOrderData, isPreConfirmed, isAwaitingPayment], () => {
+  syncTelemetryConnection()
+  syncPendingPolling()
 })
 
 watch(
   () => route.params.id,
   async () => {
     await checkOrderSource()
+    syncTelemetryConnection()
+    syncPendingPolling()
     startOrderStream()
   }
 )
 
 onUnmounted(() => {
   stopTelemetry() // 斷開機台遙測 SSE
+  stopPendingPolling()
   stopOrderStream() // 斷開訂單狀態 SSE
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   if (copyTimeout) {
     clearTimeout(copyTimeout)
   }
@@ -456,8 +540,10 @@ onUnmounted(() => {
         <div>
           <div class="flex items-center gap-3 mb-2">
             <span class="text-xs tracking-[0.2em] uppercase text-warm-gray">Order Tracking</span>
-            <span class="text-clay">·</span>
-            <span class="text-xs text-light-gray tracking-wider">{{ orderData?.item?.filename || 'wabi_sabi_vase_v3.stl' }}</span>
+            <template v-if="!isPreConfirmed">
+              <span class="text-clay">·</span>
+              <span class="text-xs text-light-gray tracking-wider">{{ orderData?.item?.filename || 'wabi_sabi_vase_v3.stl' }}</span>
+            </template>
           </div>
           <!-- Order Number with font-heading text-3xl -->
           <div class="flex flex-wrap items-baseline gap-3">
@@ -480,13 +566,77 @@ onUnmounted(() => {
 
         <!-- Creation Date -->
         <div class="text-xs sm:text-right text-warm-gray">
-          <p class="tracking-wide">訂單成立於</p>
+          <p class="tracking-wide">{{ isPreConfirmed ? '訂單建立於' : '訂單成立於' }}</p>
           <p class="font-body text-charcoal mt-0.5 tracking-wider font-light">
             {{ orderData?.createdAt || '2026年10月17日 10:24' }}
           </p>
         </div>
       </div>
 
+      <!-- ═══════════════════════════════════════════════ -->
+      <!-- 尚未成立／等待付款確認：精簡狀態卡（隱藏機台與預估資訊） -->
+      <!-- ═══════════════════════════════════════════════ -->
+      <div
+        v-if="isPreConfirmed"
+        class="mt-10 mb-8 max-w-xl mx-auto bg-linen border border-clay rounded-lg p-8 sm:p-12 text-center shadow-xs animate-fade-in"
+      >
+        <template v-if="isAwaitingPayment">
+          <div class="w-11 h-11 mx-auto mb-6 border-2 border-clay border-t-terracotta rounded-full animate-spin"></div>
+          <p class="text-[11px] tracking-[0.22em] uppercase text-warm-gray mb-2">Order Confirmation</p>
+          <h2 class="font-heading text-2xl sm:text-3xl text-charcoal font-medium mb-3">
+            等待確認訂單是否成立
+          </h2>
+          <p class="text-xs sm:text-sm text-warm-gray leading-relaxed max-w-md mx-auto font-light mb-6">
+            請於剛才開啟的付款頁面完成交易；收到金流系統入帳確認後，此頁面會自動更新為「訂單已成立」並排入製作佇列。
+          </p>
+          <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cream border border-clay text-xs text-charcoal mb-7">
+            <span class="w-2 h-2 rounded-full bg-terracotta animate-pulse"></span>
+            <span>目前進度：待確認付款（訂單尚未成立）</span>
+          </div>
+          <div class="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              @click="refreshPendingOrder(true)"
+              :disabled="refreshingStatus"
+              class="px-5 py-2.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-xs tracking-wider cursor-pointer disabled:opacity-60"
+            >
+              {{ refreshingStatus ? '確認中...' : '重新確認訂單狀態' }}
+            </button>
+            <router-link
+              to="/"
+              class="px-5 py-2.5 rounded border border-clay bg-cream text-warm-gray hover:text-charcoal hover:border-stone transition-colors text-xs tracking-wider"
+            >
+              返回首頁
+            </router-link>
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="w-11 h-11 mx-auto mb-6 rounded-full border border-rose/30 bg-rose/10 flex items-center justify-center text-rose">
+            <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+            </svg>
+          </div>
+          <p class="text-[11px] tracking-[0.22em] uppercase text-warm-gray mb-2">Order Status</p>
+          <h2 class="font-heading text-2xl sm:text-3xl text-charcoal font-medium mb-3">
+            {{ orderStatus === 'payment_failed' ? '訂單未成立（付款未完成）' : '訂單已取消' }}
+          </h2>
+          <p class="text-xs sm:text-sm text-warm-gray leading-relaxed max-w-md mx-auto font-light mb-7">
+            {{ paymentError || '此訂單尚未成立或已取消，不會進入製作排程。如需列印請返回首頁重新下單。' }}
+          </p>
+          <router-link
+            to="/"
+            class="inline-block px-6 py-2.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-xs tracking-wider"
+          >
+            返回首頁重新下單
+          </router-link>
+        </template>
+      </div>
+
+      <!-- ═══════════════════════════════════════════════ -->
+      <!-- 訂單已成立：完整機台監控、進度與詳細資訊 -->
+      <!-- ═══════════════════════════════════════════════ -->
+      <template v-else>
       <!-- Decorative Divider (Japanese Atelier aesthetic) -->
       <div class="relative my-8">
         <div class="absolute inset-0 flex items-center">
@@ -673,6 +823,7 @@ onUnmounted(() => {
           </p>
         </div>
       </div>
+      </template>
     </div>
   </div>
 </template>

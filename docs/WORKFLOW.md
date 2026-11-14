@@ -13,17 +13,17 @@
    * 支援 `.stl` 與 `.3mf`（`.3mf` 由後端萃取幾何 Binary STL）。
    * 前端提供「模型縮放 (Scale)」（10~200%）與「擺放策略 (Orientation)」兩組拉桿。
 2. **防抖排程請求**：
-   * 使用者滑動拉桿時，前端暫停前次請求，防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（含 `file`、`scale`、`orientation`、選填 `profile_id`）。
-3. **Cloudflare Worker 轉發**：
-   * `worker.js` 攔截 `/api/*`，替換 Header `Host: api.quantumiceball.com`，經 Cloudflare Tunnel 穿透至樹莓派。
+   * 使用者滑動拉桿時，前端暫停前次請求，防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（含 `file`、`scale`、`orientation`；不接受前端指定 `profile_id`）。
+3. **Cloudflare Worker 邊緣處理與轉發**：
+   * `worker.js` 先驗證 `Content-Length`（邊緣切片上限 25MB，其餘請求 50MB）並以 D1 記錄單 IP 速率配額；命中 R2/D1 快取時 0ms 直接回應，未命中則呼叫雲端 Orca 微服務 (`REMOTE_SLICER_URL`) 或轉發至 OCI / 樹莓派後端 (`TUNNEL_BACKEND_URL`)。
 4. **3MF 設定檔嚴格解析與尺寸檢核**：
-   * 後端由 `ProfileManager` 解析請求指定的 `profile_id`（若未帶則讀取 `orca/profiles/active.json` 或 `ORCA_ACTIVE_PROFILE`）。若未指定或 `.3mf` 檔案不存在，立即回傳 HTTP 422（`PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不盲猜目錄下的設定檔。
+   * 後端由 `ProfileManager` 強制讀取 `orca/profiles/active.json` 或環境變數 `ORCA_ACTIVE_PROFILE` 指定之 `.3mf`（公開端點不接受訪客傳入 `profile_id`）。若未指定或 `.3mf` 檔案不存在，立即回傳 HTTP 422（`PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不盲猜目錄下的設定檔。
    * 依據 `.3mf` 內建的 `build_volume`（由 `printable_area` 與 `printable_height` 動態推算）檢查縮放後模型外框尺寸，超限則回傳 `MODEL_OVERSIZE`。
-5. **樹莓派轉發雲端切片（或本地 CLI 切片）**：
-   * `slicer.py` 將 STL 連同 `profile_id` 與攤平後的 `profile_settings_json` 發送至 Google Cloud Run（`https://cloudprint-quantumiceball.cloud.run/slice`）。
-   * Cloud Run（或本地 OrcaSlicer CLI）在獨立臨時工作目錄（`cwd=job_temp_dir`）中透過 `--load-settings project_settings.json` 載入完整機台、工藝與線材參數執行切片。
+5. **遠端 OrcaSlicer 容器切片（或本地 CLI 切片）**：
+   * `slicer.py` 透過 `REMOTE_SLICER_URL` 將 STL 連同 `profile_id` 與 `orientation` 發送至雲端切片容器（OCI `--profile full` 內網為 `http://orca:8000/slice`；不傳入任意設定檔 JSON，微服務僅讀取映像檔／掛載目錄內受信任的 `.3mf`）。
+   * 容器（或本地 OrcaSlicer CLI）在獨立臨時工作目錄（`cwd=job_temp_dir`）中透過 `--load-settings project_settings.json` 載入完整機台、工藝與線材參數執行切片。
 6. **G-code 回傳與持久化**：
-   * 樹莓派收到 `job_id` 後下載 G-code 至本地 `gcodes/{job_id}.gcode`。
+   * 主後端收到 `job_id` 後下載 G-code 至 `settings.gcode_path`（Worker 邊緣路徑同步寫入 R2 `gcodes/{job_id}.gcode` 與 D1 `slice_cache`）。
    * 計算報價後回傳 `SliceEstimateResponse`（含克重、時間、價格、`job_id`）。
 7. **前端 3D 工具路徑預覽**：
    * 前端取得 `job_id` 後呼叫 `/api/v1/gcode/{job_id}`。
@@ -121,26 +121,37 @@ job_id = hashlib.sha256(
 
 ---
 
-## 五、下單與實體列印流程（含 `orders.json` 與 D1/R2 雙軌分工）
+## 五、下單、金流確認與實體列印流程（含 `orders.json` 與 D1/R2 雙軌分工）
 
 ### 5.1 儲存角色定位：為何同時存在 `orders.json`、D1 與 R2？
 
 | 儲存層 | 存放內容 | 核心職責與存在意義 |
 | :--- | :--- | :--- |
-| **主後端 `data/orders.json`**<br>*(權威狀態源 Master)* | 完整訂單結構、`access_token`、排隊狀態 (`queued`/`printing`/`completed`) | 1. **FIFO 佇列派工 (`dispatch-next`)** 讀取來源<br>2. **Moonraker 完工每 10 秒自動同步 (`_order_status_sync`)** 狀態寫入目標<br>3. **攝影機權限 (`verify_camera_access`)** 與 **優惠碼防重複核銷** 即時檢核<br>4. 讓後端在 **本機開發 / RPi / OCI** 皆能不依賴外部資料庫 100% 獨立運作 |
-| **Cloudflare D1**<br>*(邊緣唯讀備援 Replica)* | `slice_cache`（切片快取）与 `orders`（訂單副本） | 1. 切片試算命中時於 Cloudflare 邊緣 **0ms 直接回傳報價**<br>2. 下單成功時由 Worker 同步寫入副本；當主後端離線時提供 **高可用查單降級備援** |
-| **Cloudflare R2**<br>*(大檔案物件倉庫)* | `models/{hash}.stl` 與 `gcodes/{job_id}.gcode` | 1. 前端 3D 預覽直接由 Worker 從 R2 邊緣串流直出（後端頻寬消耗 = 0）<br>2. 實體機台開印時若本地無 G-code，自動從 `R2_PUBLIC_DOMAIN` 按需下載 |
+| **主後端 `data/orders.json`**<br>*(權威狀態源 Master)* | 完整訂單結構、`access_token`、狀態 (`pending_payment`/`queued`/`printing`/`completed`/`payment_failed`/`cancelled`)、訂單 SSE 訂閱者 | 1. **金流 Webhook 核對與排隊狀態升級**（付款確認後才進入 `queued`）<br>2. **FIFO 佇列派工 (`dispatch-next` / `/admin/printer/dispatch`)** 讀取來源<br>3. **Moonraker 完工每 5 秒自動同步 (`_order_status_sync`)** 與狀態即時 SSE 推播來源<br>4. **攝影機權限 (`verify_camera_access`)** 與 **優惠碼防重複核銷** 即時檢核<br>5. 讓後端在 **本機開發 / RPi / OCI** 皆能不依賴外部資料庫 100% 獨立運作 |
+| **Cloudflare D1**<br>*(邊緣快取與高可用備援 Replica)* | `slice_cache`（切片快取）與 `orders`（訂單副本） | 1. 切片試算命中時於 Cloudflare 邊緣 **0ms 直接回傳報價**<br>2. `worker/proxy.js` 於結帳、調度開印、管理員放行/取消/刪除時同步寫入/更新 D1 副本；當主後端離線時提供 **高可用查單降級備援** |
+| **Cloudflare R2**<br>*(大檔案物件倉庫)* | `models/{hash}.stl` 與 `gcodes/{job_id}.gcode` | 1. 前端 3D 預覽直接由 Worker 從 R2 邊緣串流直出（後端頻寬消耗 = 0）<br>2. 實體機台開印時若本地無 G-code，自動從 `R2_PUBLIC_DOMAIN` 按需串流下載（上限 100MB） |
 
-### 5.2 下單至開印步驟
+### 5.2 結帳、金流確認與開印完整步驟
 
-1. **下單確認**：使用者選擇 7-11 門市並確認，建立排隊待審訂單（`status="queued"`）寫入主後端 `orders.json`，並由 Worker 非同步抄寫副本至 D1。
-2. **管理員調度**：管理員透過 `POST /api/v1/printer/dispatch-next` 依序開印。
-3. **調度 Klipper**：
-   * 後端讀取本地 `gcodes/{job_id}.gcode`（若無則從 R2 下載），經安全掃描後透過 Moonraker 上傳並啟動列印。
-   * Moonraker + Klipper 接管加熱與列印，**即使後端重啟，列印不中斷**。
-4. **即時遙測 (SSE)**：
-   * `/api/v1/printer/telemetry/stream` 每 5 秒推送噴頭/熱床溫度、進度、剩餘時間。
-   * 前端內建指數退避自動重連。
+1. **7-11 電子地圖選店 (`StoreSelector.vue` + `/api/v1/commerce/logistics/map*`)**：
+   * 使用者在結帳頁點選門市時，優先呼叫 `POST /api/v1/commerce/logistics/map` 開啟綠界 7-11 C2C 電子地圖彈出視窗；選好門市後綠界 POST 至 `POST /api/v1/commerce/logistics/map/callback`，回傳頁面透過 `window.opener.postMessage` 安全傳回門市店號與地址（若 `LOGISTICS_PROVIDER=mock` 則自動降級內建門市選擇器）。
+2. **統一結帳 (`CheckoutView.vue` → `POST /api/v1/commerce/checkout`)**：
+   * 後端依 `gcode_filename` 下載/驗證 G-code 並執行 `scan_gcode_safety`，由伺服器端權威計算材料費、工坊處理費（賣貨便）、運費與優惠碼折抵，並寫入當前 `.3mf` 的 `profile_id` 與 `config_hash`。
+   * **免金流模式 (`PAYMENT_PROVIDER=none`)**：直接建立 `status="queued"` 訂單並導向 `/order/{id}#token={access_token}`。
+   * **線上金流模式（如 `PAYMENT_PROVIDER=ecpay`）**：先建立 `status="pending_payment"` 待付款訂單（**不進入排隊佇列**；逾 24 小時未付款由 `_storage_cleanup_loop` 自動標記過期取消），並產生綠界 AioCheckOut V5 POST 表單（`ReturnURL` 指向 `PUBLIC_BACKEND_URL/api/v1/commerce/webhook/ecpay`，`ClientBackURL` 指向 `PUBLIC_FRONTEND_URL/order/{id}#token={access_token}`）。前端開新分頁送出綠界收銀台，原分頁即時導向訂單追蹤頁等待確認。
+   * 當已啟用線上金流時，公開訪客直接呼叫 `/api/v1/printer/print-local` 會回傳 `403`，強制走結帳流程。
+3. **待付款期間的精簡待機畫面 (`OrderView.vue`)**：
+   * 當訂單處於 `pending_payment`、`payment_failed` 或 `cancelled`（`isPreConfirmed`）時，**不顯示**攝影機畫面 (`LiveStream`)、噴頭/熱床溫度 (`PrinterStatus`)、進度時間軸與時間預估 (`OrderTimeline`) 以及訂單詳細規格，亦**不發起**遙測 SSE 與 `/api/v1/printer/camera/ticket` 請求。
+   * `pending_payment` 期間僅顯示訂單編號與轉圈圈待機卡（「**等待確認訂單是否成立**」＋「重新確認訂單狀態」手動鈕）；同時透過 `/api/v1/orders/{id}/stream` SSE 推播、每 4 秒輪詢一次與切回分頁（`visibilitychange`）立即刷新，在入帳確認後自動切換至完整監控畫面。
+4. **金流背景入帳 Webhook (`POST /api/v1/commerce/webhook/{provider}`)**：
+   * 後端直接以 UTF-8 `urllib.parse.parse_qsl` 解析 `application/x-www-form-urlencoded` 表單（避免 Starlette 預設 `latin-1` 誤解碼綠界未帶 charset 之中文 `RtnMsg` 導致 `CheckMacValue` 驗章失敗）。
+   * 嚴格驗證 SHA256 `CheckMacValue`（`secrets.compare_digest`）、核對實付金額 `TradeAmt >= expected_total`，並於正式模式忽略 `SimulatePaid=1`。
+   * 付款成功（`RtnCode=1`）後將訂單由 `pending_payment` 升級為 `queued` 並透過 `order_store._notify` 即時推播給前端 SSE；授權失敗則標記 `payment_failed` 與 `payment_error`，絕不排入列印。
+5. **工坊管理後台 (`/admin`) 與調度開印**：
+   * 管理員透過 `ADMIN_TOKEN` 或 Cloudflare Zero Trust Access 進入 `/admin` (`AdminView.vue`)，可依狀態篩選訂單、執行手動放行 (`approve`)、取消 (`cancel`)、刪除 (`delete`)、調度開印 (`POST /api/v1/admin/printer/dispatch`) 或急停 (`emergency-stop`)。
+   * 開印前先在 `_print_lock` 互斥鎖內比對訂單的 `profile_id`/`config_hash` 與機台當前設定檔是否一致、再次掃描 G-code，再經 Moonraker 上傳啟動列印。即使後端重啟，Klipper 列印亦不中斷。
+6. **即時遙測與狀態同步 (SSE)**：
+   * `_order_status_sync()` 每 5 秒向 Moonraker 查詢遙測，廣播至 `/api/v1/printer/telemetry/stream`（上限 50 條並行 SSE），並在偵測到作品完工/失敗後自動更新訂單狀態並清理不再被佇列引用的 G-code。
 
 ---
 
@@ -150,41 +161,43 @@ job_id = hashlib.sha256(
 
 | 端點類型 | 防護機制 |
 |---|---|
-| 狀態變更端點 (POST/PUT/DELETE) | 強制 `X-CloudPrint-Client: 1` 自訂標頭，跨站請求觸發 CORS preflight 被白名單攔截 |
-| 管理員端點（開印、急停、佇列）| `Authorization: Bearer <ADMIN_TOKEN>` |
-| 攝影機端點 | 訂單 `access_token` 或管理員 Token 驗證 |
-| 訂單查詢 | 128-bit `access_token` + 電話號碼驗證，個資脫敏回傳 |
+| 狀態變更端點 (POST/PUT/DELETE) | 強制 `X-CloudPrint-Client: 1` 自訂標頭（金流/地圖外部 Webhook 除外），跨站請求觸發 CORS preflight 被白名單攔截 |
+| 管理後台端點 (`/api/v1/admin/*`) | `require_admin` 雙軌驗證：`Authorization: Bearer <ADMIN_TOKEN>` 或 Cloudflare Zero Trust Access JWT (`Cf-Access-Jwt-Assertion` + AUD + 選填 Email 白名單) |
+| 列印機管理端點（開印、佇列、`slicer/profiles`）| `Authorization: Bearer <ADMIN_TOKEN>`；當金流已啟用時 `print-local` 拒絕公開訪客 (`403`) |
+| 攝影機與訂單急停端點 | 管理員 `ADMIN_TOKEN`，或正於機台列印中之訂單 `X-Order-Token`（`is_order_on_printer()` 嚴格核對檔名與列印狀態，攝影機另開放完工 30 分鐘內） |
+| 訂單查詢與即時流 (`/orders/*`) | 192-bit `access_token` (`X-Order-Token`) 或 ≥8 碼電話驗證 (`POST /lookup`)，統一 `404` 防枚舉且個資脫敏回傳 |
+| 金流與電子地圖回呼 (`/commerce/webhook/*` 等) | SHA256 `CheckMacValue` 常數時間驗證、`TradeAmt` 實付金額比對、正式模式阻擋 `SimulatePaid=1`、UTF-8 嚴格表單解析與 HTML/JS 逃脫輸出 |
 
 ### 6.2 CORS 策略
-- `allow_origins` 限制為環境變數白名單（`quantumiceball.com`、`localhost:5173`）
+- `allow_origins` 限制為環境變數白名單（`cloudprint.quantumiceball.com`、`quantumiceball.com`、`api.quantumiceball.com`、`localhost:5173` 等）
 - 不使用 `allow_credentials`
 
 ### 6.3 切片安全
-- 本地並行上限 `asyncio.Semaphore(2)`，遠端 `Semaphore(5)`
-- 上傳 1MB 分塊流式讀取，超限即中止回傳 413
-- 3MF 解壓炸彈防護：總容量 100MB + 單檔 100MB 上限
+- 本地切片並行上限與單一解析 `Semaphore(1)`，遠端 `Semaphore(5)`
+- 上傳 1MB 分塊流式讀取，超限即中止回傳 413（Worker 邊緣強制檢查 `Content-Length` ≤ 25MB）
+- 3MF 解壓炸彈防護（總容量與單檔上限）
 
 ### 6.4 G-code 安全掃描
-- 掃描危險指令（M112 等）
+- 掃描危險指令（M112 等）與指令白名單
 - 噴嘴溫度 ≤ 300°C、熱床 ≤ 115°C 限制
 - 支援行號前綴、緊湊語法正則捕獲
 
 ### 6.5 伺服器端計價
 - 前端不傳遞金額，後端從 G-code 物理重量權威計算
-- 優惠碼由 `coupons.py` 伺服器端核銷，折抵後保障不低於物流底線
+- 優惠碼由 `coupons.py` 伺服器端核銷，折抵後保障不低於物流底線，並防重複電話核銷
 
 ### 6.6 部署安全
 - Webhook HMAC-SHA256 簽章驗證
-- 後端綁定 `127.0.0.1`，只接受 Tunnel 流量
-- 正式環境關閉 `/docs`
-- sudoers 嚴格限定為特定 systemctl 服務操作
+- 容器 Port 僅綁定 `127.0.0.1`，對外流量一律經 Cloudflare Tunnel
+- 正式環境關閉 `/docs` 與 `/openapi.json`
+- sudoers 與 systemd unit 採最小權限分離
 
-### 6.7 待實作安全項目
+### 6.7 安全項目追蹤狀態
 
-| 編號 | 項目 | 排程 |
+| 編號 | 項目 | 狀態 / 排程 |
 |---|---|---|
-| SEC-11 | `.orca_printer` 匯入 Zip Slip 防護 | Phase 3 |
-| SEC-12 | 綠界金流 CheckMacValue 簽章驗證 | Phase 4 |
+| SEC-11 | `.orca_printer` 匯入 Zip Slip 防護 | 目前僅讀取 `.3mf` 壓縮檔單一 JSON 不寫入磁碟；待日後新增匯入功能時實作 |
+| SEC-12 | 綠界金流 `CheckMacValue` 簽章與金額驗證 | ✅ 已實作（[ecpay.py](../cloudprint-backend/app/commerce/providers/ecpay.py) & [router.py](../cloudprint-backend/app/commerce/router.py)）|
 
 ---
 
@@ -203,9 +216,9 @@ OCI A1 上的 Self-Hosted Runner 接收任務（主動向外連線，免開 OCI 
    ↓
 git fetch origin main && git reset --hard origin/main（同步最新程式碼與 3MF 設定檔）
    ↓
-依部署模式執行 Docker Compose：
+依部署模式執行 Docker Compose（讀取主機端 `.env` 與選填 `.env.commerce`）：
   • 預設 (orca-only)：docker compose up -d --build --remove-orphans（僅跑切片 + Tunnel）
-  • 整合模式 (full) ：docker compose --profile full up -d --build（同時跑主後端 + 切片 + Tunnel）
+  • 整合模式 (full) ：docker compose --profile full up -d --build --remove-orphans（同時跑主後端 + 切片 + Tunnel）
    ↓
 自動執行容器內 curl http://localhost:8000/health 驗證健康狀態
 ```

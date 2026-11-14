@@ -14,27 +14,34 @@
 ```
 cloudprint-backend/
 ├── app/
-│   ├── main.py              ✅ FastAPI 入口、CORS 白名單、安全標頭中間件
-│   ├── config.py            ✅ Pydantic Settings（含 ORCA_PROFILES_DIR / ORCA_ACTIVE_PROFILE）
+│   ├── main.py              ✅ FastAPI 入口、CORS 白名單、安全標頭中間件、24h 過期單清理排程
+│   ├── config.py            ✅ Pydantic Settings（含 ORCA_*、CF_ACCESS_*、PUBLIC_*_URL、PAYMENT/LOGISTICS）
 │   ├── api/v1/
-│   │   ├── router.py        ✅ API 路由聚合器
-│   │   ├── slice.py         ✅ 切片試算 + .3mf 設定檔管理 CRUD API + G-code 下載
-│   │   ├── printer.py       ✅ 遙測、SSE、快照、管理員調度開印、緊急停止
+│   │   ├── router.py        ✅ API 路由聚合器（含 /admin、/commerce）
+│   │   ├── admin.py         ✅ 後台訂單放行/取消/刪除、開印調度、急停與配置檢視 (/api/v1/admin/*)
+│   │   ├── slice.py         ✅ 切片試算 + .3mf 設定檔唯讀清單 API + G-code 下載
+│   │   ├── printer.py       ✅ 遙測、SSE、攝影機票券/快照、調度開印、急停（含金流開啟時防護）
 │   │   ├── printables.py    ✅ Printables 匯入
-│   │   └── orders.py        ✅ 訂單查詢（需 access_token 驗證）
+│   │   └── orders.py        ✅ 訂單查詢（access_token / ≥8 碼電話）與單筆訂單即時 SSE (/stream)
+│   ├── commerce/
+│   │   ├── base.py          ✅ 金流／物流供應商抽象介面 (PaymentGateway / LogisticsGateway)
+│   │   ├── router.py        ✅ 統一結帳 (/checkout)、Webhook 驗章、7-11 電子地圖選店與回呼
+│   │   └── providers/
+│   │       └── ecpay.py     ✅ 綠界 AioCheckOut V5 (CheckMacValue SHA256) 與 7-11 C2C 電子地圖實作
 │   ├── services/
-│   │   ├── slicer.py        ✅ ProfileManager (.3mf 解析与嚴格校驗) + OrcaSlicer CLI + 雙層快取
+│   │   ├── admin_auth.py    ✅ 管理員雙軌認證（ADMIN_TOKEN Bearer + Cloudflare Zero Trust JWT）
+│   │   ├── slicer.py        ✅ ProfileManager (.3mf 解析與嚴格校驗) + OrcaSlicer CLI + 雙層快取
 │   │   ├── printables.py    ✅ Printables GraphQL 客戶端
 │   │   ├── stl_utils.py     ✅ STL 外框尺寸解析
-│   │   ├── moonraker.py     ✅ MoonrakerClient
-│   │   ├── orders.py        ✅ LocalOrderStore（access_token + 防覆寫）
+│   │   ├── moonraker.py     ✅ MoonrakerClient（支援 X-Api-Key 與 CF Zero Trust Service Token）
+│   │   ├── orders.py        ✅ LocalOrderStore（access_token、防覆寫、SSE 狀態推播訂閲）
 │   │   ├── coupons.py       ✅ 伺服器端優惠碼核銷
-│   │   └── gcode_utils.py   ✅ G-code 安全掃描器
+│   │   └── gcode_utils.py   ✅ G-code 安全掃描器（指令白名單與溫度限制）
 │   └── schemas/
 │       └── slice.py         ✅ Pydantic models
 └── orca/
-    ├── main.py              ✅ Cloud Run 無頭切片微服務（支援多 .3mf 設定檔與遠端設定注入）
-    ├── Dockerfile           ✅ 封裝 OrcaSlicer AppImage + profiles/
+    ├── main.py              ✅ 雲端無頭切片微服務（僅載入容器內建受信任 .3mf 設定檔）
+    ├── Dockerfile           ✅ 自動偵測 x86_64 / ARM64 (aarch64) 封裝 OrcaSlicer AppImage + profiles/
     └── profiles/
         ├── active.json      ✅ 明確指定預設啟用之 .3mf 設定檔 ID
         └── ke.3mf           ✅ OrcaSlicer 完整專案設定檔（Metadata/project_settings.config）
@@ -70,33 +77,35 @@ cloudprint-frontend/src/
 │   ├── GcodePreview.vue        ✅ 切片預覽（job_id 載入；拖入僅限 DEV）
 │   ├── PriceCard.vue           ✅ 報價明細
 │   ├── CheckoutForm.vue        ✅ 收件表單
-│   ├── StoreSelector.vue       ✅ 7-11 門市選擇 Mock
+│   ├── StoreSelector.vue       ✅ 7-11 門市選擇（支援綠界 C2C 電子地圖彈窗與 Mock 降級）
 │   ├── OrderTimeline.vue       ✅ 訂單進度時間軸
 │   ├── PrinterStatus.vue       ✅ 溫度儀表
-│   └── LiveStream.vue          ✅ WebRTC/MJPEG/快照三模式影像
+│   └── LiveStream.vue          ✅ WebSocket 攝影機串流（60s Ticket 驗證）
 │
 └── views/
     ├── HomeView.vue            ✅ 首頁（預覽分頁 + 切片自動切換）
-    ├── CheckoutView.vue        ✅ 結帳頁（排隊下單 + 優惠碼）
-    └── OrderView.vue           ✅ 訂單追蹤（SSE + 攝影機 + Token 驗證）
+    ├── CheckoutView.vue        ✅ 結帳頁（統一 /commerce/checkout + 綠界跳轉 + 優惠碼）
+    ├── OrderView.vue           ✅ 訂單追蹤（待機確認精簡頁 + 訂單 SSE/輪詢 + 攝影機）
+    └── AdminView.vue           ✅ 工坊管理控制台（/admin 雙軌認證、訂單審核與開印急停）
 ```
 
-### ⏳ 待完成功能
+### ⏳ 待完成與進階功能
 
-- [x] 後端 STL 尺寸超限檢查（A2，依 `.3mf` 設定檔動態解析 `build_volume`）
-- [x] `.3mf` 多設定檔動態管理 API（列表、切換啟用、上傳新增、刪除）
+- [x] 後端 STL 尺寸超限檢查（依 `.3mf` 設定檔動態解析 `build_volume`）
+- [x] `.3mf` 多設定檔唯讀查詢與嚴格指定校驗
+- [x] 綠界 ECPay 金流整合（AioCheckOut V5、SHA256 CheckMacValue 與實付金額驗證）
+- [x] 綠界 C2C 7-11 電子地圖門市選取整合（尚待擴充完工自動開立託運單）
+- [x] 後台管理 Admin Panel（`/admin` + `/api/v1/admin/*` + 雙軌認證）
 - [ ] 正式資料庫（PostgreSQL + Alembic）
-- [ ] 綠界 ECPay 金流整合
-- [ ] 綠界 C2C 7-11 物流整合
+- [ ] 綠界 C2C 自動開立物流託運單／寄件代碼
 - [ ] Resend 郵件通知
-- [ ] 後台管理 Admin Panel
 - [ ] 多機台農場調度
 
 ---
 
 ## 二、資安審計報告
 
-> **評估基準**：全系統具有公網 Cloudflare Tunnel 穿透與實體硬體控制。
+> **評估基準**：全系統具有公網 Cloudflare Tunnel 穿透與實體硬體控制。更詳細的進階漏洞稽核紀錄（V-01 ~ V-25）請一併參閱 [`SECURITY_OPEN_ISSUES.md`](../SECURITY_OPEN_ISSUES.md)。
 
 ### 漏洞追蹤看板
 
@@ -112,8 +121,8 @@ cloudprint-frontend/src/
 | **SEC-08** | ✅ 已修復 | 🟠 HIGH | G-code 模糊搜尋會印到他人模型 | [`5994c59`](https://github.com/SArthurX/3godc/commit/5994c59) |
 | **SEC-09** | ✅ 已修復 | 🟡 MEDIUM | 個資被提交進 Git | [`6fcb054`](https://github.com/SArthurX/3godc/commit/6fcb054) |
 | **SEC-10** | ✅ 已修復 | 🟡 MEDIUM | 錯誤訊息外洩內部資訊 | [`b08b0a2`](https://github.com/SArthurX/3godc/commit/b08b0a2), [`f46a365`](https://github.com/SArthurX/3godc/commit/f46a365) |
-| **SEC-11** | ⏳ 待修復 | 🟡 MEDIUM | `.orca_printer` Zip Slip 風險 | 待排程 Phase 3 |
-| **SEC-12** | ⏳ 待修復 | 🟡 MEDIUM | 綠界金流簽章驗證 | 待排程 Phase 4 |
+| **SEC-11** | ⏳ 待修復 | 🟡 MEDIUM | `.orca_printer` Zip Slip 風險（目前僅讀取 `.3mf` 單一 JSON 未解壓寫盤） | 待排程 |
+| **SEC-12** | ✅ 已實作 | 🟡 MEDIUM | 綠界金流 `CheckMacValue` 簽章 + `TradeAmt` 驗證 + UTF-8 解析 | [`ecpay.py`](../cloudprint-backend/app/commerce/providers/ecpay.py), [`router.py`](../cloudprint-backend/app/commerce/router.py) |
 
 ---
 
@@ -306,43 +315,60 @@ cloudprint-frontend/src/
 
 ---
 
-*最後更新：2026-11-15*
-*CloudPrint Project — Development Changelog & Security Audit Tracker*
-
-
----
-
 ## 八、3MF 切片設定檔管理架構重構（2026-11-08）
 
 ### 根源性重構：以單一 `.3mf` 取代傳統 44 個碎裂 JSON 與 `datadir`
-- **移除 `cloudprint-backend/orca/datadir/`**：刪除過往需同步維護 44 個 system/user machine、process、filament JSON 檔案的舊架構，統一收納至 [`cloudprint-backend/orca/profiles/`](file:///Users/sx/3godc/cloudprint-backend/orca/profiles)。
+- **移除 `cloudprint-backend/orca/datadir/`**：刪除過往需同步維護 44 個 system/user machine、process、filament JSON 檔案的舊架構，統一收納至 [`cloudprint-backend/orca/profiles/`](../cloudprint-backend/orca/profiles)。
 - **直接解析 `.3mf` 內建 `Metadata/project_settings.config`**：
-  - [`app/services/slicer.py`](file:///Users/sx/3godc/cloudprint-backend/app/services/slicer.py) 新增 `ThreeMFProfile` 與 `ProfileManager`。
+  - [`app/services/slicer.py`](../cloudprint-backend/app/services/slicer.py) 新增 `ThreeMFProfile` 與 `ProfileManager`。
   - 自動從 `{profile_id}.3mf` 萃取 770+ 項完整機台、工藝、線材攤平參數，計算 8 碼 SHA-256 `config_hash`、推算 `build_volume`（`printable_area` + `printable_height`）與噴嘴/熱床目標溫度，並轉為無頭 CLI 相容之 `--load-settings` JSON（`"from": "User"`, `"type": "process"`，移除 `"inherits"`）。
   - 修正 OrcaSlicer CLI 執行時產生 `00000.log` 污染專案目錄的問題（指定 `cwd=job_temp_dir`）。
 - **嚴格指定機制（拒絕盲猜）**：
-  - 若請求未傳入 `profile_id` 且 [`orca/profiles/active.json`](file:///Users/sx/3godc/cloudprint-backend/orca/profiles/active.json)（或 `ORCA_ACTIVE_PROFILE`）未明確指定，或指定的 `.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意挑選目錄下的 `.3mf`。
-- **多設定檔管理 API 與雲端切片微服務同步**：
-  - [`app/api/v1/slice.py`](file:///Users/sx/3godc/cloudprint-backend/app/api/v1/slice.py) 新增 `GET /api/v1/slicer/profiles` 唯讀查詢 API。
-  - [`orca/main.py`](file:///Users/sx/3godc/cloudprint-backend/orca/main.py) 與 [`orca/Dockerfile`](file:///Users/sx/3godc/cloudprint-backend/orca/Dockerfile) 同步改用 `profiles/`。
+  - 若請求未傳入 `profile_id` 且 [`orca/profiles/active.json`](../cloudprint-backend/orca/profiles/active.json)（或 `ORCA_ACTIVE_PROFILE`）未明確指定，或指定的 `.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意挑選目錄下的 `.3mf`。
+- **多設定檔唯讀查詢與安全邊界**：
+  - [`app/api/v1/slice.py`](../cloudprint-backend/app/api/v1/slice.py) 新增 `GET /api/v1/slicer/profiles` 唯讀查詢 API（強制管理員驗證）。
+  - [`orca/main.py`](../cloudprint-backend/orca/main.py) 與 [`orca/Dockerfile`](../cloudprint-backend/orca/Dockerfile) 同步改用 `profiles/`，且拒絕接受呼叫端注入設定 JSON，確保只使用映像檔與版控中受信任之 `.3mf`。
 
 ---
 
 ## 九、Oracle Cloud A1 (ARM64) 全棧容器化遷移與 Zero Trust 跨網硬體保護（2026-11-15）
 
 ### 1. 原生 ARM64 (`aarch64`) OrcaSlicer 切片引擎與多核並行
-- **自動架構偵測 ([`orca/Dockerfile`](file:///Users/sx/3godc/cloudprint-backend/orca/Dockerfile))**：支援於 Oracle Cloud Always Free Ampere A1 (`VM.Standard.A1.Flex`, 4 OCPU / 24GB RAM) 自動拉取官方 `OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_v2.5.0.AppImage` 原生執行，並修復 `squashfs-root` 非 root 使用者 (`orca`) 讀取權限問題。
-- **可配置多核並行 ([`orca/main.py`](file:///Users/sx/3godc/cloudprint-backend/orca/main.py))**：新增 `MAX_CONCURRENT_SLICES` 環境變數控制 `asyncio.Semaphore`，在 24GB RAM 環境下支援多模型同時切片並消除冷啟動延遲。
+- **自動架構偵測 ([`orca/Dockerfile`](../cloudprint-backend/orca/Dockerfile))**：支援於 Oracle Cloud Always Free Ampere A1 (`VM.Standard.A1.Flex`, 4 OCPU / 24GB RAM) 自動拉取官方 `OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_v2.5.0.AppImage` 原生執行，並修復 `squashfs-root` 非 root 使用者 (`orca`) 讀取權限問題。
+- **可配置多核並行 ([`orca/main.py`](../cloudprint-backend/orca/main.py))**：新增 `MAX_CONCURRENT_SLICES` 環境變數控制 `asyncio.Semaphore`，在 24GB RAM 環境下支援多模型同時切片並消除冷啟動延遲。
 
 ### 2. 三模組解耦與 Docker Compose Profiles 雙模式編排
-- **主後端容器化 ([`cloudprint-backend/Dockerfile`](file:///Users/sx/3godc/cloudprint-backend/Dockerfile) & [`docker-compose.yml`](file:///Users/sx/3godc/cloudprint-backend/docker-compose.yml))**：
+- **主後端容器化 ([`cloudprint-backend/Dockerfile`](../cloudprint-backend/Dockerfile) & [`docker-compose.yml`](../cloudprint-backend/docker-compose.yml))**：
   - 支援預設 `orca-only` 模式（僅跑 `orca-slicer` + `cloudflared`）與 `--profile full` 全棧整合模式（於 OCI 同時常駐運行 `cloudprint-backend` + `orca-slicer` + `cloudflared`）。
   - 樹莓派 Zero 2W 退居純硬體橋接節點（Touch Bridge），僅透過 Cloudflare Tunnel 將區網 Moonraker (`:7125`) 與 Webcam (`:8080`) 暴露予 OCI 主後端，徹底解放樹莓派記憶體與 SD 卡讀寫負載。
 
 ### 3. Cloudflare Zero Trust Service Token 與 Moonraker API Key 雙重硬體防護
-- **跨網硬體認證 ([`app/config.py`](file:///Users/sx/3godc/cloudprint-backend/app/config.py), [`moonraker.py`](file:///Users/sx/3godc/cloudprint-backend/app/services/moonraker.py), [`camera.py`](file:///Users/sx/3godc/cloudprint-backend/app/services/camera.py))**：
+- **跨網硬體認證 ([`app/config.py`](../cloudprint-backend/app/config.py), [`moonraker.py`](../cloudprint-backend/app/services/moonraker.py), [`camera.py`](../cloudprint-backend/app/services/camera.py))**：
   - 支援 `CF_ACCESS_CLIENT_ID` 與 `CF_ACCESS_CLIENT_SECRET`，使 OCI 後端可穿透受 Cloudflare Zero Trust Access (`Service Auth`) 保護的 `moonraker.quantumiceball.com` 與 `webcam.quantumiceball.com`。
   - 支援 `MOONRAKER_API_KEY`（自動注入 `X-Api-Key` Header），解決經 Cloudflare Tunnel 轉發時帶外網 `X-Forwarded-For` 導致 Moonraker 回傳 `401 Unauthorized` 的問題。
 
-### 4. GitHub Actions 自動化 CI/CD ([`.github/workflows/deploy-oci.yml`](file:///Users/sx/3godc/.github/workflows/deploy-oci.yml))
+### 4. GitHub Actions 自動化 CI/CD ([`.github/workflows/deploy-oci.yml`](../.github/workflows/deploy-oci.yml))
 - 導入 GitHub Actions Self-Hosted Runner（免開 OCI 防火牆 Port），當 `cloudprint-backend/**` 推送至 `main` 分支時自動拉取最新程式碼與 `.3mf` 設定檔、依 `OCI_DEPLOY_MODE` 重新建置容器並執行 `/health` 健康檢查驗證。
+
+---
+
+## 十、金流物流外掛、管理後台 (`/admin`) 與待機確認體驗（2026-11-15）
+
+### 1. 可插拔金流/物流外掛與綠界 ECPay 整合 ([`app/commerce/`](../cloudprint-backend/app/commerce/))
+- 新增 [`base.py`](../cloudprint-backend/app/commerce/base.py)、[`router.py`](../cloudprint-backend/app/commerce/router.py) 與 [`providers/ecpay.py`](../cloudprint-backend/app/commerce/providers/ecpay.py)，透過 `PAYMENT_PROVIDER` (`none` / `ecpay`) 與 `LOGISTICS_PROVIDER` (`mock` / `ecpay`) 自由切換。
+- **先付款後入列**：啟用金流時，結帳訂單先設為 `pending_payment`（不進入 `queued`，24 小時未付款由 `_storage_cleanup_loop` 自動過期取消）；同時 [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) 的 `/print-local` 拒絕未帶管理員憑證的公開請求 (`403`)。
+- **Webhook 安全檢核與 UTF-8 解析修正**：針對綠界 `ReturnURL` 常未帶 `charset=utf-8` 導致 Starlette `request.form()` 以 `latin-1` 誤解碼中文 `RtnMsg` 並破壞 `CheckMacValue` 的問題，改由 UTF-8 `urllib.parse.parse_qsl` 直接解析原始請求體；驗證 SHA256 `CheckMacValue`（常數時間比對）、實付 `TradeAmt >= expected_total` 與正式環境阻擋 `SimulatePaid=1` 後，才將訂單升格為 `queued`。
+- **網域預設值與電子地圖**：對齊 `PUBLIC_FRONTEND_URL=https://cloudprint.quantumiceball.com`（解決付款後「返回商店」找不到伺服器的問題），並整合 [`StoreSelector.vue`](../cloudprint-frontend/src/components/StoreSelector.vue) 7-11 C2C 電子地圖彈窗回傳。
+
+### 2. 工坊管理控制台 (`/admin`) 與雙軌認證
+- 後端新增 [`app/services/admin_auth.py`](../cloudprint-backend/app/services/admin_auth.py) 與 [`app/api/v1/admin.py`](../cloudprint-backend/app/api/v1/admin.py)，`require_admin` 同時支援 `Authorization: Bearer <ADMIN_TOKEN>`（不綁定任何外部雲端廠商）與 Cloudflare Zero Trust Access JWT (`Cf-Access-Jwt-Assertion` JWKS RS256/ES256 驗章 + 選填 Email 白名單)。
+- 前端新增 [`AdminView.vue`](../cloudprint-frontend/src/views/AdminView.vue)（`/admin` 路由），支援訂單篩選/搜尋、手動放行 (`approve`)、取消 (`cancel`)、刪除 (`delete`)、開印調度 (`dispatch`)、機台緊急停止 (`emergency-stop`) 與檢視環境配置；[`worker/proxy.js`](../cloudprint-frontend/worker/proxy.js) 同步於 D1 維護訂單狀態。
+
+### 3. 訂單狀態即時 SSE 與未確認訂單極簡待機畫面 ([`OrderView.vue`](../cloudprint-frontend/src/views/OrderView.vue), [`orders.py`](../cloudprint-backend/app/api/v1/orders.py))
+- 後端新增 `GET /api/v1/orders/{identifier}/stream` SSE 端點（配合 `LocalOrderStore.subscribe` / `_notify`）於訂單狀態更新時即時推播脫敏狀態，Cloudflare Worker 亦對此路徑略過 D1 攔截直接透傳至後端。
+- 前端 `OrderView.vue` 於訂單為 `pending_payment` / `payment_failed` / `cancelled` 時隱藏攝影機畫面、噴頭/熱床溫度、時間軸預估與詳細規格，亦不預先請求 `/camera/ticket` 或遙測 SSE，僅顯示訂單編號與「等待確認訂單是否成立」轉圈圈狀態卡；結合 SSE、4 秒輪詢與分頁焦點刷新，在金流確認後自動進入完整監控介面。
+
+---
+
+*最後更新：2026-11-15*
+*CloudPrint Project — Development Changelog & Security Audit Tracker*

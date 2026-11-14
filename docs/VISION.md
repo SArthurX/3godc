@@ -44,14 +44,15 @@
 
 | 層次 | 技術 | 說明 |
 |------|------|------|
-| **Frontend** | Vue 3 + Vite + Tailwind CSS v4 + Three.js | SPA，STL 3D 預覽器、切片路徑預覽、即時遙測看板、MJPEG/WebRTC 影像串流 |
-| **Backend API** | Python FastAPI + httpx | 非同步 API、OrcaSlicer 切片整合、Moonraker 控制 |
-| **Edge Layer** | Cloudflare Workers + R2 + D1 | 前端託管、API 代理、切片快取、G-code 邊緣儲存 |
+| **Frontend** | Vue 3 + Vite + Tailwind CSS v4 + Three.js | SPA，STL 3D 預覽器、切片路徑預覽、待機確認頁、即時遙測看板、管理控制台 (`/admin`) |
+| **Backend API** | Python FastAPI + httpx | 非同步 API、OrcaSlicer 切片整合、Moonraker 控制、可插拔金流/物流、SSE 訂單推播 |
+| **Edge Layer** | Cloudflare Workers + R2 + D1 | 前端託管、API 代理、切片快取、G-code 邊緣儲存、訂單 D1 同步與備援 |
 | **Slicer Engine** | Oracle Cloud A1 (ARM64) / Cloud Run + OrcaSlicer CLI | 雲端容器化無頭切片微服務（支援原生 `aarch64` 與 `x86_64`） |
 | **3D Printer** | Moonraker REST API (Klipper) | Ender 3 V3 KE 控制、溫度/進度遙測、檔案上傳與啟動 |
-| **Video Stream** | go2rtc (WebRTC/MSE) / MJPEG | 即時攝影機串流，支援外網低延遲 |
-| **Payment** | 綠界 ECPay AioCheckOut（規劃中）| 信用卡金流 |
-| **Logistics** | 綠界 ECPay C2C 物流（規劃中）| 7-11 門市取貨 |
+| **Video Stream** | WebSocket 二進位 JPEG Broadcaster + 快照代理 | 按需拉流、60 秒單次連線 Ticket 防窺探與 OOM 緩衝保護 |
+| **Payment** | 綠界 ECPay AioCheckOut V5（可插拔 Provider）| 線上刷卡（支援 `PAYMENT_PROVIDER=ecpay` 與免金流 `none` 模式）|
+| **Logistics** | 綠界 7-11 C2C 電子地圖選店 + 賣貨便 | 線上選店彈窗與門市資訊回傳（自動開立託運單規劃中）|
+| **Admin Auth** | `ADMIN_TOKEN` + Cloudflare Zero Trust JWT | 雙軌管理員驗證（適用瀏覽器 `/admin` 單一登入與 CLI API 操作）|
 | **Email** | Resend API（規劃中）| 事件觸發式通知信 |
 | **CI/CD** | GitHub Actions (OCI Runner) + GitHub Webhook (RPi) | Push 即自動部署至 Oracle Cloud 與樹莓派 |
 
@@ -60,8 +61,8 @@
 系統將「**切片 (Slicer)**」、「**主後端 (Backend)**」與「**印表機橋接 (Touch)**」解耦為三個可自由組合的模組，透過 Docker Compose Profiles 與環境變數支援三種部署拓撲：
 
 1. **模式 A（本機全包開發）**：Mac/PC 同時運行 FastAPI 後端、本機 OrcaSlicer CLI，並透過區網直連印表機 Moonraker。
-2. **模式 B（OCI 切片 + RPi 後端與 Touch，現行預設）**：Oracle Cloud Ampere A1 (4 OCPU / 24GB RAM) 常駐運行無頭 OrcaSlicer 切片微服務（零冷啟動）；樹莓派 Zero 2W 運行主後端並直連區網印表機。
-3. **模式 C（OCI 雲端中樞全包 + RPi 純 Touch 代理）**：Oracle Cloud A1 以 `docker compose --profile full` 同時運行主後端與切片微服務（容器內網 `http://orca:8000` 零延遲通訊）；樹莓派僅作為輕量網路橋接器（Cloudflare Tunnel），負責將指令轉發至區網 Moonraker (`:7125`) 與攝影機。
+2. **模式 B（OCI 切片 + RPi 後端與 Touch）**：Oracle Cloud Ampere A1 常駐運行無頭 OrcaSlicer 切片微服務（零冷啟動）；樹莓派 Zero 2W 運行主後端並直連區網印表機。
+3. **模式 C（OCI 雲端中樞全包 + RPi 純 Touch 代理，現行線上架構）**：Oracle Cloud A1 (4 OCPU / 24GB RAM) 以 `docker compose --profile full` 同時運行 `cloudprint-backend` 主後端與 `orca-slicer` 切片微服務（容器內網 `http://orca:8000` 零延遲通訊）；樹莓派僅作為輕量網路橋接器（Cloudflare Tunnel），負責將指令轉發至區網 Moonraker (`:7125`) 與攝影機。
 
 ```mermaid
 flowchart TD
@@ -109,8 +110,8 @@ flowchart TD
 
 | 網域 | 服務用途 | 指向目標 | 安全防護機制 |
 | :--- | :--- | :--- | :--- |
-| `https://quantumiceball.com` | Vue 3 前端 SPA + 邊緣路由 | Cloudflare Workers Assets | Content-Length 限制、D1 IP 切片配額限流 |
-| `https://api.quantumiceball.com` | FastAPI 主後端 API | OCI A1 `http://backend:8000` (Tunnel) | CORS 白名單、`ADMIN_TOKEN`、`X-Order-Token` |
+| `https://cloudprint.quantumiceball.com` | Vue 3 前端 SPA + 邊緣路由 (`PUBLIC_FRONTEND_URL`) | Cloudflare Workers Assets | Content-Length 限制、D1 IP 切片配額限流、`/admin` Zero Trust Access |
+| `https://api.quantumiceball.com` | FastAPI 主後端 API (`PUBLIC_BACKEND_URL`) | OCI A1 `http://backend:8000` (Tunnel) | CORS 白名單、`ADMIN_TOKEN` / Zero Trust JWT、`X-Order-Token`、ECPay `CheckMacValue` |
 | `https://orca.quantumiceball.com` | OrcaSlicer 雲端切片微服務 | OCI A1 `http://orca:8000` (Tunnel) | 強制驗證 `Authorization: Bearer <ORCA_API_KEY>` |
 | `https://moonraker.quantumiceball.com` | 家中印表機 Moonraker 橋接 | 樹莓派轉發 `http://192.168.0.156:7125` (Tunnel) | Cloudflare Zero Trust Access (`Service Auth`) + `X-Api-Key` |
 | `https://webcam.quantumiceball.com` | 家中印表機 Webcam 橋接 | 樹莓派轉發 `http://192.168.0.156:8080` (Tunnel) | Cloudflare Zero Trust Access (`Service Auth`) |
@@ -171,9 +172,9 @@ flowchart TD
 - 遠端切片伺服器 URL 與金鑰
 - 切片任務超時時間
 
-### 動態切片引擎改造
+### 動態切片安全原則
 
-切片請求可指定 `profile_id`（未傳則讀取 `active.json` 的 `active_profile_id`），由 `ProfileManager` 從 `{profile_id}.3mf` 提取 `Metadata/project_settings.config`，將 `"from"` 轉換為 `"User"`、`"type"` 設為 `"process"` 並移除 `"inherits"` 後，以獨立臨時目錄執行無頭切片：
+切片請求指定或讀取 `active.json` / `ORCA_ACTIVE_PROFILE` 的 `{profile_id}.3mf` 後，由 `ProfileManager` 從 `.3mf` 提取 `Metadata/project_settings.config`，將 `"from"` 轉換為 `"User"`、`"type"` 設為 `"process"` 並移除 `"inherits"` 後執行無頭切片：
 ```bash
 OrcaSlicer \
   --datadir "/tmp/run_{req_id}/datadir" \
@@ -183,15 +184,14 @@ OrcaSlicer \
   --outputdir "/tmp/run_{req_id}/" input.stl
 ```
 
-若啟用遠端 Cloud Run 切片，主後端會將解析後的 `profile_id` 與 `profile_settings_json` 隨同 STL 一併轉發至微服務，確保本機與雲端切片參數 100% 同步且無須重新部署容器映像檔。
+若啟用遠端切片微服務（`REMOTE_SLICER_URL`），主後端僅轉發 `profile_id` 與 `orientation`（不允許呼叫端直接注入設定 JSON），確保所有切片皆使用容器與版本庫內建的受信任 `.3mf` 設定檔。
 
-### 前端管理後台 UI 規劃
+### 前端管理後台 UI
 
-- **`/admin/login`**：管理者登入
-- **`/admin`**：系統狀態概況（連線、健康度、當前配方卡片）
-- **`/admin/profiles`**：切片配置中心（拖曳匯入、三頁籤瀏覽、卡片操作）
-- **`/admin/hardware`**：硬體配置（Moonraker 連線測試、Webcam 即時翻轉預覽）
-- **`/admin/pricing`**：計價規則設定
+- **已實作 (`/` + `/admin` -> `AdminView.vue`)**：
+  - 支援 **`ADMIN_TOKEN` 登入** 或 **Cloudflare Zero Trust Access JWT 免密碼驗證**。
+  - 提供全部訂單總覽與狀態篩選（`pending_payment` / `queued` / `printing` / `completed` / `payment_failed` / `cancelled`）、搜尋、手動放行 (`approve`)、取消 (`cancel`)、刪除 (`delete`)、開印調度 (`dispatch`)、機台緊急停止 (`emergency-stop`) 以及非敏感環境與金流/計價配置檢視 (`/api/v1/admin/config`)。
+- **未來規劃擴充**：設定檔瀏覽／線上調價／硬體連線測試獨立分頁（`/admin/profiles`、`/admin/hardware`、`/admin/pricing`）。
 
 ---
 
@@ -263,8 +263,8 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 ```
 
-- **`status` 狀態機**：`pending` → `paid` → `printing` → `completed` → `shipped` → `cancelled`
-- **`access_token`**：128-bit 隨機值，用於訂單查詢驗證
+- **`status` 狀態機**：`pending_payment`（等待金流確認）→ `queued`（已付款或免金流確認入列）→ `printing` → `completed` / `failed` / `stopped` / `cancelled` / `payment_failed`（與後續 `shipped`）
+- **`access_token`**：192-bit 隨機值（`token_urlsafe(24)`），用於訂單查詢、狀態 SSE 與列印期間攝影機/急停驗證
 
 ### 5.3 後台管理資料表（規劃中）
 
@@ -319,9 +319,9 @@ erDiagram
 #### `filament_spools` — 實體線材料捲追蹤表
 - 避免印到一半斷料/空打造成成品報銷
 
-### 5.5 金流與物流擴展（規劃中）
-- 支援綠界 ECPay / LINE Pay 金流
-- 訂單狀態連鎖：付款成功 → 自動建立列印佇列 → 完成後自動取得 7-11 寄件代碼
+### 5.5 金流與物流擴展（已整合 ECPay 金流與電子地圖，自動託運單規劃中）
+- 已實作可插拔 Commerce 架構，支援綠界 ECPay AioCheckOut V5 刷卡、Webhook 驗章後自動轉 `queued` 及 7-11 C2C 電子地圖選店（亦可切換 `PAYMENT_PROVIDER=none` 免金流運行）
+- 後續擴充：完工後自動呼叫物流 API 取得 7-11 寄件代碼、LINE Pay 支援
 
 ### 5.6 會員體系（規劃中）
 - 使用者帳號與個人作品展示櫃
@@ -330,28 +330,39 @@ erDiagram
 
 ## 六、API 端點設計
 
-### 後台管理端點 (Admin，規劃中)
+### 後台管理端點 (`/api/v1/admin/*`，已實作)
 
-所有端點需攜帶 `Authorization: Bearer <ADMIN_TOKEN>`。
+受 `require_admin` 保護，支援 `Authorization: Bearer <ADMIN_TOKEN>` 或 Cloudflare Zero Trust Access JWT (`Cf-Access-Jwt-Assertion`) 雙軌認證：
 
 | 方法 | 路徑 | 說明 |
 | :--- | :--- | :--- |
-| `POST` | `/api/v1/admin/auth/login` | 管理員登入 |
-| `GET/PUT` | `/api/v1/admin/settings` | 系統設定讀寫 |
+| `GET` | `/api/v1/admin/orders` | 查詢所有狀態訂單、各狀態統計數與即時機台狀態 |
+| `POST` | `/api/v1/admin/orders/{order_id}/approve` | 手動放行訂單進入 `queued` 排隊佇列 |
+| `POST` | `/api/v1/admin/orders/{order_id}/cancel` | 取消尚未開印訂單並清理未引用 G-code |
+| `DELETE` | `/api/v1/admin/orders/{order_id}` | 刪除測試或已終止訂單紀錄 |
+| `POST` | `/api/v1/admin/printer/dispatch` | 開印指定訂單或 FIFO 佇列下一筆 |
+| `POST` | `/api/v1/admin/printer/emergency-stop` | 觸發機台緊急停止 (`M112`) |
+| `GET` | `/api/v1/admin/config` | 檢視非敏感系統計價、金流模式、公開 URL 與 Zero Trust 設定狀態 |
+
+### 金流與物流端點 (`/api/v1/commerce/*`，已實作)
+
+| 方法 | 路徑 | 說明 |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/commerce/config` | 查詢當前啟用之 `payment_provider` 與 `logistics_provider` |
+| `POST` | `/api/v1/commerce/checkout` | 統一結帳入口（免金流直入 `queued`，或建立 `pending_payment` 回傳收銀台表單） |
+| `POST` | `/api/v1/commerce/webhook/{provider}` | 接收金流背景付款通知（驗證 `CheckMacValue` 與金額後升級為 `queued`） |
+| `POST` | `/api/v1/commerce/logistics/map` | 產生 7-11 C2C 超商電子地圖選店表單 |
+| `POST` | `/api/v1/commerce/logistics/map/callback` | 接收選店結果並透過 `postMessage` 回傳結帳頁 |
+
+### 後台動態設定與前台選項端點 (規劃中)
+
+| 方法 | 路徑 | 說明 |
+| :--- | :--- | :--- |
+| `GET/PUT` | `/api/v1/admin/settings` | 線上系統設定／計價規則讀寫 |
 | `POST` | `/api/v1/admin/settings/test-connection` | 測試 Moonraker / Webcam 連線 |
-| `GET` | `/api/v1/admin/profiles` | 設定檔清單 |
-| `POST` | `/api/v1/admin/profiles/import` | 匯入 `.orca_printer` 或 `.json` |
-| `GET/PUT/DELETE` | `/api/v1/admin/profiles/{id}` | 設定檔 CRUD |
-| `GET/PUT` | `/api/v1/admin/active-recipe` | 切片配方組合 |
+| `GET` | `/api/v1/config/options` | 前台選單（可用線材、品質、計價規則） |
 
-### 前台公開端點 (Public，規劃中)
-
-| 方法 | 路徑 | 說明 |
-| :--- | :--- | :--- |
-| `GET` | `/api/v1/config/options` | 前台選單（可用線材、品質、計價規則）|
-| `GET` | `/api/v1/config/printer-status` | 鏡頭 URL 與翻轉設定（不暴露內網 IP）|
-
-### 現行已實作端點
+### 其餘現行已實作端點
 
 | 方法 | 路徑 | 說明 |
 |------|------|------|
@@ -366,11 +377,12 @@ erDiagram
 | `POST` | `/api/v1/printer/camera/ticket` | 換取攝影機 WebSocket 60 秒一次性連線票券（需 `X-Order-Token` 或管理員認證） |
 | `GET` | `/api/v1/printer/snapshot` | 攝影機快照（需 `X-Order-Token` 或管理員認證） |
 | `GET` | `/api/v1/printer/stream-info` | 攝影機串流資訊（需 `X-Order-Token` 或管理員認證） |
-| `POST` | `/api/v1/printer/dispatch-next` | 管理員調度列印（需管理員認證）|
-| `GET` | `/api/v1/printer/queue` | 列印佇列（需管理員認證）|
-| `POST` | `/api/v1/printer/emergency-stop` | 緊急停止（需管理員認證或當前列印中訂單之 `X-Order-Token`）|
+| `POST` | `/api/v1/printer/dispatch-next` | 管理員調度列印（需 `ADMIN_TOKEN` 認證）|
+| `GET` | `/api/v1/printer/queue` | 列印佇列（需 `ADMIN_TOKEN` 認證）|
+| `POST` | `/api/v1/printer/emergency-stop` | 緊急停止（需 `ADMIN_TOKEN` 認證或當前列印中訂單之 `X-Order-Token`）|
 | `POST` | `/api/v1/orders/lookup` | 訂單查詢（透過 JSON Body 或 `X-Order-Token` 驗證）|
-| `GET` | `/api/v1/orders/{identifier}` | 訂單詳情查詢（透過 `X-Order-Token` 或管理員認證）|
+| `GET` | `/api/v1/orders/{identifier}/stream` | 單筆訂單即時狀態變更 SSE 推播（透過 `X-Order-Token` 或 `ADMIN_TOKEN` 驗證）|
+| `GET` | `/api/v1/orders/{identifier}` | 訂單詳情查詢（透過 `X-Order-Token` 或 `ADMIN_TOKEN` 驗證）|
 
 ---
 
@@ -392,24 +404,33 @@ erDiagram
 
 ## 八、環境變數說明
 
-完整設定請見 `cloudprint-backend/.env.example`
+完整設定請見 [`cloudprint-backend/.env.example`](../cloudprint-backend/.env.example) 與 [`cloudprint-backend/app/commerce/.env.commerce.example`](../cloudprint-backend/app/commerce/.env.commerce.example)
 
 | 變數 | 預設值 | 說明 |
 |------|--------|------|
 | `MOCK_SLICER` | `false` | Mock 模式 |
 | `ORCA_SLICER_PATH` | `/Applications/OrcaSlicer.app/...` | OrcaSlicer 執行檔路徑 |
-| `ORCA_PROFILES_DIR` | `orca/profiles` | `.3mf` 切片設定檔存放目錄 |
+| `ORCA_PROFILES_DIR` | `./orca/profiles` | `.3mf` 切片設定檔存放目錄 |
 | `ORCA_ACTIVE_PROFILE` | `""` | 指定啟用之 `.3mf` 設定檔 ID（若未設則讀取 `orca/profiles/active.json`） |
 | `SLICE_TIMEOUT_SEC` | `120` | 切片超時秒數 |
 | `PRICE_PER_GRAM` | `3` | 每克單價 |
 | `MIN_PRINT_FEE` | `80` | 最低起印費 |
-| `SHIPPING_FEE` | `60` | 運費 |
+| `SHIPPING_FEE` | `60` | 運費預設值（`.env.example` 示範設為 `38`）|
 | `MOONRAKER_HOST` | `http://192.168.0.156:7125` | Moonraker API URL（雲端 OCI 填 `https://moonraker.quantumiceball.com`） |
 | `MOONRAKER_API_KEY` | `""` | Moonraker 跨網授權金鑰（透過 Tunnel 連線時自動帶入 `X-Api-Key`） |
 | `WEBCAM_STREAM_URL` | `http://...` | 攝影機 MJPEG 串流 URL |
 | `WEBCAM_SNAPSHOT_URL` | `http://...` | 攝影機快照 URL |
 | `CF_ACCESS_CLIENT_ID` | `""` | Cloudflare Zero Trust Service Token ID（保護遠端硬體 Tunnel） |
 | `CF_ACCESS_CLIENT_SECRET` | `""` | Cloudflare Zero Trust Service Token Secret |
+| `CF_ACCESS_TEAM_DOMAIN` | `""` | Cloudflare Zero Trust 團隊網域（供 `/admin` JWT 驗證，選填）|
+| `CF_ACCESS_AUD` | `""` | Zero Trust Access Application Audience (AUD) Tag |
+| `CF_ACCESS_ALLOWED_EMAILS` | `""` | 允許登入管理後台之 Email 白名單（逗號分隔，選填）|
+| `PAYMENT_PROVIDER` | `none` | 金流外掛名稱（`none` 免付款直入佇列 \| `ecpay` 綠界刷卡）|
+| `LOGISTICS_PROVIDER` | `mock` | 物流選店外掛（`mock` 內建門市 \| `ecpay` 綠界 7-11 電子地圖）|
+| `PUBLIC_FRONTEND_URL` | `https://cloudprint.quantumiceball.com` | 金流付款後「返回商店」跳轉前端基準網址 |
+| `PUBLIC_BACKEND_URL` | `https://api.quantumiceball.com` | 接收金流 Webhook 與電子地圖回呼之後端基準網址 |
+| `ECPAY_TEST_MODE` | `true` | `.env.commerce`：是否使用綠界 Stage 測試環境金鑰 |
+| `ECPAY_PAYMENT_METHODS` | `Credit` | `.env.commerce`：綠界允許之付款方式（`Credit` / `ALL` 等）|
 | `ORCA_API_KEY` | — | OrcaSlicer 切片微服務 Bearer 驗證金鑰 |
 | `OCI_DEPLOY_MODE` | `orca-only` | OCI 容器編排模式（`orca-only` 僅跑切片；`full` 同時啟動主後端 + 切片） |
 | `MAX_CONCURRENT_SLICES` | `2` | 單機最大同時切片並行數 |
@@ -426,20 +447,23 @@ erDiagram
 ### Phase 2：後端資料層與配置服務
 - [x] `.3mf` 專案設定檔動態解析與多設定檔管理（`ProfileManager` + `orca/profiles/` + 嚴格指定校驗）
 - [x] 動態 `config_hash` 與 `build_volume` 從 `.3mf` 計算並納入快取雜湊
-- [ ] 建立 SQLite 資料庫模型（SystemSetting）
+- [ ] 建立獨立資料庫模型（PostgreSQL / SQLite SystemSetting）
 
 ### Phase 3：後台管理 API 與 Admin 前端
-- [x] `.3mf` Profile CRUD（列表、切換啟用、上傳、刪除）API
-- [ ] Vue Router `/admin` 子路由與認證 Guard
-- [ ] 設定檔管理、硬體配置、計價規則 UI
+- [x] 唯讀 `.3mf` Profile 清單查詢 API（由版控與部署維護設定安全）
+- [x] Vue Router `/admin` 控制台 (`AdminView.vue`) 與雙軌認證（`ADMIN_TOKEN` + Zero Trust JWT）
+- [x] 訂單總覽／手動放行／取消／刪除／開印調度／急停與環境檢視介面
+- [ ] 線上動態調價與硬體連線測試獨立分頁
 
 ### Phase 4：綠界金流與物流串接
-- [ ] 綠界 AioCheckOut 刷卡與 Webhook 驗證
-- [ ] 7-11 C2C 物流電子地圖與託運單 API
+- [x] 綠界 AioCheckOut V5 刷卡結帳、`CheckMacValue` + 金額驗章與 UTF-8 Webhook 解析
+- [x] 7-11 C2C 物流電子地圖彈窗選店回傳整合
+- [x] 未付款訂單待機確認畫面（`OrderView.vue`）與訂單狀態即時 SSE 串流
+- [ ] 綠界自動建立 7-11 C2C 物流託運單／寄件代碼 API
 
 ### Phase 5：通知、外網部署與上線營運
+- [x] OCI Ampere A1 (`--profile full`) + Cloudflare Workers/R2/D1 線上雲端架構部署
 - [ ] Resend Email 通知自動化
-- [ ] VPS 雲端部署 + 網域 + SSL
 
 ### Phase 6：多機台農場調度
 - [ ] 機台註冊與動態派工排程

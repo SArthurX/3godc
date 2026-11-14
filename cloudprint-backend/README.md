@@ -6,7 +6,7 @@
 
 ---
 
-## 🏗️ 彈性部署拓撲（4 種運作模式隨時切換）
+## 🏗️ 彈性部署拓撲（3 種運作模式隨時切換）
 
 系統分為三大獨立積木，完全透過環境變數銜接，無須修改程式碼即可自由組合：
 1. **Slicer（切片器）**：由 `REMOTE_SLICER_URL` 控制（留空則呼叫本機 CLI，設定則轉發給遠端容器）。
@@ -17,7 +17,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **1. 本機全包開發**<br>*(Local All-in-One)* | Mac / PC 本機 | Mac / PC 本機 | 區網直連 (`192.168.x.x`) | `REMOTE_SLICER_URL=` (留空)<br>`uv run uvicorn app.main:app --reload` |
 | **2. OCI 切片 + RPi 後端**<br>*(混合分工模式)* | **Oracle Cloud A1** | 樹莓派 Zero 2W | 樹莓派區網直連 | OCI 執行：`docker compose up -d` (僅啟動 `orca`)<br>RPi 執行主後端並將 `REMOTE_SLICER_URL` 指向 OCI |
-| **3. OCI 全包 + RPi 純 Touch**<br>*(雲端中樞模式)* | **Oracle Cloud A1** | **Oracle Cloud A1** | RPi 僅跑 Tunnel 轉發區網印表機 (`:7125`) | OCI 執行：`docker compose --profile full up -d`<br>內部以 `http://orca:8000/slice` 零延遲直連切片 |
+| **3. OCI 全包 + RPi 純 Touch**<br>*(雲端中樞模式，現行線上架構)* | **Oracle Cloud A1** | **Oracle Cloud A1** | RPi 僅跑 Tunnel 轉發區網印表機 (`:7125`) | OCI 執行：`docker compose --profile full up -d`<br>內部以 `http://orca:8000/slice` 零延遲直連切片 |
 
 ---
 
@@ -62,7 +62,7 @@ docker compose --profile full up -d --build
 
 1. **Cloudflare R2（大檔案對象儲存）**：存放 `.stl` / `.3mf` 原始模型與 `.gcode` 切片產物。前端預覽直接從 R2 邊緣拉取；後端派工開印時若本地無檔案，會自動從 `R2_PUBLIC_DOMAIN` 串流下載。
 2. **主後端 `data/orders.json`（權威狀態源 Master）**：
-   * 負責 **FIFO 排隊派工 (`dispatch-next`)**、**每 10 秒 Moonraker 完工自動偵測 (`_order_status_sync`)**、**攝影機觀看權限校驗 (`verify_camera_access`)** 與 **優惠碼防重複核銷**。
+   * 負責 **金流 Webhook 狀態升格**、**FIFO 排隊派工 (`dispatch-next`)**、**每 5 秒 Moonraker 完工自動偵測 (`_order_status_sync`)**、**攝影機觀看權限校驗 (`verify_camera_access`)** 與 **優惠碼防重複核銷**。
    * 讓 FastAPI 後端具備 **100% 獨立運作能力**（無論在 Mac 本機、RPi 或 OCI 皆不需依賴外部雲端 DB 連線即可跑通完整閉環）。
 3. **Cloudflare D1（邊緣快取與高可用唯讀備援 Read Replica）**：
    * 快取 `slice_cache`（相同模型與設定 0ms 秒回報價）。
@@ -70,9 +70,8 @@ docker compose --profile full up -d --build
 
 ## API 文件
 
-啟動後開啟（需設定 `ENABLE_API_DOCS=true`）：
+啟動後開啟（需設定 `ENVIRONMENT=development` 或 `ENABLE_DOCS=true`）：
 - Swagger UI: http://localhost:8000/docs
-- ReDoc: http://localhost:8000/redoc
 - 權限與認證總覽：[`docs/API_AUTH.md`](../docs/API_AUTH.md)
 
 ## 目前已實作端點
@@ -84,7 +83,9 @@ docker compose --profile full up -d --build
 | GET | `/api/v1/slicer/profiles` | 唯讀列出所有可用 `.3mf` 切片設定檔與目前啟用之 `active_profile_id`（需管理員認證） |
 | GET | `/api/v1/gcode/{job_id}` | 下載切片 G-code |
 | GET/POST | `/api/v1/printer/*` | Moonraker 機台遙測、SSE 串流、攝影機票券/快照 (`X-Order-Token`)、排隊調度開印、緊急停止 |
-| GET/POST | `/api/v1/orders/*` | 訂單查詢（`POST /lookup` 或 `X-Order-Token` 標頭驗證） |
+| GET/POST | `/api/v1/orders/*` | 訂單查詢（`POST /lookup` 或 `X-Order-Token` 標頭驗證）與訂單狀態即時 SSE (`GET /{id}/stream`) |
+| GET/POST | `/api/v1/commerce/*` | 統一結帳（`none` 直入佇列或 `ecpay` AioCheckOut 跳轉）、金流 Webhook (`CheckMacValue` 驗證) 與 7-11 電子地圖選店 |
+| GET/POST/DELETE | `/api/v1/admin/*` | 管理後台 API（訂單總覽/放行/取消/刪除、開印調度、急停與非敏感設定檢視；`ADMIN_TOKEN` / Zero Trust JWT 雙軌驗證） |
 
 ## 3MF 切片設定檔管理 (`orca/profiles/`)
 
@@ -110,7 +111,7 @@ API 會回傳模擬數據，方便前端開發。
 總價   = 材料費 + 運費
 ```
 
-預設參數（可透過 `.env` 調整）：
+預設參數（`app/config.py`，可透過 `.env` 調整）：
 - `PRICE_PER_GRAM=3` — 每克 3 元
 - `MIN_PRINT_FEE=80` — 最低起印 80 元
-- `SHIPPING_FEE=60` — 運費 38 元
+- `SHIPPING_FEE=60` — 程式預設運費 60 元（`.env.example` 示範為 `38`；另可透過 `.env.commerce` 設定綠界 ECPay 金流／7-11 電子地圖）

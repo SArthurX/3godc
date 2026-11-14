@@ -10,9 +10,10 @@
 
 所有專案文檔已整合收錄至 [`docs/`](./docs/) 目錄：
 
-- 📘 **[願景與架構設計 (VISION.md)](./docs/VISION.md)**：產品願景、美學風格、系統架構、動態設定規格與未來路線圖。
-- ⚙️ **[系統工作流程 (WORKFLOW.md)](./docs/WORKFLOW.md)**：端到端切片流程、雙層快取、邊緣直出、派工排程與安全防護架構。
-- 📜 **[開發紀錄與修復追蹤 (CHANGELOG.md)](./docs/CHANGELOG.md)**：現行功能矩陣、資安審計報告 (SEC-01~12)、回歸修復歷程與驗收清單。
+- 📘 **[願景與架構設計 (VISION.md)](./docs/VISION.md)**：產品願景、美學風格、系統架構、金流/物流/後台規格與路線圖。
+- ⚙️ **[系統工作流程 (WORKFLOW.md)](./docs/WORKFLOW.md)**：端到端切片流程、雙層快取、結帳金流回呼、待機確認頁、派工排程與安全防護架構。
+- 🔐 **[API 權限與金鑰手冊 (API_AUTH.md)](./docs/API_AUTH.md)**：全系統 API 認證邊界、`ADMIN_TOKEN`、Cloudflare Zero Trust JWT 與訂單 `access_token` 管理。
+- 📜 **[開發紀錄與修復追蹤 (CHANGELOG.md)](./docs/CHANGELOG.md)**：現行功能矩陣、資安審計報告 (SEC-01~12)、回歸修復歷程與近期更新紀錄。
 - 🗺️ **[文件索引 (README.md)](./docs/README.md)**：文檔庫總覽與模組導讀。
 
 ---
@@ -22,8 +23,9 @@
 ### 後端 (FastAPI)
 ```bash
 cd cloudprint-backend
-source .venv/bin/activate
-uvicorn app.main:app --reload --port 8000
+uv run uvicorn app.main:app --reload --port 8000
+# 或啟用既有虛擬環境後執行：
+# source .venv/bin/activate && uvicorn app.main:app --reload --port 8000
 ```
 
 ### 前端 (Vue 3)
