@@ -5,7 +5,8 @@ const props = defineProps({
   status: {
     type: String,
     default: 'printing',
-    validator: (val) => ['queued', 'heating', 'printing', 'completed', 'shipped'].includes(val),
+    validator: (val) =>
+      ['pending_payment', 'payment_failed', 'failed', 'cancelled', 'queued', 'heating', 'printing', 'completed', 'shipped'].includes(val),
   },
   progress: {
     type: Number,
@@ -22,6 +23,10 @@ const props = defineProps({
   bedTarget: {
     type: Number,
     default: 60,
+  },
+  paymentError: {
+    type: String,
+    default: '',
   },
 })
 
@@ -58,18 +63,62 @@ const steps = computed(() => [
   },
 ])
 
+const isBlockedStatus = computed(() =>
+  ['pending_payment', 'payment_failed', 'failed', 'cancelled'].includes(props.status)
+)
+
+const blockedMeta = computed(() => {
+  switch (props.status) {
+    case 'pending_payment':
+      return {
+        label: '待完成付款',
+        title: '等待線上付款完成',
+        message: '請於剛才開啟的金流分頁完成付款；付款確認後，系統會自動將此訂單排入製作佇列。',
+        isError: false,
+      }
+    case 'payment_failed':
+      return {
+        label: '付款失敗',
+        title: '線上付款未完成或授權失敗',
+        message: props.paymentError
+          ? `金流回傳訊息：${props.paymentError}。此訂單不會進入列印排程，請重新下單。`
+          : '此訂單付款未成功，不會進入列印排程，請返回首頁重新下單。',
+        isError: true,
+      }
+    case 'failed':
+      return {
+        label: '製作失敗',
+        title: '訂單製作中止',
+        message: props.paymentError || '機台作業異常或切片驗證未通過，請聯繫客服或重新下單。',
+        isError: true,
+      }
+    case 'cancelled':
+      return {
+        label: '已取消',
+        title: '訂單已取消或付款逾時',
+        message: props.paymentError || '此訂單已取消，不會進行列印製作。',
+        isError: true,
+      }
+    default:
+      return null
+  }
+})
+
 const currentIndex = computed(() => {
+  if (isBlockedStatus.value) return -1
   const idx = steps.value.findIndex((s) => s.key === props.status)
   return idx !== -1 ? idx : 0
 })
 
 function getNodeState(index) {
+  if (currentIndex.value === -1) return 'pending'
   if (index < currentIndex.value) return 'completed'
   if (index === currentIndex.value) return 'active'
   return 'pending'
 }
 
 const currentStepObj = computed(() => steps.value[currentIndex.value] || steps.value[0])
+const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.value.label)
 </script>
 
 <template>
@@ -80,13 +129,47 @@ const currentStepObj = computed(() => steps.value[currentIndex.value] || steps.v
         <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-1">Craft Progress</p>
         <h3 class="font-heading text-xl text-charcoal font-medium">製作進度歷程</h3>
       </div>
-      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-body tracking-wider bg-cream border border-clay text-charcoal">
+      <div
+        class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-body tracking-wider border"
+        :class="
+          blockedMeta?.isError
+            ? 'bg-rose/10 border-rose/30 text-rose'
+            : 'bg-cream border-clay text-charcoal'
+        "
+      >
         <span
           class="w-1.5 h-1.5 rounded-full transition-colors duration-300"
-          :class="props.status === 'completed' || props.status === 'shipped' ? 'bg-sage' : 'bg-terracotta animate-pulse'"
+          :class="
+            blockedMeta?.isError
+              ? 'bg-rose'
+              : props.status === 'completed' || props.status === 'shipped'
+                ? 'bg-sage'
+                : 'bg-terracotta animate-pulse'
+          "
         ></span>
-        <span>{{ currentStepObj.label }}</span>
+        <span>{{ statusLabel }}</span>
       </div>
+    </div>
+
+    <!-- Pending / Failed / Cancelled Alert Banner -->
+    <div
+      v-if="blockedMeta"
+      class="mb-6 p-4 rounded-lg border text-xs leading-relaxed"
+      :class="
+        blockedMeta.isError
+          ? 'bg-rose/10 border-rose/30 text-rose'
+          : 'bg-cream border-terracotta/40 text-charcoal'
+      "
+    >
+      <p class="font-medium mb-1">{{ blockedMeta.title }}</p>
+      <p class="opacity-90">{{ blockedMeta.message }}</p>
+      <router-link
+        v-if="blockedMeta.isError"
+        to="/"
+        class="inline-block mt-3 px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-[11px] tracking-wider"
+      >
+        返回首頁重新下單
+      </router-link>
     </div>
 
     <!-- Timeline List -->

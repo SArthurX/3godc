@@ -36,6 +36,8 @@ jobs:
       - name: Rebuild and reload Docker services
         run: |
           cd ~/3godc/cloudprint-backend
+          mkdir -p data uploads gcodes
+          sudo -n chown -R 10001:10001 data uploads gcodes 2>/dev/null || true
 
           # Check deployment mode from workflow input or .env (OCI_DEPLOY_MODE=full)
           MODE="${{ github.event.inputs.deploy_mode }}"

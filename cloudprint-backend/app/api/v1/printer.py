@@ -389,6 +389,7 @@ async def _resolve_or_download_gcode(safe_name: str) -> Path | None:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 async with client.stream("GET", r2_url, follow_redirects=False) as resp:
                     if resp.status_code != 200:
+                        logger.warning(f"⚠️  G-code Download Fail ({r2_url}): HTTP {resp.status_code}")
                         return None
                     with open(tmp_part, "wb") as f:
                         async for chunk in resp.aiter_bytes(256 * 1024):
@@ -404,6 +405,9 @@ async def _resolve_or_download_gcode(safe_name: str) -> Path | None:
             logger.warning(f"從 R2 下載 G-code 失敗: {e}")
         finally:
             tmp_part.unlink(missing_ok=True)
+
+    else:
+        logger.warning(f"⚠️ 本地找不到 {safe_name} 且 R2_PUBLIC_DOMAIN 未設定，無法下載。")
 
     return None
 
@@ -458,6 +462,14 @@ async def print_local(
     4. 建立伺服器端不可篡改之訂單紀錄（由後端產生 high-entropy order_id 與 access_token）
     5. 管理員直印時透過互斥鎖確認機台為待機狀態，再呼叫 Moonraker 上傳並啟動列印
     """
+    is_admin = verify_admin_auth(authorization)
+    payment_mode = (settings.payment_provider or "none").strip().lower()
+    if payment_mode not in ("none", "mock", "direct", "") and not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="目前系統已啟用線上金流，請透過結帳流程完成付款下單。",
+        )
+
     # 1. 尋找 G-code 檔案（存放於 settings.gcode_path，不再寫入 /tmp）
     safe_name = req.gcode_filename
     if not _GCODE_NAME_RE.fullmatch(safe_name):
@@ -523,8 +535,6 @@ async def print_local(
         applied_coupon = coupon.code
 
     final_total = max(raw_ship, calculated_total - discount_amount)
-
-    is_admin = verify_admin_auth(authorization)
 
     # 5. 後端生成不可猜測的高熵值訂單序號與存取權杖（絕不採用前端指定 order_id）
     now = datetime.now(timezone.utc)

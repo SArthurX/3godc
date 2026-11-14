@@ -80,13 +80,39 @@ async def _order_status_sync():
 
 
 async def _storage_cleanup_loop():
-    """每小時定期清理 uploads/ 與 gcodes/ 中超過 24 小時且無活躍訂單引用的殘留檔案，防止 SD 卡爆滿。"""
+    """每小時定期清理超過 24 小時的未活躍暫存檔，並將逾時未付款的 pending_payment 訂單自動標記過期取消。"""
     from app.services.orders import order_store
 
     max_age_sec = 86400.0  # 24 hours
     while True:
         try:
+            now_dt = datetime.now(timezone.utc)
             now_ts = time.time()
+            all_orders = order_store.list_all(limit=500)
+            for o in all_orders:
+                if o.get("status") != "pending_payment":
+                    continue
+                created_str = o.get("created_at")
+                oid = o.get("id") or o.get("orderId")
+                if not created_str or not oid:
+                    continue
+                try:
+                    dt = datetime.fromisoformat(str(created_str).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if (now_dt - dt).total_seconds() > max_age_sec:
+                        order_store.update(
+                            oid,
+                            {
+                                "status": "cancelled",
+                                "payment_status": "expired",
+                                "payment_error": "超過付款期限未完成付款，系統已自動取消。",
+                            },
+                        )
+                        logger.info(f"🕒 訂單 {oid} 超過 24 小時未付款，已自動取消。")
+                except Exception:
+                    pass
+
             active_files = {
                 Path(o.get("gcode_filename") or o.get("filename") or "").name
                 for o in order_store.list_all(limit=500)

@@ -25,11 +25,12 @@ const { telemetry, connected, start: startTelemetry, stop: stopTelemetry } = use
 
 // 從遙測與訂單資料動態衍生 UI 需要的值
 const orderStatus = computed(() => {
-  // 若訂單本身狀態為 queued，嚴格以訂單資料為主（表示正在排隊中）
-  if (orderData.value?.status === 'queued') {
-    return 'queued'
-  }
-  if (orderData.value?.status === 'completed' || orderData.value?.status === 'shipped') {
+  // 若訂單處於待付款、付款失敗、排隊中、取消或完工階段，嚴格以訂單狀態為主
+  if (
+    ['pending_payment', 'payment_failed', 'failed', 'cancelled', 'queued', 'completed', 'shipped'].includes(
+      orderData.value?.status
+    )
+  ) {
     return orderData.value.status
   }
   // 若連線上且機台已有明確狀態，以機台實體狀態為主
@@ -38,6 +39,8 @@ const orderStatus = computed(() => {
   }
   return orderData.value?.status || 'queued'
 })
+
+const paymentError = computed(() => orderData.value?.payment_error || '')
 
 const orderProgress = computed(() => {
   if (orderStatus.value === 'queued') return 0
@@ -528,6 +531,7 @@ onUnmounted(() => {
             :queue-position="orderQueuePos"
             :nozzle-target="nozzleTarget"
             :bed-target="bedTarget"
+            :payment-error="paymentError"
           />
 
           <!-- Atelier Assurance Note -->

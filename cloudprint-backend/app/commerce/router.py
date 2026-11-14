@@ -310,6 +310,23 @@ async def payment_webhook(provider: str, request: Request):
                 updates["status"] = "queued"
             order_store.update(result.order_id, updates)
             logger.info(f"💰 訂單 {result.order_id} 付款成功 (交易號: {result.trade_no})，已排入待印佇列 (queued)！")
+    elif result.order_id:
+        existing = order_store.get(result.order_id)
+        if existing and existing.get("status") == "pending_payment":
+            err_msg = str(payload.get("RtnMsg") or result.error_message or "付款未完成或授權失敗").strip()
+            order_store.update(
+                result.order_id,
+                {
+                    "payment_status": "failed",
+                    "status": "payment_failed",
+                    "trade_no": result.trade_no,
+                    "payment_type": result.payment_type,
+                    "payment_error": err_msg[:200],
+                },
+            )
+            logger.warning(
+                f"❌ 訂單 {result.order_id} 金流付款失敗 (RtnCode={payload.get('RtnCode')}, Msg={err_msg})，已攔截不進入排隊。"
+            )
 
     return PlainTextResponse(result.response_body)
 
