@@ -187,7 +187,12 @@ async def verify_custom_header(request: Request, call_next):
     瀏覽器發送自訂標頭時強制發起 OPTIONS Preflight，被 CORS 攔截後請求根本無法送達後端。
     """
     if request.method in ("POST", "PUT", "DELETE", "PATCH"):
-        if request.url.path.startswith("/api/"):
+        path = request.url.path
+        # 豁免外部金流/物流供應商背景回呼端點（該端點由獨立的 HMAC/CheckMacValue 簽章驗證）
+        if path.startswith("/api/") and not (
+            path.startswith("/api/v1/commerce/webhook/")
+            or path == "/api/v1/commerce/logistics/map/callback"
+        ):
             client_header = request.headers.get("x-cloudprint-client")
             auth_header = request.headers.get("authorization")
 

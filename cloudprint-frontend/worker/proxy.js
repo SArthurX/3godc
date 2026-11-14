@@ -31,7 +31,10 @@ export async function handleBackendProxy(request, url, env, ctx) {
   }
 
   let orderPayload = null
-  if (url.pathname === '/api/v1/printer/print-local' && request.method === 'POST') {
+  const isCheckoutEndpoint =
+    (url.pathname === '/api/v1/printer/print-local' || url.pathname === '/api/v1/commerce/checkout') &&
+    request.method === 'POST'
+  if (isCheckoutEndpoint) {
     try {
       orderPayload = await request.clone().json()
     } catch (_) {}
@@ -46,8 +49,8 @@ export async function handleBackendProxy(request, url, env, ctx) {
     })
   )
 
-  // 5.1 若下單實體列印成功，非同步寫入 Cloudflare D1 orders 資料庫
-  if (url.pathname === '/api/v1/printer/print-local' && response.ok && env.DB && orderPayload) {
+  // 5.1 若下單成功，非同步寫入 Cloudflare D1 orders 資料庫
+  if (isCheckoutEndpoint && response.ok && env.DB && orderPayload) {
     const clonedResp = response.clone()
     runBackground(ctx, async () => {
       try {

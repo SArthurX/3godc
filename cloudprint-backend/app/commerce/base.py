@@ -1,0 +1,78 @@
+"""
+CloudPrint Commerce — 金流與物流供應商抽象基底介面 (Provider Interfaces)
+
+透過定義標準化的 Checkout 與 Logistics 介面，使前端與訂單系統完全不耦合特定廠商（如綠界 ECPay、藍新 NewebPay、LINE Pay 或 Stripe）。
+"""
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class CheckoutSessionResult:
+    """建立金流結帳工作階段之標準回傳結構。"""
+    provider: str
+    # 'direct' (免跳轉，直接完成進入佇列) | 'form_post' (自動 POST 表單跳轉收銀台) | 'redirect' (GET 網址跳轉)
+    action: str
+    order_id: str
+    access_token: str
+    tracking_url: str
+    status: str
+    total_price: int
+    checkout_url: str = ""
+    form_fields: dict[str, str] = field(default_factory=dict)
+    raw_order: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class WebhookVerifyResult:
+    """金流背景回呼 (Webhook / ReturnURL) 驗證結果。"""
+    is_valid: bool
+    is_paid: bool
+    order_id: str = ""
+    trade_no: str = ""
+    paid_amount: int = 0
+    payment_type: str = ""
+    response_body: str = "1|OK"
+    error_message: str = ""
+
+
+class PaymentGateway(ABC):
+    """金流供應商抽象介面。"""
+
+    provider_name: str = "base"
+
+    @abstractmethod
+    def build_checkout_session(
+        self,
+        order_record: dict[str, Any],
+        item_name: str,
+        return_url: str,
+        client_back_url: str,
+    ) -> CheckoutSessionResult:
+        """根據訂單資料產生跳轉收銀台所需的表單或網址。"""
+        raise NotImplementedError
+
+    @abstractmethod
+    def verify_webhook(self, payload: dict[str, Any]) -> WebhookVerifyResult:
+        """驗證金流商背景回呼簽章 (如 CheckMacValue) 並解析付款結果。"""
+        raise NotImplementedError
+
+
+class LogisticsGateway(ABC):
+    """超商物流電子地圖抽象介面。"""
+
+    provider_name: str = "base"
+
+    @abstractmethod
+    def build_map_Redirect(
+        self,
+        sub_type: str,
+        is_collection: str,
+        server_reply_url: str,
+        extra_data: str = "",
+    ) -> dict[str, Any]:
+        """產生開啟超商電子地圖所需的表單欄位與目標網址。"""
+        raise NotImplementedError
+

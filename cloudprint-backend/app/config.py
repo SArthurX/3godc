@@ -101,6 +101,12 @@ class Settings(BaseSettings):
     cf_access_client_id: str = ""
     cf_access_client_secret: str = ""
 
+    # ── 金流與物流外掛切換 (預設 none / mock，不耦合任何特定廠商) ──
+    payment_provider: str = "none"
+    logistics_provider: str = "mock"
+    public_frontend_url: str = "https://quantumiceball.com"
+    public_backend_url: str = "https://api.quantumiceball.com"
+
     @property
     def cf_access_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}

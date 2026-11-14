@@ -56,13 +56,77 @@ watch(
 )
 
 function getStoreAddress(id) {
+  if (currentStore.value && (currentStore.value.storeAddress || currentStore.value.address)) {
+    return currentStore.value.storeAddress || currentStore.value.address
+  }
   const store = MOCK_STORES.find((s) => s.storeId === id)
   return store ? store.address : '全門市均享安全取件與溫層保管'
 }
 
-function openModal() {
+const isMapLoading = ref(false)
+
+async function openModal() {
+  // 詢問後端是否已啟用真實超商電子地圖 (如 LOGISTICS_PROVIDER=ecpay)
+  isMapLoading.value = true
+  try {
+    const resp = await fetch('/api/v1/commerce/logistics/map', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CloudPrint-Client': '1',
+      },
+      body: JSON.stringify({ sub_type: 'UNIMARTC2C', is_collection: 'N' }),
+    })
+    if (resp.ok) {
+      const data = await resp.json()
+      if (data && data.action === 'form_post' && data.map_url && data.fields) {
+        // 開啟置中彈出視窗並將表單 POST 導向真實 7-11 電子地圖
+        const w = 960
+        const h = 680
+        const left = Math.max(0, (window.screen.width - w) / 2)
+        const top = Math.max(0, (window.screen.height - h) / 2)
+        const popupName = 'CloudPrintCVSMap'
+        window.open('', popupName, `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`)
+
+        const form = document.createElement('form')
+        form.method = 'POST'
+        form.action = data.map_url
+        form.target = popupName
+        form.style.display = 'none'
+        for (const [k, v] of Object.entries(data.fields)) {
+          const input = document.createElement('input')
+          input.type = 'hidden'
+          input.name = k
+          input.value = String(v ?? '')
+          form.appendChild(input)
+        }
+        document.body.appendChild(form)
+        form.submit()
+        document.body.removeChild(form)
+        isMapLoading.value = false
+        return
+      }
+    }
+  } catch (e) {
+    console.warn('呼叫電子地圖 API 失敗，降級使用內建門市選擇器:', e)
+  }
+  isMapLoading.value = false
   tempSelectedId.value = currentStore.value ? currentStore.value.storeId : MOCK_STORES[0].storeId
   isOpen.value = true
+}
+
+function handleMapPostMessage(event) {
+  const data = event?.data
+  if (data && data.type === 'CLOUDPRINT_CVS_STORE_SELECTED' && data.store?.storeId) {
+    const payload = {
+      storeId: data.store.storeId,
+      storeName: data.store.storeName,
+      storeAddress: data.store.storeAddress || data.store.address || '',
+    }
+    currentStore.value = payload
+    emit('store-selected', payload)
+    emit('update:modelValue', payload)
+  }
 }
 
 function closeModal() {
@@ -98,10 +162,24 @@ function handleKeydown(e) {
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('message', handleMapPostMessage)
+  try {
+    const saved = localStorage.getItem('cloudprint_selected_cvs_store')
+    if (saved && !currentStore.value) {
+      const parsed = JSON.parse(saved)
+      if (parsed && parsed.storeId) {
+        currentStore.value = parsed
+        emit('store-selected', parsed)
+        emit('update:modelValue', parsed)
+      }
+      localStorage.removeItem('cloudprint_selected_cvs_store')
+    }
+  } catch (_) {}
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('message', handleMapPostMessage)
 })
 </script>
 

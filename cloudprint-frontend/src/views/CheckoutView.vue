@@ -148,10 +148,10 @@ async function handleFormSubmit(formData) {
     return
   }
 
-  // 1. 呼叫後端本地直印 API（由後端權威生成訂單編號與存取權杖，禁止前端偽造）
+  // 1. 呼叫後端統一結帳入口 (/api/v1/commerce/checkout，支援可插拔金流或免付款排隊)
   let printResult = null
   try {
-    const resp = await fetch('/api/v1/printer/print-local', {
+    const resp = await fetch('/api/v1/commerce/checkout', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -159,26 +159,30 @@ async function handleFormSubmit(formData) {
       },
       body: JSON.stringify({
         gcode_filename: gcodeFile,
+        shipping_method: formData.shippingMethod || 'cvs',
         customer_name: formData.name,
         customer_phone: formData.phone,
         customer_email: formData.email,
         shipping_store_name: formData.storeName,
         shipping_store_id: formData.storeId,
+        shipping_store_address: formData.storeAddress,
+        myship_order_id: formData.myshipOrderId,
+        combine_notes: formData.combineNotes,
         coupon_code: appliedCoupon.value ? appliedCoupon.value.code : null,
       }),
     })
 
     if (!resp.ok) {
       const errData = await resp.json().catch(() => ({}))
-      submitError.value = errData.detail || '發送至列印機時發生問題，請確認機台連線。'
+      submitError.value = errData.detail || '建立訂單時發生問題，請稍後再試。'
       isSubmitting.value = false
       return
     }
 
     printResult = await resp.json().catch(() => ({}))
   } catch (err) {
-    console.warn('呼叫本地開印 API 失敗:', err)
-    submitError.value = '無法連線到本地後端伺服器 (http://localhost:8000)，請確認後端運行中。'
+    console.warn('呼叫結帳 API 失敗:', err)
+    submitError.value = '無法連線到伺服器，請檢查網路狀態或稍後再試。'
     isSubmitting.value = false
     return
   }
@@ -188,6 +192,7 @@ async function handleFormSubmit(formData) {
   const finalOrderId = printResult?.order_id || `CP${Date.now()}`
   const accessToken = printResult?.access_token || null
   const trackingUrl = printResult?.tracking_url || `/order/${finalOrderId}${accessToken ? '#token=' + accessToken : ''}`
+  const isExternalPayment = printResult?.action === 'form_post' && printResult?.checkout_url
 
   const orderData = {
     orderId: finalOrderId,
@@ -241,8 +246,8 @@ async function handleFormSubmit(formData) {
       discount: printResult?.pricing?.discount ?? discountAmount.value,
       coupon_code: printResult?.pricing?.coupon_code ?? (appliedCoupon.value ? appliedCoupon.value.code : null),
       total: printResult?.pricing?.total_price ?? finalTotal.value,
-      paymentMethod: isMyship ? '賣貨便寄件 + 綠界金流 (Mock)' : '綠界信用卡付款 (Mock)',
-      paymentStatus: '已確認派工',
+      paymentMethod: isExternalPayment ? '線上金流安全付款' : '排隊確認下單',
+      paymentStatus: isExternalPayment ? '待完成線上付款' : '已確認排入佇列',
       model_weight_g: pricingData.value?.model_weight_g,
       estimated_print_time_human: time,
       material_cost: materialCost.value,
@@ -270,7 +275,25 @@ async function handleFormSubmit(formData) {
   }
   sessionStorage.setItem('latest_order_id', finalOrderId)
 
-  // 導向訂單確認頁面
+  // 3. 若後端回傳需透過 Form POST 跳轉外部金流收銀台（例如綠界 AioCheckOut）
+  if (isExternalPayment && printResult.form_fields) {
+    const form = document.createElement('form')
+    form.method = 'POST'
+    form.action = printResult.checkout_url
+    form.style.display = 'none'
+    for (const [k, v] of Object.entries(printResult.form_fields)) {
+      const input = document.createElement('input')
+      input.type = 'hidden'
+      input.name = k
+      input.value = String(v ?? '')
+      form.appendChild(input)
+    }
+    document.body.appendChild(form)
+    form.submit()
+    return
+  }
+
+  // 4. 免跳轉模式：直接導向訂單追蹤頁面
   router.push(trackingUrl)
 }
 

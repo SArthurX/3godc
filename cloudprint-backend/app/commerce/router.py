@@ -1,0 +1,400 @@
+"""
+CloudPrint Commerce — 獨立金流與物流 API 路由 (/api/v1/commerce/*)
+
+端點總覽（與特定金流/物流品牌解耦）：
+- GET  /api/v1/commerce/config                  -> 查詢當前啟用的金流與物流供應商模式
+- POST /api/v1/commerce/checkout                -> 統一結帳入口（支援免付款直入佇列 或 跳轉金流收銀台）
+- POST /api/v1/commerce/webhook/{provider}      -> 接收金流商 Server-to-Server 背景付款通知 (ReturnURL)
+- POST /api/v1/commerce/logistics/map           -> 產生超商電子地圖 (7-11 C2C) 選店跳轉表單
+- POST /api/v1/commerce/logistics/map/callback  -> 接收超商電子地圖選店回傳並將門市資訊傳回前端視窗
+"""
+
+from datetime import datetime, timezone
+import html
+import json
+import logging
+from pathlib import Path
+import re
+import secrets
+
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi.responses import HTMLResponse, PlainTextResponse
+from pydantic import BaseModel, Field
+
+from app.commerce.base import PaymentGateway, LogisticsGateway
+from app.commerce.providers.ecpay import ECPayPaymentGateway, ECPayLogisticsGateway
+from app.config import settings
+from app.services.coupons import validate_coupon
+from app.services.gcode_utils import scan_gcode_safety
+from app.services.orders import order_store
+from app.services.slicer import (
+    SlicerProfileError,
+    calculate_price,
+    load_3mf_profile,
+    parse_gcode_metadata,
+    slicer_service,
+)
+from app.api.v1.printer import _GCODE_NAME_RE, _resolve_or_download_gcode, _cleanup_gcode_if_unreferenced
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+_PAYMENT_PROVIDERS: dict[str, PaymentGateway] = {
+    "ecpay": ECPayPaymentGateway(),
+}
+
+_LOGISTICS_PROVIDERS: dict[str, LogisticsGateway] = {
+    "ecpay": ECPayLogisticsGateway(),
+}
+
+
+def get_payment_gateway(provider_name: str | None = None) -> PaymentGateway | None:
+    target = (provider_name or settings.payment_provider or "none").strip().lower()
+    if target in ("none", "mock", "direct", ""):
+        return None
+    return _PAYMENT_PROVIDERS.get(target)
+
+
+def get_logistics_gateway(provider_name: str | None = None) -> LogisticsGateway | None:
+    target = (provider_name or settings.logistics_provider or "mock").strip().lower()
+    if target in ("none", "mock", ""):
+        return None
+    return _LOGISTICS_PROVIDERS.get(target)
+
+
+class UnifiedCheckoutRequest(BaseModel):
+    gcode_filename: str = Field(
+        ...,
+        pattern=r"^[0-9a-f]{12}\.gcode$",
+        description="要列印的切片產物檔名 `{job_id}.gcode`",
+    )
+    shipping_method: str = Field(default="cvs", description="'myship' (賣貨便) | 'cvs' (7-11 店到店)")
+    customer_name: str | None = Field(default="工藝訪客", max_length=64)
+    customer_phone: str | None = Field(default="", max_length=32)
+    customer_email: str | None = Field(default="", max_length=128)
+    shipping_store_name: str | None = Field(default="7-ELEVEN 門市", max_length=128)
+    shipping_store_id: str | None = Field(default="", max_length=32)
+    shipping_store_address: str | None = Field(default="", max_length=256)
+    myship_order_id: str | None = Field(default="", max_length=64)
+    combine_notes: str | None = Field(default="", max_length=256)
+    coupon_code: str | None = Field(default=None, max_length=32)
+
+
+@router.get("/config", summary="查詢當前啟用的金流與物流設定")
+async def get_commerce_config():
+    return {
+        "payment_provider": (settings.payment_provider or "none").strip().lower(),
+        "logistics_provider": (settings.logistics_provider or "mock").strip().lower(),
+    }
+
+
+@router.post("/checkout", summary="統一結帳入口（支援可插拔金流跳轉或免付款排隊）")
+async def create_checkout(req: UnifiedCheckoutRequest):
+    # 1. 檢索與驗證 G-code 檔案
+    safe_name = req.gcode_filename
+    if not _GCODE_NAME_RE.fullmatch(safe_name):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="切片檔案檔名格式無效，請重新切片後再試。",
+        )
+
+    target_path = await _resolve_or_download_gcode(safe_name)
+    if not target_path or not target_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="找不到指定的切片檔案，請重新切片後再試。",
+        )
+
+    is_safe, scan_err = scan_gcode_safety(target_path)
+    if not is_safe:
+        _cleanup_gcode_if_unreferenced(safe_name)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"G-code 安全檢查未通過: {scan_err}",
+        )
+
+    # 2. 伺服器端權威計算價格
+    weight_g = 50.0
+    nozzle_target, bed_target = 205.0, 60.0
+    try:
+        weight_g, _ = parse_gcode_metadata(target_path)
+    except Exception:
+        cached = slicer_service.get_cached(Path(safe_name).stem)
+        if cached:
+            weight_g = cached.weight_g
+
+    raw_mat, _, _ = calculate_price(weight_g)
+    is_myship = req.shipping_method == "myship"
+    raw_ship = 38 if is_myship else 60
+    craft_fee = 20 if is_myship else 0
+    subtotal = raw_mat + raw_ship + craft_fee
+
+    all_existing = order_store.list_all(limit=500)
+
+    # 3. 驗證優惠碼
+    discount_amount = 0
+    applied_coupon: str | None = None
+    if req.coupon_code:
+        coupon = validate_coupon(req.coupon_code)
+        if not coupon:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"無效或已過期的優惠碼: '{req.coupon_code}'",
+            )
+        norm_phone = re.sub(r"\D", "", req.customer_phone or "")
+        if norm_phone:
+            for existing_order in all_existing:
+                if existing_order.get("status") in ("failed", "cancelled", "stopped", "pending_payment"):
+                    continue
+                existing_phone = re.sub(r"\D", "", str((existing_order.get("customer") or {}).get("phone") or ""))
+                existing_coupon = (existing_order.get("pricing") or {}).get("coupon_code")
+                if existing_phone == norm_phone and existing_coupon == coupon.code:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"此手機號碼已使用過優惠碼 '{coupon.code}'，每組門號限折抵一次。",
+                    )
+        discount_amount = coupon.discount
+        applied_coupon = coupon.code
+
+    final_total = max(raw_ship, subtotal - discount_amount)
+
+    # 4. 決定是否啟用外部金流供應商
+    gateway = get_payment_gateway()
+    now = datetime.now(timezone.utc)
+    order_id = f"CP{now.strftime('%Y%m%d')}-{secrets.token_hex(3)}"
+    access_token = secrets.token_urlsafe(24)
+
+    queue_position = sum(1 for o in all_existing if o.get("status") in ("queued", "printing")) + 1
+    initial_status = "pending_payment" if gateway else "queued"
+
+    active_profile_id = None
+    active_config_hash = None
+    try:
+        active_prof = load_3mf_profile(None)
+        active_profile_id = active_prof.profile_id
+        active_config_hash = active_prof.config_hash
+    except SlicerProfileError:
+        pass
+
+    order_record = {
+        "id": order_id,
+        "orderId": order_id,
+        "access_token": access_token,
+        "status": initial_status,
+        "payment_provider": gateway.provider_name if gateway else "none",
+        "payment_status": "unpaid" if gateway else "paid",
+        "queue_position": queue_position,
+        "progress": 0,
+        "nozzle_target": nozzle_target,
+        "bed_target": bed_target,
+        "filename": target_path.name,
+        "gcode_filename": target_path.name,
+        "profile_id": active_profile_id,
+        "config_hash": active_config_hash,
+        "created_at": now.isoformat(),
+        "customer": {
+            "name": req.customer_name or "工藝訪客",
+            "phone": req.customer_phone or "",
+            "email": req.customer_email or "",
+        },
+        "shipping": {
+            "method": "7-ELEVEN 賣貨便" if is_myship else "7-ELEVEN 店到店門市取貨",
+            "shippingMethod": req.shipping_method,
+            "myshipOrderId": req.myship_order_id or "",
+            "combineNotes": req.combine_notes or "",
+            "storeName": req.shipping_store_name or "7-ELEVEN 門市",
+            "storeId": req.shipping_store_id or "",
+            "storeAddress": req.shipping_store_address or "",
+        },
+        "pricing": {
+            "weight_g": round(weight_g, 2),
+            "material_cost": raw_mat,
+            "craft_service_cost": craft_fee,
+            "shipping_cost": raw_ship,
+            "discount": discount_amount,
+            "coupon_code": applied_coupon,
+            "total": final_total,
+            "total_price": final_total,
+        },
+    }
+
+    order_store.create(order_record)
+    tracking_url = f"/order/{order_id}#token={access_token}"
+
+    # 情况 A：未啟用外部金流（直接進入 queued 排隊佇列）
+    if not gateway:
+        return {
+            "success": True,
+            "action": "direct",
+            "provider": "none",
+            "order_id": order_id,
+            "access_token": access_token,
+            "tracking_url": tracking_url,
+            "status": "queued",
+            "queue_position": queue_position,
+            "pricing": order_record["pricing"],
+        }
+
+    # 情況 B：啟用外部金流（例如 ECPay AioCheckOut）
+    backend_base = settings.public_backend_url.rstrip("/")
+    frontend_base = settings.public_frontend_url.rstrip("/")
+    return_url = f"{backend_base}/api/v1/commerce/webhook/{gateway.provider_name}"
+    client_back_url = f"{frontend_base}{tracking_url}"
+    item_name = f"CloudPrint 3D 工藝代印 ({round(weight_g, 1)}g)"
+
+    session = gateway.build_checkout_session(
+        order_record=order_record,
+        item_name=item_name,
+        return_url=return_url,
+        client_back_url=client_back_url,
+    )
+
+    return {
+        "success": True,
+        "action": session.action,
+        "provider": session.provider,
+        "order_id": order_id,
+        "access_token": access_token,
+        "tracking_url": tracking_url,
+        "status": session.status,
+        "queue_position": queue_position,
+        "checkout_url": session.checkout_url,
+        "form_fields": session.form_fields,
+        "pricing": order_record["pricing"],
+    }
+
+
+@router.post(
+    "/webhook/{provider}",
+    summary="接收金流商背景付款回呼 (Server-to-Server ReturnURL)",
+    response_class=PlainTextResponse,
+)
+async def payment_webhook(provider: str, request: Request):
+    """
+    接收金流商（如綠界 ECPay）刷卡完成後的背景通知：
+    1. 嚴格驗證 CheckMacValue 簽章（防偽造免單攻擊 SEC-12）
+    2. 核對訂單應付總額與實付金額一致
+    3. 將訂單狀態由 pending_payment 升級為 queued（正式排入待印佇列）
+    """
+    gateway = get_payment_gateway(provider)
+    if not gateway:
+        return PlainTextResponse("0|Provider Not Enabled", status_code=400)
+
+    form_data = await request.form()
+    payload = {k: str(v) for k, v in form_data.items()}
+
+    result = gateway.verify_webhook(payload)
+    if not result.is_valid:
+        logger.warning(f"🚨 金流 Webhook 簽章驗證失敗 ({provider}): {result.error_message}")
+        return PlainTextResponse(result.response_body, status_code=400)
+
+    if result.is_paid and result.order_id:
+        existing = order_store.get(result.order_id)
+        if existing:
+            expected_total = int((existing.get("pricing") or {}).get("total_price") or 0)
+            if result.paid_amount < expected_total:
+                logger.error(
+                    f"🚨 金流金額不符！訂單 {result.order_id} 應付 {expected_total}，實付 {result.paid_amount}"
+                )
+                return PlainTextResponse("0|Amount Mismatch", status_code=400)
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            updates = {
+                "payment_status": "paid",
+                "paid_at": now_iso,
+                "trade_no": result.trade_no,
+                "payment_type": result.payment_type,
+            }
+            if existing.get("status") == "pending_payment":
+                updates["status"] = "queued"
+            order_store.update(result.order_id, updates)
+            logger.info(f"💰 訂單 {result.order_id} 付款成功 (交易號: {result.trade_no})，已排入待印佇列 (queued)！")
+
+    return PlainTextResponse(result.response_body)
+
+
+class LogisticsMapRequest(BaseModel):
+    sub_type: str = Field(default="UNIMARTC2C", description="超商類型：UNIMARTC2C (7-11 店到店)")
+    is_collection: str = Field(default="N", description="是否取貨付款 (Y/N)")
+
+
+@router.post("/logistics/map", summary="取得超商電子地圖 (7-11) 選店跳轉表單")
+async def create_logistics_map(req: LogisticsMapRequest):
+    gateway = get_logistics_gateway()
+    if not gateway:
+        return {"provider": "mock", "action": "mock"}
+
+    backend_base = settings.public_backend_url.rstrip("/")
+    reply_url = f"{backend_base}/api/v1/commerce/logistics/map/callback"
+    return gateway.build_map_Redirect(
+        sub_type=req.sub_type,
+        is_collection=req.is_collection,
+        server_reply_url=reply_url,
+    )
+
+
+@router.post(
+    "/logistics/map/callback",
+    summary="接收超商電子地圖選店結果並回傳給前端視窗",
+    response_class=HTMLResponse,
+)
+async def logistics_map_callback(request: Request):
+    """
+    當使用者在綠界 7-11 電子地圖選好門市後，綠界會 POST 到此端點（帶 CVSStoreID, CVSStoreName, CVSAddress）。
+    此端點回傳一段極簡 HTML，透過 window.opener.postMessage 將門市資訊傳回原結帳分頁並自動關閉地圖彈窗！
+    """
+    form = await request.form()
+    store_id = str(form.get("CVSStoreID") or "").strip()
+    store_name = str(form.get("CVSStoreName") or "").strip()
+    store_address = str(form.get("CVSAddress") or "").strip()
+
+    store_payload = json.dumps(
+        {
+            "type": "CLOUDPRINT_CVS_STORE_SELECTED",
+            "store": {
+                "storeId": store_id,
+                "storeName": store_name,
+                "storeAddress": store_address,
+                "address": store_address,
+            },
+        },
+        ensure_ascii=False,
+    )
+    safe_name = html.escape(store_name or "7-ELEVEN 門市")
+    safe_id = html.escape(store_id)
+
+    html_content = f"""<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>門市選擇完成 — CloudPrint</title>
+  <style>
+    body {{ font-family: sans-serif; background: #FAF7F2; color: #2C2623; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; text-align: center; }}
+    .card {{ background: #F3EDE2; border: 1px solid #DFD5C6; padding: 2rem; border-radius: 8px; max-width: 360px; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h3>✓ 已選取 {safe_name} ({safe_id})</h3>
+    <p>正在返回結帳頁面...</p>
+  </div>
+  <script>
+    (function() {{
+      var data = {store_payload};
+      try {{
+        localStorage.setItem('cloudprint_selected_cvs_store', JSON.stringify(data.store));
+      }} catch (e) {{}}
+      if (window.opener && !window.opener.closed) {{
+        window.opener.postMessage(data, '*');
+        window.close();
+      }} else {{
+        window.location.href = {json.dumps(settings.public_frontend_url.rstrip("/") + "/checkout")};
+      }}
+    }})();
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html_content)
+

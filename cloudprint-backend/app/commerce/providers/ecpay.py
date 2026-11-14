@@ -1,0 +1,287 @@
+"""
+CloudPrint Commerce — 綠界科技 (ECPay) 金流與 7-11 C2C 電子地圖供應商實作
+
+包含：
+1. AioCheckOut V5 全方位金流 SHA256 CheckMacValue 簽章計算與常數時間安全驗證 (解決 SEC-12)
+2. Express/map 超商電子地圖 (7-ELEVEN C2C) 門市選擇表單生成
+3. 內建 Stage 測試環境金鑰支援（當 PAYMENT_TEST_MODE=true 時免填金鑰即可直接以測試卡號 4311-9522-2222-2222 測試）
+"""
+
+from datetime import datetime, timezone, timedelta
+import hashlib
+import secrets
+import urllib.parse
+from typing import Any
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.commerce.base import (
+    CheckoutSessionResult,
+    LogisticsGateway,
+    PaymentGateway,
+    WebhookVerifyResult,
+)
+
+
+class ECPayProviderSettings(BaseSettings):
+    """綠界外掛專屬設定（自動從 .env.commerce 或 .env 讀取，完全不污染主系統 config.py）。"""
+
+    model_config = SettingsConfigDict(
+        env_file=(".env.commerce", ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    ecpay_test_mode: bool = True
+    ecpay_payment_methods: str = "Credit"
+
+    # 綠界【全方位金流 AioCheckOut】正式金鑰
+    ecpay_merchant_id: str = ""
+    ecpay_hash_key: str = ""
+    ecpay_hash_iv: str = ""
+
+    # 綠界【超商物流 7-11 C2C】正式金鑰
+    ecpay_logistics_merchant_id: str = ""
+    ecpay_logistics_hash_key: str = ""
+    ecpay_logistics_hash_iv: str = ""
+
+
+ecpay_settings = ECPayProviderSettings()
+
+# ── 綠界官方測試環境 (Stage) 預設參數 ────────────────────────────────
+_STAGE_PAYMENT_MERCHANT_ID = "3002607"
+_STAGE_PAYMENT_HASH_KEY = "pwFHCqoQZGmho4w6"
+_STAGE_PAYMENT_HASH_IV = "EkRm7iFT261dpevs"
+_STAGE_PAYMENT_ACTION_URL = "https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5"
+_PROD_PAYMENT_ACTION_URL = "https://payment.ecpay.com.tw/Cashier/AioCheckOut/V5"
+
+# 綠界物流 C2C 測試特店
+_STAGE_LOGISTICS_MERCHANT_ID = "2000933"
+_STAGE_LOGISTICS_HASH_KEY = "XBERn1YOvpM9nfZc"
+_STAGE_LOGISTICS_HASH_IV = "h1ONHk4P4yqbl5LK"
+_STAGE_LOGISTICS_MAP_URL = "https://logistics-stage.ecpay.com.tw/Express/map"
+_PROD_LOGISTICS_MAP_URL = "https://logistics.ecpay.com.tw/Express/map"
+
+_TW_TZ = timezone(timedelta(hours=8))
+
+
+def _ecpay_url_encode(raw: str) -> str:
+    """
+    綠界規範之 .NET 相容 URL Encode：
+    1. 標準 quote_plus (空白轉 '+')
+    2. 轉為全小寫
+    3. 將特定字元還原為綠界規範之未編碼字元 (!, *, (, ), ', -, _, .)
+    """
+    encoded = urllib.parse.quote_plus(raw).lower()
+    replacements = {
+        "%2d": "-",
+        "%5f": "_",
+        "%2e": ".",
+        "%21": "!",
+        "%2a": "*",
+        "%28": "(",
+        "%29": ")",
+        "%27": "'",
+    }
+    for old, new in replacements.items():
+        encoded = encoded.replace(old, new)
+    return encoded
+
+
+def compute_check_mac_value(params: dict[str, Any], hash_key: str, hash_iv: str, encrypt_type: int = 1) -> str:
+    """
+    計算綠界 CheckMacValue 檢查碼：
+    - encrypt_type = 1: SHA256 (金流 AioCheckOut V5 標準)
+    - encrypt_type = 0: MD5 (部分舊版物流介面使用)
+    """
+    filtered = {
+        k: "" if v is None else str(v)
+        for k, v in params.items()
+        if k != "CheckMacValue"
+    }
+    sorted_keys = sorted(filtered.keys(), key=lambda x: x.lower())
+    param_str = "&".join(f"{k}={filtered[k]}" for k in sorted_keys)
+    raw = f"HashKey={hash_key}&{param_str}&HashIV={hash_iv}"
+    encoded = _ecpay_url_encode(raw)
+
+    if encrypt_type == 1:
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest().upper()
+    else:
+        digest = hashlib.md5(encoded.encode("utf-8")).hexdigest().upper()
+    return digest
+
+
+class ECPayPaymentGateway(PaymentGateway):
+    """綠界科技 AioCheckOut V5 金流供應商。"""
+
+    provider_name = "ecpay"
+
+    def _get_credentials(self) -> tuple[str, str, str, str]:
+        if ecpay_settings.ecpay_test_mode or not (
+            ecpay_settings.ecpay_merchant_id and ecpay_settings.ecpay_hash_key and ecpay_settings.ecpay_hash_iv
+        ):
+            return (
+                _STAGE_PAYMENT_MERCHANT_ID,
+                _STAGE_PAYMENT_HASH_KEY,
+                _STAGE_PAYMENT_HASH_IV,
+                _STAGE_PAYMENT_ACTION_URL,
+            )
+        return (
+            ecpay_settings.ecpay_merchant_id.strip(),
+            ecpay_settings.ecpay_hash_key.strip(),
+            ecpay_settings.ecpay_hash_iv.strip(),
+            _PROD_PAYMENT_ACTION_URL,
+        )
+
+    def build_checkout_session(
+        self,
+        order_record: dict[str, Any],
+        item_name: str,
+        return_url: str,
+        client_back_url: str,
+    ) -> CheckoutSessionResult:
+        merchant_id, hash_key, hash_iv, action_url = self._get_credentials()
+
+        order_id = str(order_record.get("id") or order_record.get("orderId"))
+        access_token = str(order_record.get("access_token") or "")
+        total_price = int((order_record.get("pricing") or {}).get("total_price") or 80)
+
+        # 綠界 MerchantTradeNo 限制：20 碼以內英數字（不可含連字號 '-'，且每次送出不可重複）
+        clean_oid = "".join(c for c in order_id if c.isalnum())[:14]
+        trade_suffix = secrets.token_hex(3).upper()
+        merchant_trade_no = f"{clean_oid}{trade_suffix}"[:20]
+
+        now_tw = datetime.now(_TW_TZ).strftime("%Y/%m/%d %H:%M:%S")
+        choose_payment = (ecpay_settings.ecpay_payment_methods or "Credit").strip()
+        if choose_payment not in ("Credit", "ALL", "WebATM", "ATM", "CVS"):
+            choose_payment = "Credit"
+
+        # 使用 CustomField1 綁定系統內部 order_id，方便 Webhook 精確對帳
+        fields: dict[str, str] = {
+            "MerchantID": merchant_id,
+            "MerchantTradeNo": merchant_trade_no,
+            "MerchantTradeDate": now_tw,
+            "PaymentType": "aio",
+            "TotalAmount": str(max(1, total_price)),
+            "TradeDesc": "CloudPrint 3D Craft Printing Service",
+            "ItemName": item_name[:200],
+            "ReturnURL": return_url,
+            "ClientBackURL": client_back_url,
+            "ChoosePayment": choose_payment,
+            "EncryptType": "1",
+            "NeedExtraPaidInfo": "N",
+            "CustomField1": order_id,
+        }
+        fields["CheckMacValue"] = compute_check_mac_value(fields, hash_key, hash_iv, encrypt_type=1)
+
+        return CheckoutSessionResult(
+            provider=self.provider_name,
+            action="form_post",
+            order_id=order_id,
+            access_token=access_token,
+            tracking_url=f"/order/{order_id}#token={access_token}",
+            status=str(order_record.get("status") or "pending_payment"),
+            total_price=total_price,
+            checkout_url=action_url,
+            form_fields=fields,
+            raw_order=order_record,
+        )
+
+    def verify_webhook(self, payload: dict[str, Any]) -> WebhookVerifyResult:
+        """
+        嚴格驗證綠界背景付款通知 (ReturnURL)：
+        1. 檢查 CheckMacValue 是否存在且以 secrets.compare_digest 常數時間比對 SHA256 簽章
+        2. 驗證 MerchantID 是否與當前設定一致
+        3. 解析 RtnCode == '1' (付款成功) 與實際交易金額 TradeAmt
+        """
+        _, hash_key, hash_iv, _ = self._get_credentials()
+
+        received_mac = str(payload.get("CheckMacValue") or "").strip().upper()
+        if not received_mac:
+            return WebhookVerifyResult(
+                is_valid=False,
+                is_paid=False,
+                response_body="0|Missing CheckMacValue",
+                error_message="缺少 CheckMacValue 簽章",
+            )
+
+        expected_mac = compute_check_mac_value(payload, hash_key, hash_iv, encrypt_type=1)
+        if not secrets.compare_digest(received_mac.encode("utf-8"), expected_mac.encode("utf-8")):
+            return WebhookVerifyResult(
+                is_valid=False,
+                is_paid=False,
+                response_body="0|CheckMacValue Verify Fail",
+                error_message="綠界 CheckMacValue 簽章驗證失敗",
+            )
+
+        order_id = str(payload.get("CustomField1") or "").strip()
+        trade_no = str(payload.get("TradeNo") or payload.get("MerchantTradeNo") or "").strip()
+        rtn_code = str(payload.get("RtnCode") or "").strip()
+        payment_type = str(payload.get("PaymentType") or "").strip()
+        try:
+            paid_amount = int(payload.get("TradeAmt") or 0)
+        except (ValueError, TypeError):
+            paid_amount = 0
+
+        # 模擬付款通知 (SimulatePaid == '1')：僅在測試模式下允許視為付款成功，正式環境僅回 1|OK 不改狀態
+        simulate_paid = str(payload.get("SimulatePaid") or "0").strip() == "1"
+        if simulate_paid and not ecpay_settings.ecpay_test_mode:
+            return WebhookVerifyResult(
+                is_valid=True,
+                is_paid=False,
+                order_id=order_id,
+                trade_no=trade_no,
+                paid_amount=paid_amount,
+                payment_type=payment_type,
+                response_body="1|OK",
+            )
+
+        is_paid = rtn_code == "1"
+        return WebhookVerifyResult(
+            is_valid=True,
+            is_paid=is_paid,
+            order_id=order_id,
+            trade_no=trade_no,
+            paid_amount=paid_amount,
+            payment_type=payment_type,
+            response_body="1|OK",
+        )
+
+
+class ECPayLogisticsGateway(LogisticsGateway):
+    """綠界科技 7-11 C2C 超商電子地圖供應商。"""
+
+    provider_name = "ecpay"
+
+    def _get_credentials(self) -> tuple[str, str]:
+        if ecpay_settings.ecpay_test_mode or not ecpay_settings.ecpay_logistics_merchant_id:
+            return _STAGE_LOGISTICS_MERCHANT_ID, _STAGE_LOGISTICS_MAP_URL
+        return ecpay_settings.ecpay_logistics_merchant_id.strip(), _PROD_LOGISTICS_MAP_URL
+
+    def build_map_Redirect(
+        self,
+        sub_type: str = "UNIMARTC2C",
+        is_collection: str = "N",
+        server_reply_url: str = "",
+        extra_data: str = "",
+    ) -> dict[str, Any]:
+        merchant_id, map_url = self._get_credentials()
+        trade_no = f"MAP{secrets.token_hex(6).upper()}"[:20]
+
+        fields = {
+            "MerchantID": merchant_id,
+            "MerchantTradeNo": trade_no,
+            "LogisticsType": "CVS",
+            "LogisticsSubType": sub_type if sub_type in ("UNIMARTC2C", "UNIMART") else "UNIMARTC2C",
+            "IsCollection": "Y" if is_collection == "Y" else "N",
+            "ServerReplyURL": server_reply_url,
+            "ExtraData": extra_data[:20],
+            "Device": "0",
+        }
+        return {
+            "provider": self.provider_name,
+            "action": "form_post",
+            "map_url": map_url,
+            "fields": fields,
+        }
+
