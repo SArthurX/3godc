@@ -59,6 +59,15 @@ watch(
   }
 )
 
+watch(
+  () => props.status,
+  (newStatus) => {
+    if ((newStatus === 'printing' || newStatus === 'completed') && streamStatus.value !== 'live') {
+      connectWebSocket()
+    }
+  }
+)
+
 async function connectWebSocket() {
   if (isDestroyed) return
   cleanupWebSocket()

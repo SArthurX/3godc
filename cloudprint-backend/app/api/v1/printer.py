@@ -19,7 +19,7 @@ from pathlib import Path
 from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect, Query, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
 
-from app.services.moonraker import moonraker, PrinterState
+from app.services.moonraker import moonraker, PrinterState, telemetry_broadcaster
 from app.services.camera import camera_broadcaster
 from app.services.gcode_utils import scan_gcode_safety
 from app.services.orders import order_store
@@ -46,7 +46,7 @@ _STATE_MAP = {
 }
 
 _active_sse_connections = 0
-_MAX_SSE_CONNECTIONS = 10
+_MAX_SSE_CONNECTIONS = 50
 
 
 def _mask_internal_text(text: str | None) -> str | None:
@@ -123,7 +123,7 @@ async def get_telemetry():
 async def stream_telemetry():
     """
     使用 Server-Sent Events（SSE）推送列印機遙測數據。
-    限制最多 _MAX_SSE_CONNECTIONS (10) 個並行連線，防止客戶端連線未釋放耗盡資源。
+    限制最多 _MAX_SSE_CONNECTIONS (50) 個並行連線，防止客戶端連線未釋放耗盡資源。
     """
     global _active_sse_connections
     if _active_sse_connections >= _MAX_SSE_CONNECTIONS:
@@ -135,17 +135,26 @@ async def stream_telemetry():
     async def event_generator():
         global _active_sse_connections
         _active_sse_connections += 1
+        queue = telemetry_broadcaster.subscribe()
         logger.info(f"📡 SSE 客戶端連線（當前活躍連線數: {_active_sse_connections}）")
         try:
+            initial = telemetry_broadcaster.latest_telemetry
+            if initial is None:
+                initial = await moonraker.get_telemetry()
+                telemetry_broadcaster.publish(initial)
+            yield f"event: telemetry\ndata: {json.dumps(_telemetry_to_dict(initial))}\n\n"
+
             while True:
-                telemetry = await moonraker.get_telemetry()
-                data = _telemetry_to_dict(telemetry)
-                yield f"event: telemetry\ndata: {json.dumps(data)}\n\n"
-                await asyncio.sleep(5)
+                try:
+                    telemetry = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    yield f"event: telemetry\ndata: {json.dumps(_telemetry_to_dict(telemetry))}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
         except asyncio.CancelledError:
             logger.info("📡 SSE 客戶端正常斷線")
             raise
         finally:
+            telemetry_broadcaster.unsubscribe(queue)
             _active_sse_connections = max(0, _active_sse_connections - 1)
 
     return StreamingResponse(

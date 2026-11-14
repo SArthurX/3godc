@@ -315,5 +315,32 @@ class MoonrakerClient:
             return None
 
 
+class TelemetryBroadcaster:
+    """單一遙測廣播器：由後端單一排程抓取機台狀態，統一推播給所有 SSE 訂閱者。"""
+
+    def __init__(self):
+        self.subscribers: set[asyncio.Queue] = set()
+        self.latest_telemetry: Optional[PrinterTelemetry] = None
+
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=8)
+        self.subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        self.subscribers.discard(q)
+
+    def publish(self, telemetry: PrinterTelemetry) -> None:
+        self.latest_telemetry = telemetry
+        for q in list(self.subscribers):
+            try:
+                if q.full():
+                    q.get_nowait()
+                q.put_nowait(telemetry)
+            except Exception:
+                pass
+
+
 # ── 全域 singleton ────────────────────────────────────
 moonraker = MoonrakerClient()
+telemetry_broadcaster = TelemetryBroadcaster()

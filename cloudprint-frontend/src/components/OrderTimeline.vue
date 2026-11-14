@@ -205,7 +205,7 @@ const currentStepObj = computed(() => steps.value[currentIndex.value] || steps.v
 
           <!-- Connecting Line (hidden for last node) -->
           <div
-            v-if="idx < STEPS.length - 1"
+            v-if="idx < steps.length - 1"
             class="w-0.5 flex-1 my-1 min-h-[44px] transition-all duration-500"
             :class="{
               'bg-sage': idx < currentIndex,
@@ -217,7 +217,7 @@ const currentStepObj = computed(() => steps.value[currentIndex.value] || steps.v
         <!-- Right Content -->
         <div
           class="flex-1 pb-7"
-          :class="{ 'pb-1': idx === STEPS.length - 1 }"
+          :class="{ 'pb-1': idx === steps.length - 1 }"
         >
           <!-- Title & Tag -->
           <div class="flex items-center gap-3">

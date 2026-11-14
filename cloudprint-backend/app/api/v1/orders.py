@@ -5,6 +5,8 @@ CloudPrint Backend — 訂單 API (v1)
 落實存取控制（雙軌 access_token / 電話號碼驗證）與個資去識別化（脫敏）。
 """
 
+import asyncio
+import json
 import logging
 import re
 import secrets
@@ -12,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Header, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.services.orders import order_store, sanitize_order_for_public
@@ -165,6 +168,55 @@ async def lookup_order(
         client_token=req.token or x_order_token,
         phone=req.phone,
         authorization=authorization,
+    )
+
+
+@router.get(
+    "/{identifier}/stream",
+    summary="訂閱單筆訂單即時狀態變更 SSE 串流（透過 X-Order-Token 或 Authorization 標頭驗證）",
+    tags=["訂單"],
+)
+async def stream_order_updates(
+    identifier: str,
+    x_order_token: Optional[str] = Header(None, alias="X-Order-Token"),
+    authorization: Optional[str] = Header(None),
+):
+    initial = await _resolve_and_authorize_order(
+        identifier=identifier.strip(),
+        client_token=x_order_token,
+        phone=None,
+        authorization=authorization,
+    )
+    oid = initial.get("id") or initial.get("orderId") or identifier.strip()
+    queue = order_store.subscribe(oid)
+
+    def _mask_payload(data: dict) -> dict:
+        out = dict(data)
+        if out.get("filename"):
+            out["filename"] = "model_print.gcode"
+        return out
+
+    async def event_generator():
+        try:
+            yield f"event: order\ndata: {json.dumps(_mask_payload(initial), ensure_ascii=False)}\n\n"
+            while True:
+                try:
+                    updated = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    yield f"event: order\ndata: {json.dumps(_mask_payload(updated), ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            order_store.unsubscribe(oid, queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

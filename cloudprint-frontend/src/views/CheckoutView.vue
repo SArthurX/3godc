@@ -276,10 +276,12 @@ async function handleFormSubmit(formData) {
   sessionStorage.setItem('latest_order_id', finalOrderId)
 
   // 3. 若後端回傳需透過 Form POST 跳轉外部金流收銀台（例如綠界 AioCheckOut）
+  // 改以新分頁開啟收銀台，保留原本頁面並導向訂單追蹤頁等待付款完成
   if (isExternalPayment && printResult.form_fields) {
     const form = document.createElement('form')
     form.method = 'POST'
     form.action = printResult.checkout_url
+    form.target = '_blank'
     form.style.display = 'none'
     for (const [k, v] of Object.entries(printResult.form_fields)) {
       const input = document.createElement('input')
@@ -290,6 +292,9 @@ async function handleFormSubmit(formData) {
     }
     document.body.appendChild(form)
     form.submit()
+    form.remove()
+    isSubmitting.value = false
+    router.push(trackingUrl)
     return
   }
 

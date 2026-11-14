@@ -666,7 +666,7 @@ class SlicerService:
                 logger.debug(f"R2 快取檢查略過: {e}")
 
         if settings.mock_slicer:
-            result = self._mock_result()
+            result = self._mock_result(job_id=job_id, profile=profile)
         elif settings.remote_slicer_url:
             result = await self._run_remote_slice(stl_path, profile=profile, orientation=orientation)
         else:
@@ -675,22 +675,27 @@ class SlicerService:
         self._cache[job_id] = result
         return result
 
-    def _mock_result(self) -> SliceResult:
+    def _mock_result(
+        self,
+        job_id: str | None = None,
+        profile: ThreeMFProfile | None = None,
+    ) -> SliceResult:
         """Mock Mode — 回傳模擬切片結果，供開發測試。"""
         logger.info("🔧 Mock Mode: 回傳模擬切片數據")
-        mock_gcode = settings.gcode_path / "mock_model.gcode"
+        filename = f"{job_id}.gcode" if job_id else "mock_model.gcode"
+        mock_gcode = settings.gcode_path / filename
+        nozzle_t = profile.nozzle_target if profile else 205.0
+        bed_t = profile.bed_target if profile else 60.0
         try:
-            if not mock_gcode.exists():
-                mock_gcode.parent.mkdir(parents=True, exist_ok=True)
-                mock_gcode.write_text(
-                    "; Mock G-code for CloudPrint local testing\n"
-                    "; filament used [g] = 42.5\n"
-                    "; estimated printing time (normal mode) = 2h 0m 0s\n"
-                    "M140 S60\n"
-                    "M104 S205\n"
-                    "M190 S60\n"
-                    "M109 S205\n"
-                )
+            mock_gcode.parent.mkdir(parents=True, exist_ok=True)
+            mock_gcode.write_text(
+                "; Mock G-code for CloudPrint local testing (No-op: no movement, no heating)\n"
+                "; filament used [g] = 42.5\n"
+                "; estimated printing time (normal mode) = 2h 0m 0s\n"
+                "M117 CloudPrint Mock Test\n"
+                "M400\n"
+                "M84\n"
+            )
         except Exception as e:
             logger.warning(f"建立 mock gcode 失敗: {e}")
 
@@ -699,8 +704,8 @@ class SlicerService:
             print_time_sec=7200,
             print_time_human=format_time_human(7200),
             gcode_path=mock_gcode if mock_gcode.exists() else None,
-            nozzle_target=205.0,
-            bed_target=60.0,
+            nozzle_target=nozzle_t,
+            bed_target=bed_t,
         )
 
     async def _run_remote_slice(

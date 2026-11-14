@@ -33,13 +33,14 @@ logger = logging.getLogger(__name__)
 
 
 async def _order_status_sync():
-    """定期同步 Moonraker 狀態與 printing 訂單，確保完工或失敗時自動更新狀態、finished_at 並清理機台 G-code。"""
-    from app.services.moonraker import moonraker, PrinterState
+    """單一背景排程：每 5 秒向 Moonraker 查詢一次狀態，廣播給所有遙測 SSE 並同步 printing 訂單完工狀態。"""
+    from app.services.moonraker import moonraker, PrinterState, telemetry_broadcaster
     from app.services.orders import order_store
 
     while True:
         try:
             t = await moonraker.get_telemetry()
+            telemetry_broadcaster.publish(t)
             current = Path(t.filename or "").name
             now_iso = datetime.now(timezone.utc).isoformat()
             all_orders = order_store.list_all(limit=500)
@@ -75,7 +76,7 @@ async def _order_status_sync():
             raise
         except Exception as e:
             logger.warning(f"背景同步訂單狀態失敗: {e}")
-        await asyncio.sleep(10)
+        await asyncio.sleep(5)
 
 
 async def _storage_cleanup_loop():

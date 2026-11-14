@@ -6,6 +6,7 @@ CloudPrint Backend — 本地訂單存儲與存取控制服務
 杜絕 IDOR 遍歷枚舉與惡意覆寫訂單問題。
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -100,6 +101,7 @@ class LocalOrderStore:
     def __init__(self):
         self._orders: dict[str, dict[str, Any]] = {}
         self._tokens: dict[str, str] = {}  # access_token -> order_id
+        self._subscribers: dict[str, set[asyncio.Queue]] = {}
         self._load()
 
     def _load(self):
@@ -184,6 +186,35 @@ class LocalOrderStore:
                 return record
         return None
 
+    def subscribe(self, order_id: str) -> asyncio.Queue:
+        """訂閱單一訂單的即時狀態變更通知（供 SSE 推播使用）。"""
+        q: asyncio.Queue = asyncio.Queue(maxsize=32)
+        self._subscribers.setdefault(order_id, set()).add(q)
+        return q
+
+    def unsubscribe(self, order_id: str, q: asyncio.Queue) -> None:
+        """取消訂閱訂單狀態通知。"""
+        subs = self._subscribers.get(order_id)
+        if not subs:
+            return
+        subs.discard(q)
+        if not subs:
+            self._subscribers.pop(order_id, None)
+
+    def _notify(self, order_id: str, record: dict[str, Any]) -> None:
+        """將脫敏後的訂單更新事件推播給所有訂閱此訂單的 SSE 連線。"""
+        subs = self._subscribers.get(order_id)
+        if not subs:
+            return
+        payload = sanitize_order_for_public(record)
+        for q in list(subs):
+            try:
+                if q.full():
+                    q.get_nowait()
+                q.put_nowait(payload)
+            except Exception:
+                pass
+
     def update(self, order_id_or_data: str | dict[str, Any], updates: dict[str, Any] | None = None) -> Optional[dict[str, Any]]:
         """更新訂單欄位。支援 update(order_id, updates) 或 update(order_dict)。"""
         if isinstance(order_id_or_data, dict):
@@ -192,6 +223,7 @@ class LocalOrderStore:
                 return None
             self._orders[oid].update(order_id_or_data)
             self._save()
+            self._notify(oid, self._orders[oid])
             return self._orders[oid]
 
         oid = str(order_id_or_data)
@@ -200,6 +232,7 @@ class LocalOrderStore:
         if updates:
             self._orders[oid].update(updates)
         self._save()
+        self._notify(oid, self._orders[oid])
         return self._orders[oid]
 
     def list_all(self, limit: int = 50) -> list[dict[str, Any]]:

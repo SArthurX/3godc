@@ -18,6 +18,7 @@ const orderData = ref(null)
 const orderQueuePos = ref(0)
 const copied = ref(false)
 let copyTimeout = null
+let orderStreamController = null
 
 // ── 真實遙測（SSE）──────────────────────────────────
 const { telemetry, connected, start: startTelemetry, stop: stopTelemetry } = usePrinterTelemetry()
@@ -144,13 +145,12 @@ async function checkOrderSource() {
       orderData.value = parsed
       hasOrderData.value = true
       orderQueuePos.value = parsed.queuePosition ?? 0
-      return
     } catch (e) {
       console.warn('Failed to parse order from sessionStorage', e)
     }
   }
 
-  // 2. 若有特定 ID 且 sessionStorage 沒有，嘗試從後端 API 取得（透過 X-Order-Token 標頭傳送）
+  // 2. 向後端 API 同步最新訂單狀態（透過 X-Order-Token 標頭傳送）
   if (currentId && currentId !== 'search' && token) {
     try {
       const resp = await fetch(`/api/v1/orders/${encodeURIComponent(currentId)}`, {
@@ -163,8 +163,9 @@ async function checkOrderSource() {
         orderData.value = data
         hasOrderData.value = true
         orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
+        sessionStorage.setItem(`order_${currentId}`, JSON.stringify(data))
         return
-      } else if (resp.status === 403 || resp.status === 404) {
+      } else if ((resp.status === 403 || resp.status === 404) && !hasOrderData.value) {
         const err = await resp.json().catch(() => ({}))
         searchError.value = err.detail || '查詢此訂單需提供正確的存取權杖 (access_token) 或訂單聯絡電話。'
       }
@@ -172,6 +173,8 @@ async function checkOrderSource() {
       console.warn('從後端載入訂單失敗:', e)
     }
   }
+
+  if (hasOrderData.value) return
 
   // 3. 都沒有時，顯示搜尋表單
   hasOrderData.value = false
@@ -257,21 +260,82 @@ function copyOrderId() {
   })
 }
 
+function stopOrderStream() {
+  if (orderStreamController) {
+    orderStreamController.abort()
+    orderStreamController = null
+  }
+}
+
+async function startOrderStream() {
+  stopOrderStream()
+  const currentId = route.params.id
+  const token = orderToken.value
+  if (!currentId || currentId === 'search' || !token) return
+
+  const controller = new AbortController()
+  orderStreamController = controller
+
+  try {
+    const resp = await fetch(`/api/v1/orders/${encodeURIComponent(currentId)}/stream`, {
+      headers: {
+        'X-Order-Token': token,
+      },
+      signal: controller.signal,
+    })
+    if (!resp.ok || !resp.body) return
+
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder('utf-8')
+    let buffer = ''
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const chunks = buffer.split('\n\n')
+      buffer = chunks.pop() || ''
+
+      for (const chunk of chunks) {
+        const dataLines = chunk
+          .split('\n')
+          .filter((l) => l.startsWith('data:'))
+          .map((l) => l.slice(5).trim())
+        if (!dataLines.length) continue
+        try {
+          const updated = JSON.parse(dataLines.join('\n'))
+          orderData.value = { ...(orderData.value || {}), ...updated }
+          hasOrderData.value = true
+          orderQueuePos.value = updated.queue_position || (updated.status === 'queued' ? 1 : 0)
+          sessionStorage.setItem(`order_${currentId}`, JSON.stringify(orderData.value))
+        } catch (_) {}
+      }
+    }
+  } catch (err) {
+    if (err?.name !== 'AbortError') {
+      console.warn('[OrderStream] SSE 連線中斷:', err)
+    }
+  }
+}
+
 // Lifecycle
-onMounted(() => {
-  checkOrderSource()
-  startTelemetry() // 開始 SSE 連線
+onMounted(async () => {
+  await checkOrderSource()
+  startTelemetry() // 開始機台遙測 SSE 連線
+  startOrderStream() // 開始訂單狀態變更 SSE 推播
 })
 
 watch(
   () => route.params.id,
-  () => {
-    checkOrderSource()
+  async () => {
+    await checkOrderSource()
+    startOrderStream()
   }
 )
 
 onUnmounted(() => {
-  stopTelemetry() // 斷開 SSE
+  stopTelemetry() // 斷開機台遙測 SSE
+  stopOrderStream() // 斷開訂單狀態 SSE
   if (copyTimeout) {
     clearTimeout(copyTimeout)
   }

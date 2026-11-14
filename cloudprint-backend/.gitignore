@@ -21,6 +21,7 @@ env/
 
 # Environment
 .env
+.env.commerce
 
 # Upload & output directories
 uploads/
