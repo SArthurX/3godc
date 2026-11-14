@@ -68,8 +68,10 @@ export default {
     }
 
     // ── 4. 訂單查詢與 D1 高可用讀取 (GET /api/v1/orders/:orderId 或 POST /api/v1/orders/lookup) ──
+    // 注意：/api/v1/orders/:id/stream 為 SSE 長連線，必須放行給 handleBackendProxy 直通後端
     if (
       url.pathname.startsWith('/api/v1/orders/') &&
+      !url.pathname.endsWith('/stream') &&
       (request.method === 'GET' || (request.method === 'POST' && url.pathname === '/api/v1/orders/lookup')) &&
       env.DB
     ) {
