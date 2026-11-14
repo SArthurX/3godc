@@ -107,13 +107,14 @@ flowchart TD
 
 ### 網域與服務對應表
 
-| 網域 | 服務用途 | 指向目標 |
-| :--- | :--- | :--- |
-| `https://quantumiceball.com` | Vue 3 前端 SPA | Cloudflare Workers Assets |
-| `https://api.quantumiceball.com` | FastAPI 後端 API | 樹莓派 localhost:8000 (Tunnel) |
-| `https://webhook.quantumiceball.com` | GitHub 自動部署 | 樹莓派 localhost:9000 (Tunnel) |
-| `https://assets.quantumiceball.com` | R2 公開 CDN | Cloudflare R2 Bucket |
-| `https://cloudprint-quantumiceball.cloud.run` | Cloud Run 切片微服務 | Google Cloud Run |
+| 網域 | 服務用途 | 指向目標 | 安全防護機制 |
+| :--- | :--- | :--- | :--- |
+| `https://quantumiceball.com` | Vue 3 前端 SPA + 邊緣路由 | Cloudflare Workers Assets | Content-Length 限制、D1 IP 切片配額限流 |
+| `https://api.quantumiceball.com` | FastAPI 主後端 API | OCI A1 `http://backend:8000` (Tunnel) | CORS 白名單、`ADMIN_TOKEN`、`X-Order-Token` |
+| `https://orca.quantumiceball.com` | OrcaSlicer 雲端切片微服務 | OCI A1 `http://orca:8000` (Tunnel) | 強制驗證 `Authorization: Bearer <ORCA_API_KEY>` |
+| `https://moonraker.quantumiceball.com` | 家中印表機 Moonraker 橋接 | 樹莓派轉發 `http://192.168.0.156:7125` (Tunnel) | Cloudflare Zero Trust Access (`Service Auth`) + `X-Api-Key` |
+| `https://webcam.quantumiceball.com` | 家中印表機 Webcam 橋接 | 樹莓派轉發 `http://192.168.0.156:8080` (Tunnel) | Cloudflare Zero Trust Access (`Service Auth`) |
+| `https://assets.quantumiceball.com` | R2 公開 CDN | Cloudflare R2 Bucket | 12 碼隨機命定性 `job_id` 雜湊 |
 
 ---
 
@@ -403,10 +404,16 @@ erDiagram
 | `PRICE_PER_GRAM` | `3` | 每克單價 |
 | `MIN_PRINT_FEE` | `80` | 最低起印費 |
 | `SHIPPING_FEE` | `60` | 運費 |
-| `MOONRAKER_HOST` | `http://192.168.0.156:7125` | Moonraker API URL |
+| `MOONRAKER_HOST` | `http://192.168.0.156:7125` | Moonraker API URL（雲端 OCI 填 `https://moonraker.quantumiceball.com`） |
+| `MOONRAKER_API_KEY` | `""` | Moonraker 跨網授權金鑰（透過 Tunnel 連線時自動帶入 `X-Api-Key`） |
 | `WEBCAM_STREAM_URL` | `http://...` | 攝影機 MJPEG 串流 URL |
 | `WEBCAM_SNAPSHOT_URL` | `http://...` | 攝影機快照 URL |
-| `ORCA_API_KEY` | — | Cloud Run 切片微服務金鑰 |
+| `CF_ACCESS_CLIENT_ID` | `""` | Cloudflare Zero Trust Service Token ID（保護遠端硬體 Tunnel） |
+| `CF_ACCESS_CLIENT_SECRET` | `""` | Cloudflare Zero Trust Service Token Secret |
+| `ORCA_API_KEY` | — | OrcaSlicer 切片微服務 Bearer 驗證金鑰 |
+| `OCI_DEPLOY_MODE` | `orca-only` | OCI 容器編排模式（`orca-only` 僅跑切片；`full` 同時啟動主後端 + 切片） |
+| `MAX_CONCURRENT_SLICES` | `2` | 單機最大同時切片並行數 |
+| `CF_TUNNEL_TOKEN` | — | Cloudflare Named Tunnel 容器連線權杖 |
 | `GITHUB_WEBHOOK_SECRET` | — | GitHub Webhook HMAC 金鑰 |
 
 ---

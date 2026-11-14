@@ -8,11 +8,14 @@
 
 | 金鑰 / 憑證名稱 | 設定 / 產生位置 | 傳遞方式（嚴禁放入 URL Query） | 用途說明 |
 | :--- | :--- | :--- | :--- |
-| **`ADMIN_TOKEN`** | 樹莓派／本地後端 `cloudprint-backend/.env` | `Authorization: Bearer <ADMIN_TOKEN>` | **最高管理員金鑰**。用於查看 `.3mf` 切片設定檔清單、查看排隊佇列、調度訂單開印、直接啟動列印、隨時查看攝影機與查詢任意訂單。**不需**設在前端或 Cloudflare Worker。 |
+| **`ADMIN_TOKEN`** | OCI／樹莓派／本地後端 `cloudprint-backend/.env` | `Authorization: Bearer <ADMIN_TOKEN>` | **最高管理員金鑰**。用於查看 `.3mf` 切片設定檔清單、查看排隊佇列、調度訂單開印、直接啟動列印、隨時查看攝影機與查詢任意訂單。**不需**設在前端或 Cloudflare Worker。 |
 | **`access_token`** | 顧客下單時由後端自動產生（192-bit `token_urlsafe(24)`） | `X-Order-Token: <access_token>` 或 `POST /orders/lookup` Body（前端網址僅放 `#token=...` Fragment） | **顧客單筆訂單專屬憑證**。用於查詢訂單進度、換取攝影機 WebSocket 一次性連線票券 (`ticket`)，以及在自身訂單實際於機台列印期間觸發緊急停止。 |
 | **`camera ticket`** | 呼叫 `POST /api/v1/printer/camera/ticket` 動態簽發 | `ws://.../api/v1/printer/camera/ws?ticket=<ticket>` | **攝影機 WebSocket 一次性連線票券**。60 秒內有效且單次消費即銷毀 (`_consume_camera_ticket`)，解決瀏覽器 WebSocket 無法自訂 Header 的問題，同時避免 `access_token` 暴露於網址 Log。 |
-| **`ORCA_API_KEY`** | 樹莓派 `.env` + Cloudflare Worker + Cloud Run | `Authorization: Bearer <ORCA_API_KEY>` | **雲端切片微服務內部通訊金鑰**。Cloud Run 強制要求設定此金鑰，防止外部路人直接打免費切片算力。 |
-| **`GITHUB_WEBHOOK_SECRET`** | 樹莓派 Webhook 服務 + GitHub Repo Settings | `X-Hub-Signature-256` (HMAC-SHA256) | **自動部署簽章金鑰**。驗證 `git push` 自動部署的 HMAC-SHA256 簽章。 |
+| **`ORCA_API_KEY`** | OCI `.env` + Cloudflare Worker Secret (`npx wrangler secret put ORCA_API_KEY`) | `Authorization: Bearer <ORCA_API_KEY>` | **雲端切片微服務內部通訊金鑰**。OCI `orca-slicer` 強制要求設定此金鑰，防止外部路人直接打免費切片算力。因 `wrangler.json` 設有 `"keep_vars": true`，Worker 端只需設定一次即永久保留。 |
+| **`MOONRAKER_API_KEY`** | OCI 後端 `.env` + 印表機 Moonraker (`/access/api_key`) | `X-Api-Key: <MOONRAKER_API_KEY>` | **Moonraker 跨網控制金鑰**。當 OCI 主後端透過 Cloudflare Tunnel (`moonraker.quantumiceball.com`) 跨網連回家中印表機時，因帶有外網 `X-Forwarded-For` 標頭，需附帶此金鑰通過 Moonraker 授權校驗。 |
+| **`CF_ACCESS_CLIENT_ID`<br>`CF_ACCESS_CLIENT_SECRET`** | OCI 後端 `.env` + Cloudflare Zero Trust -> Service Auth | `CF-Access-Client-Id`<br>`CF-Access-Client-Secret` | **Cloudflare Zero Trust 機器通行證 (Service Token)**。用於鎖定家中暴露的硬體通道（`moonraker.quantumiceball.com` 與 `webcam.quantumiceball.com`），阻擋一切外網路人存取，僅放行持有此 Token 的 OCI 主後端。 |
+| **`CF_TUNNEL_TOKEN`** | OCI 後端 `.env` + Cloudflare Zero Trust -> Tunnels | 容器啟動參數 `--token` | **Cloudflare Named Tunnel 連線權杖**。供 `cloudprint-tunnel` 容器主動建立加密通道，將 `api.quantumiceball.com` 與 `orca.quantumiceball.com` 路由至 OCI 內部容器 (`backend:8000` / `orca:8000`)，主機完全免開防火牆 Port。 |
+| **`GITHUB_WEBHOOK_SECRET`** | 樹莓派 Webhook 服務 + GitHub Repo Settings | `X-Hub-Signature-256` (HMAC-SHA256) | **自動部署簽章金鑰**。驗證 `git push` 自動部署的 HMAC-SHA256 簽章（OCI 端則改用免開 Port 的 GitHub Actions Self-Hosted Runner）。 |
 
 ---
 

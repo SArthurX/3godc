@@ -306,7 +306,7 @@ cloudprint-frontend/src/
 
 ---
 
-*最後更新：2026-11-08*
+*最後更新：2026-11-15*
 *CloudPrint Project — Development Changelog & Security Audit Tracker*
 
 
@@ -315,13 +315,34 @@ cloudprint-frontend/src/
 ## 八、3MF 切片設定檔管理架構重構（2026-11-08）
 
 ### 根源性重構：以單一 `.3mf` 取代傳統 44 個碎裂 JSON 與 `datadir`
-- **移除 `cloudprint-backend/orca/datadir/`**：刪除過往需同步維護 44 個 system/user machine、process、filament JSON 檔案的舊架構，統一收納至 [`cloudprint-backend/orca/profiles/`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/orca/profiles)。
+- **移除 `cloudprint-backend/orca/datadir/`**：刪除過往需同步維護 44 個 system/user machine、process、filament JSON 檔案的舊架構，統一收納至 [`cloudprint-backend/orca/profiles/`](file:///Users/sx/3godc/cloudprint-backend/orca/profiles)。
 - **直接解析 `.3mf` 內建 `Metadata/project_settings.config`**：
-  - [`app/services/slicer.py`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py) 新增 [`ThreeMFProfile`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L43-L61) 與 [`ProfileManager`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L97-L295)。
+  - [`app/services/slicer.py`](file:///Users/sx/3godc/cloudprint-backend/app/services/slicer.py) 新增 `ThreeMFProfile` 與 `ProfileManager`。
   - 自動從 `{profile_id}.3mf` 萃取 770+ 項完整機台、工藝、線材攤平參數，計算 8 碼 SHA-256 `config_hash`、推算 `build_volume`（`printable_area` + `printable_height`）與噴嘴/熱床目標溫度，並轉為無頭 CLI 相容之 `--load-settings` JSON（`"from": "User"`, `"type": "process"`，移除 `"inherits"`）。
   - 修正 OrcaSlicer CLI 執行時產生 `00000.log` 污染專案目錄的問題（指定 `cwd=job_temp_dir`）。
 - **嚴格指定機制（拒絕盲猜）**：
-  - 若請求未傳入 `profile_id` 且 [`orca/profiles/active.json`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/orca/profiles/active.json)（或 `ORCA_ACTIVE_PROFILE`）未明確指定，或指定的 `.3mf` 不存在，立即拋出 [`SlicerProfileError`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/services/slicer.py#L64-L70)（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意挑選目錄下的 `.3mf`。
+  - 若請求未傳入 `profile_id` 且 [`orca/profiles/active.json`](file:///Users/sx/3godc/cloudprint-backend/orca/profiles/active.json)（或 `ORCA_ACTIVE_PROFILE`）未明確指定，或指定的 `.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意挑選目錄下的 `.3mf`。
 - **多設定檔管理 API 與雲端切片微服務同步**：
-  - [`app/api/v1/slice.py`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/app/api/v1/slice.py) 新增 `GET /api/v1/slicer/profiles`、`PUT /api/v1/slicer/profiles/active`、`POST /api/v1/slicer/profiles`、`DELETE /api/v1/slicer/profiles/{profile_id}`，供日後小後台管理多機台與多線材設定檔。
-  - [`orca/main.py`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/orca/main.py) 與 [`orca/Dockerfile`](file:///Users/huanglizhen/sx/godc/cloudprint-backend/orca/Dockerfile) 同步改用 `profiles/`，並支援由主後端在 `POST /slice` 時直接注入 `profile_settings_json` 動態切片。
+  - [`app/api/v1/slice.py`](file:///Users/sx/3godc/cloudprint-backend/app/api/v1/slice.py) 新增 `GET /api/v1/slicer/profiles` 唯讀查詢 API。
+  - [`orca/main.py`](file:///Users/sx/3godc/cloudprint-backend/orca/main.py) 與 [`orca/Dockerfile`](file:///Users/sx/3godc/cloudprint-backend/orca/Dockerfile) 同步改用 `profiles/`。
+
+---
+
+## 九、Oracle Cloud A1 (ARM64) 全棧容器化遷移與 Zero Trust 跨網硬體保護（2026-11-15）
+
+### 1. 原生 ARM64 (`aarch64`) OrcaSlicer 切片引擎與多核並行
+- **自動架構偵測 ([`orca/Dockerfile`](file:///Users/sx/3godc/cloudprint-backend/orca/Dockerfile))**：支援於 Oracle Cloud Always Free Ampere A1 (`VM.Standard.A1.Flex`, 4 OCPU / 24GB RAM) 自動拉取官方 `OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_v2.5.0.AppImage` 原生執行，並修復 `squashfs-root` 非 root 使用者 (`orca`) 讀取權限問題。
+- **可配置多核並行 ([`orca/main.py`](file:///Users/sx/3godc/cloudprint-backend/orca/main.py))**：新增 `MAX_CONCURRENT_SLICES` 環境變數控制 `asyncio.Semaphore`，在 24GB RAM 環境下支援多模型同時切片並消除冷啟動延遲。
+
+### 2. 三模組解耦與 Docker Compose Profiles 雙模式編排
+- **主後端容器化 ([`cloudprint-backend/Dockerfile`](file:///Users/sx/3godc/cloudprint-backend/Dockerfile) & [`docker-compose.yml`](file:///Users/sx/3godc/cloudprint-backend/docker-compose.yml))**：
+  - 支援預設 `orca-only` 模式（僅跑 `orca-slicer` + `cloudflared`）與 `--profile full` 全棧整合模式（於 OCI 同時常駐運行 `cloudprint-backend` + `orca-slicer` + `cloudflared`）。
+  - 樹莓派 Zero 2W 退居純硬體橋接節點（Touch Bridge），僅透過 Cloudflare Tunnel 將區網 Moonraker (`:7125`) 與 Webcam (`:8080`) 暴露予 OCI 主後端，徹底解放樹莓派記憶體與 SD 卡讀寫負載。
+
+### 3. Cloudflare Zero Trust Service Token 與 Moonraker API Key 雙重硬體防護
+- **跨網硬體認證 ([`app/config.py`](file:///Users/sx/3godc/cloudprint-backend/app/config.py), [`moonraker.py`](file:///Users/sx/3godc/cloudprint-backend/app/services/moonraker.py), [`camera.py`](file:///Users/sx/3godc/cloudprint-backend/app/services/camera.py))**：
+  - 支援 `CF_ACCESS_CLIENT_ID` 與 `CF_ACCESS_CLIENT_SECRET`，使 OCI 後端可穿透受 Cloudflare Zero Trust Access (`Service Auth`) 保護的 `moonraker.quantumiceball.com` 與 `webcam.quantumiceball.com`。
+  - 支援 `MOONRAKER_API_KEY`（自動注入 `X-Api-Key` Header），解決經 Cloudflare Tunnel 轉發時帶外網 `X-Forwarded-For` 導致 Moonraker 回傳 `401 Unauthorized` 的問題。
+
+### 4. GitHub Actions 自動化 CI/CD ([`.github/workflows/deploy-oci.yml`](file:///Users/sx/3godc/.github/workflows/deploy-oci.yml))
+- 導入 GitHub Actions Self-Hosted Runner（免開 OCI 防火牆 Port），當 `cloudprint-backend/**` 推送至 `main` 分支時自動拉取最新程式碼與 `.3mf` 設定檔、依 `OCI_DEPLOY_MODE` 重新建置容器並執行 `/health` 健康檢查驗證。
