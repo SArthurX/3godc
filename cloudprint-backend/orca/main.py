@@ -46,7 +46,8 @@ JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
 ORCA_API_KEY = os.getenv("ORCA_API_KEY", "").strip()
 _JOB_ID_RE = re.compile(r"^[0-9a-f]{12}$")
-_slice_semaphore = asyncio.Semaphore(1)
+
+_slice_semaphore = asyncio.Semaphore(max(1, int(os.getenv("MAX_CONCURRENT_SLICES", "1"))))
 
 
 def verify_orca_auth(authorization: str | None = Header(None)):

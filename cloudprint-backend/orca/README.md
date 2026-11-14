@@ -8,7 +8,51 @@
 
 ## 🚀 部署選項
 
-### 🥇 首選推薦：Google Cloud Run（速度最快、每月永久免費）
+### 🥇 首選推薦：Oracle Cloud Always Free `VM.Standard.A1.Flex`（ARM64 4核 24GB RAM，永久免費、零冷啟動）
+- **性能優勢**：分配 **4 OCPU (ARM64) + 24 GB RAM**，搭配 OrcaSlicer 官方原生 `aarch64` AppImage，24 小時常駐 **0 冷啟動**，支援多模型同時切片（`MAX_CONCURRENT_SLICES=2`）。
+- **配置熱更新**：透過 `docker-compose.yml` 將 `./profiles` 掛載進容器，更新 `.3mf` 參數檔完全不需重編 Docker 映像檔。
+
+#### 部署至 Oracle Cloud A1 (Ubuntu 24.04 ARM64) 步驟：
+1. **在 OCI 建立 A1 實例**：
+   - 映像檔 (Image)：選 **Canonical Ubuntu 24.04 Minimal aarch64**。
+   - 資源配額 (Shape)：選 **Ampere `VM.Standard.A1.Flex`**（拉到最高免費額度 **4 OCPU / 24 GB RAM**）。
+2. **SSH 登入 A1 主機並安裝 Docker**：
+   ```bash
+   curl -fsSL https://get.docker.com | sudo sh
+   sudo usermod -aG docker $USER
+   newgrp docker
+   ```
+3. **下載專案並啟動切片服務**：
+   ```bash
+   git clone https://github.com/SArthurX/3godc.git
+   cd 3godc/cloudprint-backend/orca
+   cp .env.example .env
+   nano .env   # 填入你的 ORCA_API_KEY（以及選填 CF_TUNNEL_TOKEN）
+
+   # 建置並背景常駐啟動（自動偵測 aarch64 並下載 ARM64 原生版 OrcaSlicer）
+   docker compose up -d --build
+   ```
+4. **設定 HTTPS 對外連線（二選一）**：
+   - **方法 A：使用 Cloudflare Tunnel（最推薦，免開 OCI 防火牆與 iptables）**
+     1. 至 [Cloudflare Zero Trust](https://one.dash.cloudflare.com/) -> **Networks** -> **Tunnels** 建立一條 Tunnel。
+     2. 複製 Token 填入 `.env` 的 `CF_TUNNEL_TOKEN=`，並取消 `docker-compose.yml` 中 `cloudflared` 區塊的註解。
+     3. 在 Tunnel Public Hostname 設定網域（如 `orca.quantumiceball.com`）指向 Service URL `http://orca:8000`。
+   - **方法 B：直接開放公網 Port + Caddy 自動 HTTPS**
+     1. 於 OCI 控制台 VCN -> Security Lists 放行 TCP `80`, `443`。
+     2. 放行 Ubuntu 內建 `iptables` 預設阻擋規則：
+        ```bash
+        sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
+        sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
+        sudo netfilter-persistent save
+        ```
+     3. 安裝 Caddy 反向代理至 `localhost:8000`。
+5. **切換前端 Worker 與樹莓派設定**：
+   - 修改 `cloudprint-frontend/wrangler.json` 的 `REMOTE_SLICER_URL` 為 `https://orca.quantumiceball.com/slice` 並重新部署 Worker。
+   - 修改樹莓派 `cloudprint-backend/.env` 的 `REMOTE_SLICER_URL` 與 `ORCA_API_KEY`。
+
+---
+
+### 選項 B：Google Cloud Run（按量計費 / 免費額度備選）
 - **性能優勢**：可分配 **1~2 核心滿血 CPU + 1GB~2GB RAM**，切片只需 **2~5 秒**（比 Render 快 10 倍），冷啟動只需 **2~3 秒**。
 - **永久免費額度（Always Free）**：每月 200 萬次請求、180,000 vCPU-秒、360,000 GiB-秒記憶體免費。平時沒人切片自動縮到 0，**完全 0 元**。
 

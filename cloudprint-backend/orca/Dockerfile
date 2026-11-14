@@ -20,15 +20,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. 下載官方 OrcaSlicer Linux AppImage 並解壓（避免 Docker 缺乏 FUSE 支援）
+# 2. 下載官方 OrcaSlicer Linux AppImage 並解壓（自動依 TARGETARCH 選擇 x86_64 或 ARM64 aarch64 原生版本）
+ARG TARGETARCH
 ARG ORCA_VERSION=v2.5.0
-ARG ORCA_URL="https://github.com/OrcaSlicer/OrcaSlicer/releases/download/${ORCA_VERSION}/OrcaSlicer_Linux_AppImage_Ubuntu2404_${ORCA_VERSION}.AppImage"
 
 WORKDIR /opt/orcaslicer
-RUN wget -q "$ORCA_URL" -O OrcaSlicer.AppImage \
+RUN if [ "$TARGETARCH" = "arm64" ] || [ "$(uname -m)" = "aarch64" ]; then \
+        ORCA_URL="https://github.com/OrcaSlicer/OrcaSlicer/releases/download/${ORCA_VERSION}/OrcaSlicer_Linux_AppImage_Ubuntu2404_aarch64_${ORCA_VERSION}.AppImage"; \
+    else \
+        ORCA_URL="https://github.com/OrcaSlicer/OrcaSlicer/releases/download/${ORCA_VERSION}/OrcaSlicer_Linux_AppImage_Ubuntu2404_${ORCA_VERSION}.AppImage"; \
+    fi \
+    && echo "Downloading OrcaSlicer from: $ORCA_URL" \
+    && wget -q "$ORCA_URL" -O OrcaSlicer.AppImage \
     && chmod +x OrcaSlicer.AppImage \
     && ./OrcaSlicer.AppImage --appimage-extract \
     && rm OrcaSlicer.AppImage \
+    && chmod -R a+rX /opt/orcaslicer/squashfs-root \
+    && chmod a+x /opt/orcaslicer/squashfs-root/AppRun /opt/orcaslicer/squashfs-root/bin/* 2>/dev/null || true \
     && ln -s /opt/orcaslicer/squashfs-root/AppRun /usr/local/bin/orca-slicer
 
 # 3. 建立 Python 虛擬環境並安裝依賴

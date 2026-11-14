@@ -1,0 +1,30 @@
+services:
+  orca:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: orca-slicer
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-8000}:8000"
+    environment:
+      - PORT=8000
+      - ORCA_API_KEY=${ORCA_API_KEY}
+      - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-ke}
+      - MAX_CONCURRENT_SLICES=${MAX_CONCURRENT_SLICES:-2}
+    volumes:
+      - ./profiles:/app/profiles:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: orca-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}
+    depends_on:
+      - orca
+
