@@ -96,6 +96,19 @@ class Settings(BaseSettings):
     # 攝影機單張快照 URL
     webcam_snapshot_url: str = "http://192.168.0.156/webcam/?action=snapshot"
 
+    # ── Cloudflare Access 服務憑證（選填：保護遠端 Moonraker / Webcam Tunnel）──
+    cf_access_client_id: str = ""
+    cf_access_client_secret: str = ""
+
+    @property
+    def cf_access_headers(self) -> dict[str, str]:
+        if self.cf_access_client_id and self.cf_access_client_secret:
+            return {
+                "CF-Access-Client-Id": self.cf_access_client_id,
+                "CF-Access-Client-Secret": self.cf_access_client_secret,
+            }
+        return {}
+
     @property
     def upload_path(self) -> Path:
         return Path(self.upload_dir)

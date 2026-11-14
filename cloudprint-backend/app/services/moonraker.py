@@ -91,6 +91,7 @@ class MoonrakerClient:
             self._client = httpx.AsyncClient(
                 base_url=self._base_url,
                 timeout=self._timeout,
+                headers=settings.cf_access_headers,
             )
         return self._client
 
@@ -305,7 +306,7 @@ class MoonrakerClient:
             JPEG 圖片 bytes，失敗時回傳 None。
         """
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, headers=settings.cf_access_headers) as client:
                 resp = await client.get(settings.webcam_snapshot_url)
                 resp.raise_for_status()
                 return resp.content

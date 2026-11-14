@@ -52,6 +52,8 @@ services:
       - MOONRAKER_HOST=${MOONRAKER_HOST}
       - WEBCAM_STREAM_URL=${WEBCAM_STREAM_URL}
       - WEBCAM_SNAPSHOT_URL=${WEBCAM_SNAPSHOT_URL}
+      - CF_ACCESS_CLIENT_ID=${CF_ACCESS_CLIENT_ID:-}
+      - CF_ACCESS_CLIENT_SECRET=${CF_ACCESS_CLIENT_SECRET:-}
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads

@@ -159,9 +159,9 @@ class CameraBroadcaster:
 
         while len(self.subscribers) > 0:
             try:
-                # 建立無讀取逾時的 HTTP 串流客戶端
+                # 建立無讀取逾時的 HTTP 串流客戶端（若設定 Cloudflare Access 則自動附帶憑證標頭）
                 timeout_cfg = httpx.Timeout(connect=5.0, read=None, write=5.0, pool=None)
-                async with httpx.AsyncClient(timeout=timeout_cfg) as client:
+                async with httpx.AsyncClient(timeout=timeout_cfg, headers=settings.cf_access_headers) as client:
                     async with client.stream("GET", settings.webcam_stream_url) as response:
                         if response.status_code != 200:
                             raise ConnectionError(f"攝影機回傳 HTTP {response.status_code}")
