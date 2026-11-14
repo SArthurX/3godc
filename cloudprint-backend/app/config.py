@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     # ── 安全與 CORS 白名單 ───────────────────────
     # 允許跨站請求的來源（逗號分隔）
     allowed_origins: str = (
+        "https://cloudprint.quantumiceball.com,"
         "https://quantumiceball.com,"
         "https://api.quantumiceball.com,"
         "http://localhost:5173,"
@@ -109,7 +110,7 @@ class Settings(BaseSettings):
     # ── 金流與物流外掛切換 (預設 none / mock，不耦合任何特定廠商) ──
     payment_provider: str = "none"
     logistics_provider: str = "mock"
-    public_frontend_url: str = "https://quantumiceball.com"
+    public_frontend_url: str = "https://cloudprint.quantumiceball.com"
     public_backend_url: str = "https://api.quantumiceball.com"
 
     @property

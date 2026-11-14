@@ -16,6 +16,7 @@ import logging
 from pathlib import Path
 import re
 import secrets
+import urllib.parse
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, PlainTextResponse
@@ -265,6 +266,35 @@ async def create_checkout(req: UnifiedCheckoutRequest):
     }
 
 
+def _fix_latin1_utf8(val: str) -> str:
+    """還原 Starlette 以 latin-1 誤解碼的 UTF-8 表單欄位字串。"""
+    try:
+        return val.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return val
+
+
+async def _parse_form_payload(request: Request) -> dict[str, str]:
+    """
+    解析外部供應商送入的表單回呼參數。
+    綠界常送出不帶 charset 的 application/x-www-form-urlencoded，Starlette request.form()
+    預設以 latin-1 解碼會把中文 RtnMsg 變成亂碼並破壞 CheckMacValue，因此此處直接以 UTF-8 解析。
+    """
+    content_type = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in content_type:
+        form_data = await request.form()
+        return {k: _fix_latin1_utf8(str(v)) for k, v in form_data.items()}
+
+    raw_body = await request.body()
+    pairs = urllib.parse.parse_qsl(
+        raw_body.decode("utf-8", errors="replace"),
+        keep_blank_values=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return {k: v for k, v in pairs}
+
+
 @router.post(
     "/webhook/{provider}",
     summary="接收金流商背景付款回呼 (Server-to-Server ReturnURL)",
@@ -281,8 +311,7 @@ async def payment_webhook(provider: str, request: Request):
     if not gateway:
         return PlainTextResponse("0|Provider Not Enabled", status_code=400)
 
-    form_data = await request.form()
-    payload = {k: str(v) for k, v in form_data.items()}
+    payload = await _parse_form_payload(request)
 
     result = gateway.verify_webhook(payload)
     if not result.is_valid:
@@ -361,7 +390,7 @@ async def logistics_map_callback(request: Request):
     當使用者在綠界 7-11 電子地圖選好門市後，綠界會 POST 到此端點（帶 CVSStoreID, CVSStoreName, CVSAddress）。
     此端點回傳一段極簡 HTML，透過 window.opener.postMessage 將門市資訊傳回原結帳分頁並自動關閉地圖彈窗！
     """
-    form = await request.form()
+    form = await _parse_form_payload(request)
     store_id = str(form.get("CVSStoreID") or "").strip()
     store_name = str(form.get("CVSStoreName") or "").strip()
     store_address = str(form.get("CVSAddress") or "").strip()
