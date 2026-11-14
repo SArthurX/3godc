@@ -1,0 +1,78 @@
+services:
+  # ──────────────────────────────────────────────────────────
+  # 1. OrcaSlicer 雲端切片微服務 (預設總是啟動)
+  # ──────────────────────────────────────────────────────────
+  orca:
+    build:
+      context: ./orca
+      dockerfile: Dockerfile
+    container_name: orca-slicer
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ORCA_PORT:-8001}:8000"
+    environment:
+      - PORT=8000
+      - ORCA_API_KEY=${ORCA_API_KEY}
+      - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-ke}
+      - MAX_CONCURRENT_SLICES=${MAX_CONCURRENT_SLICES:-2}
+    volumes:
+      - ./orca/profiles:/app/profiles:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ──────────────────────────────────────────────────────────
+  # 2. CloudPrint 主後端服務 (選配：當你想把主後端也搬來 OCI 時，加 --profile full 啟動)
+  # ──────────────────────────────────────────────────────────
+  backend:
+    profiles: ["full"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cloudprint-backend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-8000}:8000"
+    environment:
+      - PORT=8000
+      - ENVIRONMENT=${ENVIRONMENT:-production}
+      - ADMIN_TOKEN=${ADMIN_TOKEN}
+      - ORCA_PROFILES_DIR=/app/orca/profiles
+      - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-ke}
+      # 同機容器內網直連 orca 切片服務，0 網路延遲
+      - REMOTE_SLICER_URL=${REMOTE_SLICER_URL:-http://orca:8000/slice}
+      - ORCA_API_KEY=${ORCA_API_KEY}
+      - R2_PUBLIC_DOMAIN=${R2_PUBLIC_DOMAIN}
+      - PRICE_PER_GRAM=${PRICE_PER_GRAM:-3}
+      - MIN_PRINT_FEE=${MIN_PRINT_FEE:-80}
+      - SHIPPING_FEE=${SHIPPING_FEE:-60}
+      # 可指向區網 IP (若跑在 RPi) 或 RPi 的 Printer Bridge Tunnel (若跑在 OCI)
+      - MOONRAKER_HOST=${MOONRAKER_HOST}
+      - WEBCAM_STREAM_URL=${WEBCAM_STREAM_URL}
+      - WEBCAM_SNAPSHOT_URL=${WEBCAM_SNAPSHOT_URL}
+    volumes:
+      - ./data:/app/data
+      - ./uploads:/app/uploads
+      - ./gcodes:/app/gcodes
+      - ./orca/profiles:/app/orca/profiles:ro
+    depends_on:
+      - orca
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ──────────────────────────────────────────────────────────
+  # 3. Cloudflare Tunnel (同一個 Tunnel 可同時暴露 http://orca:8000 與 http://backend:8000)
+  # ──────────────────────────────────────────────────────────
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudprint-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}
+    depends_on:
+      - orca
+

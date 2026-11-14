@@ -1,0 +1,69 @@
+name: Deploy to Oracle Cloud (OCI)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "cloudprint-backend/**"
+      - ".github/workflows/deploy-oci.yml"
+  workflow_dispatch:
+    inputs:
+      deploy_mode:
+        description: "Deployment mode: orca-only (slicer service only) or full (backend + slicer integrated)"
+        required: true
+        default: "orca-only"
+        type: choice
+        options:
+          - orca-only
+          - full
+
+concurrency:
+  group: oci-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Sync & Reload Containers on OCI A1
+    runs-on: self-hosted
+    steps:
+      - name: Sync repository to ~/3godc on OCI
+        run: |
+          cd ~/3godc
+          git fetch origin main
+          git reset --hard origin/main
+
+      - name: Rebuild and reload Docker services
+        run: |
+          cd ~/3godc/cloudprint-backend
+
+          # Check deployment mode from workflow input or .env (OCI_DEPLOY_MODE=full)
+          MODE="${{ github.event.inputs.deploy_mode }}"
+          if [ -z "$MODE" ] && [ -f .env ]; then
+            MODE=$(grep -E '^OCI_DEPLOY_MODE=' .env | cut -d'=' -f2 | tr -d ' "\r' || true)
+          fi
+
+          if [ "$MODE" = "full" ]; then
+            echo "Deploying in [Full Integrated Mode] (cloudprint-backend + orca-slicer + cloudflared)..."
+            docker compose --profile full up -d --build --remove-orphans
+          elif [ -f orca/.env ] && [ ! -f .env ]; then
+            echo "Deploying in [Standalone Orca Mode] (cloudprint-backend/orca)..."
+            cd ~/3godc/cloudprint-backend/orca
+            docker compose up -d --build --remove-orphans
+          else
+            echo "Deploying in [Orca Slicer Only Mode] (orca-slicer + cloudflared)..."
+            docker compose up -d --build --remove-orphans
+          fi
+
+      - name: Verify service health
+        run: |
+          sleep 3
+          if docker ps --format '{{.Names}}' | grep -q '^orca-slicer$'; then
+            docker exec orca-slicer curl -fsS http://localhost:8000/health
+            echo ""
+          fi
+          if docker ps --format '{{.Names}}' | grep -q '^cloudprint-backend$'; then
+            docker exec cloudprint-backend curl -fsS http://localhost:8000/health
+            echo ""
+          fi
+
