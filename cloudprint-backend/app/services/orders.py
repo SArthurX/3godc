@@ -235,6 +235,20 @@ class LocalOrderStore:
         self._notify(oid, self._orders[oid])
         return self._orders[oid]
 
+    def delete(self, order_id: str) -> Optional[dict[str, Any]]:
+        """永久移除指定訂單並清理 access_token 索引。"""
+        oid = str(order_id)
+        removed = self._orders.pop(oid, None)
+        if not removed:
+            return None
+        tok = removed.get("access_token")
+        if tok:
+            self._tokens.pop(tok, None)
+        self._subscribers.pop(oid, None)
+        self._save()
+        logger.info(f"🗑️ 已移除訂單紀錄: {oid}")
+        return removed
+
     def list_all(self, limit: int = 50) -> list[dict[str, Any]]:
         """取得所有訂單（依建立時間倒序，僅供後台內部調用）。"""
         sorted_orders = sorted(

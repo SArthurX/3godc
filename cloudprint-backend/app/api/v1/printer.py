@@ -19,6 +19,7 @@ from pathlib import Path
 from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect, Query, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
 
+from app.services.admin_auth import verify_admin_bearer
 from app.services.moonraker import moonraker, PrinterState, telemetry_broadcaster
 from app.services.camera import camera_broadcaster
 from app.services.gcode_utils import scan_gcode_safety
@@ -184,19 +185,8 @@ def is_order_on_printer(order: dict, telemetry) -> bool:
 
 
 def verify_admin_auth(authorization: str | None) -> bool:
-    """
-    檢查管理員 Bearer 憑證：
-    - 嚴格要求透過 Authorization Header: Bearer <admin_token> 傳遞（禁止在 URL 查詢參數傳遞，防 Log 洩漏）
-    - 採用 secrets.compare_digest 進行常數時間比對，防範計時側信道攻擊
-    """
-    if not authorization or not settings.admin_token:
-        return False
-    parts = authorization.strip().split()
-    if len(parts) == 2 and parts[0].lower() == "bearer":
-        return secrets.compare_digest(
-            parts[1].encode("utf-8"), settings.admin_token.encode("utf-8")
-        )
-    return False
+    """檢查管理員 Bearer 憑證。"""
+    return verify_admin_bearer(authorization)
 
 
 async def verify_camera_access(token: str | None, authorization: str | None = None) -> bool:
@@ -688,34 +678,8 @@ class DispatchNextRequest(BaseModel):
     order_id: str | None = Field(default=None, description="指定訂單編號（選填），未指定則以 FIFO 佇列自動取下一筆")
 
 
-@router.post(
-    "/dispatch-next",
-    summary="管理員調度開印下一筆待印訂單",
-    tags=["列印機"],
-)
-async def dispatch_next_print(
-    req: DispatchNextRequest | None = None,
-    authorization: str | None = Header(None, description="管理員 Bearer 憑證"),
-):
-    """
-    方案 A 核心端點：
-    管理員於後台或透過 API 觸發開印下一批排隊訂單。
-    嚴格權限與狀態檢查：
-    1. 驗證管理員 Bearer Token
-    2. 在互斥鎖內檢查機台當前狀態（僅允許 standby/complete/cancelled 開印）
-    3. 從 order_store 提取最早排隊的 queued 訂單（或指定 order_id）
-    4. 檢索 G-code 檔案並進行安全掃描
-    5. 下發至 Moonraker 上傳並啟動列印
-    6. 將訂單狀態從 queued 更新為 printing
-    """
-    if not verify_admin_auth(authorization):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="調度開印端點需要管理員授權憑證 (Authorization: Bearer <token>)。",
-        )
-
-    target_order_id = req.order_id if req else None
-
+async def execute_dispatch_next(target_order_id: str | None = None) -> dict:
+    """共用開印調度核心（供 /printer/dispatch-next 與 /admin/printer/dispatch 共用）。"""
     async with _print_lock:
         # 1. 檢查機台連線與當前狀態
         telemetry = await moonraker.get_telemetry()
@@ -832,6 +796,28 @@ async def dispatch_next_print(
     }
 
 
+@router.post(
+    "/dispatch-next",
+    summary="管理員調度開印下一筆待印訂單",
+    tags=["列印機"],
+)
+async def dispatch_next_print(
+    req: DispatchNextRequest | None = None,
+    authorization: str | None = Header(None, description="管理員 Bearer 憑證"),
+):
+    """
+    方案 A 核心端點：
+    管理員於後台或透過 API 觸發開印下一批排隊訂單。
+    """
+    if not verify_admin_auth(authorization):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="調度開印端點需要管理員授權憑證 (Authorization: Bearer <token>)。",
+        )
+
+    return await execute_dispatch_next(req.order_id if req else None)
+
+
 @router.get(
     "/queue",
     summary="管理員查詢當前排隊佇列",
@@ -882,6 +868,31 @@ class EmergencyStopRequest(BaseModel):
     confirm: bool = Field(..., description="必須明確帶入 confirm=true 確認觸發 M112 緊急中斷")
 
 
+async def execute_emergency_stop(
+    active_order: dict | None = None,
+    mark_all_printing: bool = False,
+) -> dict:
+    """共用的緊急停止 (M112) 與訂單狀態中止邏輯。"""
+    success = await moonraker.emergency_stop()
+    if not success:
+        return {"success": False, "message": "緊急停止訊號發送失敗"}
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if active_order and active_order.get("id"):
+        order_store.update(
+            active_order["id"],
+            {"status": "stopped", "finished_at": now_iso},
+        )
+    elif mark_all_printing:
+        for o in order_store.list_all(limit=500):
+            if o.get("status") == "printing":
+                oid = o.get("id") or o.get("orderId")
+                if oid:
+                    order_store.update(oid, {"status": "stopped", "finished_at": now_iso})
+
+    return {"success": True, "message": "已觸發緊急停止！機台加熱與運動已中止。"}
+
+
 @router.post(
     "/emergency-stop",
     summary="列印機緊急停止 (M112)",
@@ -906,11 +917,10 @@ async def emergency_stop(
         )
 
     # 權限驗證
-    is_authorized = False
+    is_admin = verify_admin_auth(authorization)
+    is_authorized = is_admin
     active_order = None
-    if verify_admin_auth(authorization):
-        is_authorized = True
-    elif x_order_token:
+    if not is_authorized and x_order_token:
         active_order = order_store.get_by_token(x_order_token)
         if active_order:
             telemetry = await moonraker.get_telemetry()
@@ -922,20 +932,6 @@ async def emergency_stop(
             detail="只有管理員或當前列印訂單之合法持有者可以觸發緊急停止。",
         )
 
-    success = await moonraker.emergency_stop()
-    if not success:
-        return {"success": False, "message": "緊急停止訊號發送失敗"}
-
-    # 觸發成功後，若有使用訂單 Token，將該訂單狀態更新為 stopped 避免權限永久有效
-    if active_order and active_order.get("id"):
-        order_store.update(
-            active_order["id"],
-            {
-                "status": "stopped",
-                "finished_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
-
-    return {"success": True, "message": "已觸發緊急停止！機台加熱與運動已中止。"}
+    return await execute_emergency_stop(active_order=active_order, mark_all_printing=is_admin)
 
 

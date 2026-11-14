@@ -31,8 +31,7 @@ export default {
     if (
       url.pathname.startsWith('/docs') ||
       url.pathname.startsWith('/openapi.json') ||
-      url.pathname.startsWith('/redoc') ||
-      url.pathname.startsWith('/api/v1/admin/')
+      url.pathname.startsWith('/redoc')
     ) {
       return jsonResponse({ error: 'NOT_FOUND', detail: '找不到指定的端點' }, 404)
     }

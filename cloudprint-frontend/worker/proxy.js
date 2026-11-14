@@ -96,8 +96,12 @@ export async function handleBackendProxy(request, url, env, ctx) {
     })
   }
 
-  // 5.2 若管理員觸發開印下一批任務 (/api/v1/printer/dispatch-next)，同步更新 D1 為 printing
-  if (url.pathname === '/api/v1/printer/dispatch-next' && response.ok && env.DB) {
+  // 5.2 若管理員觸發開印下一批任務 (/api/v1/printer/dispatch-next 或 /api/v1/admin/printer/dispatch)，同步更新 D1 為 printing
+  if (
+    (url.pathname === '/api/v1/printer/dispatch-next' || url.pathname === '/api/v1/admin/printer/dispatch') &&
+    response.ok &&
+    env.DB
+  ) {
     const clonedResp = response.clone()
     runBackground(ctx, async () => {
       try {
@@ -110,6 +114,36 @@ export async function handleBackendProxy(request, url, env, ctx) {
         console.warn('[D1 Dispatch Sync Error]:', err)
       }
     })
+  }
+
+  // 5.3 若管理員後台核准/取消/刪除訂單，同步更新 Cloudflare D1
+  if (url.pathname.startsWith('/api/v1/admin/orders/') && response.ok && env.DB) {
+    const clonedResp = response.clone()
+    const parts = url.pathname.split('/')
+    const targetOrderId = parts[5] || ''
+    if (request.method === 'DELETE' && targetOrderId) {
+      runBackground(ctx, async () => {
+        try {
+          await env.DB.prepare('DELETE FROM orders WHERE order_id = ?').bind(targetOrderId).run()
+        } catch (err) {
+          console.warn('[D1 Admin Delete Sync Error]:', err)
+        }
+      })
+    } else if (request.method === 'POST' && targetOrderId) {
+      runBackground(ctx, async () => {
+        try {
+          const data = await clonedResp.json()
+          const nextStatus = data?.order?.status
+          if (nextStatus) {
+            await env.DB.prepare('UPDATE orders SET status = ? WHERE order_id = ?')
+              .bind(nextStatus, targetOrderId)
+              .run()
+          }
+        } catch (err) {
+          console.warn('[D1 Admin Order Sync Error]:', err)
+        }
+      })
+    }
   }
 
   return response
