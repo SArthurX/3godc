@@ -9,6 +9,7 @@ CloudPrint Commerce — 綠界科技 (ECPay) 金流與 7-11 C2C 電子地圖供�
 
 from datetime import datetime, timezone, timedelta
 import hashlib
+import logging
 import secrets
 import urllib.parse
 from typing import Any
@@ -63,29 +64,16 @@ _STAGE_LOGISTICS_MAP_URL = "https://logistics-stage.ecpay.com.tw/Express/map"
 _PROD_LOGISTICS_MAP_URL = "https://logistics.ecpay.com.tw/Express/map"
 
 _TW_TZ = timezone(timedelta(hours=8))
+logger = logging.getLogger(__name__)
 
 
 def _ecpay_url_encode(raw: str) -> str:
     """
-    綠界規範之 .NET 相容 URL Encode：
-    1. 標準 quote_plus (空白轉 '+')
+    綠界規範之 .NET 相容 URL Encode（對齊官方 ecpay_payment_sdk）：
+    1. quote_plus(..., safe='-_.!*()')（空白轉 '+', 保留 -_.!*()）
     2. 轉為全小寫
-    3. 將特定字元還原為綠界規範之未編碼字元 (!, *, (, ), ', -, _, .)
     """
-    encoded = urllib.parse.quote_plus(raw).lower()
-    replacements = {
-        "%2d": "-",
-        "%5f": "_",
-        "%2e": ".",
-        "%21": "!",
-        "%2a": "*",
-        "%28": "(",
-        "%29": ")",
-        "%27": "'",
-    }
-    for old, new in replacements.items():
-        encoded = encoded.replace(old, new)
-    return encoded
+    return urllib.parse.quote_plus(raw, safe="-_.!*()").lower()
 
 
 def compute_check_mac_value(params: dict[str, Any], hash_key: str, hash_iv: str, encrypt_type: int = 1) -> str:
@@ -194,7 +182,7 @@ class ECPayPaymentGateway(PaymentGateway):
         2. 驗證 MerchantID 是否與當前設定一致
         3. 解析 RtnCode == '1' (付款成功) 與實際交易金額 TradeAmt
         """
-        _, hash_key, hash_iv, _ = self._get_credentials()
+        merchant_id, hash_key, hash_iv, _ = self._get_credentials()
 
         received_mac = str(payload.get("CheckMacValue") or "").strip().upper()
         if not received_mac:
@@ -207,6 +195,17 @@ class ECPayPaymentGateway(PaymentGateway):
 
         expected_mac = compute_check_mac_value(payload, hash_key, hash_iv, encrypt_type=1)
         if not secrets.compare_digest(received_mac.encode("utf-8"), expected_mac.encode("utf-8")):
+            expected_md5 = compute_check_mac_value(payload, hash_key, hash_iv, encrypt_type=0)
+            safe_keys = sorted(k for k in payload.keys() if k != "CheckMacValue")
+            logger.warning(
+                "🔍 ECPay CheckMacValue 不符診斷: "
+                f"received_len={len(received_mac)}, received_prefix={received_mac[:12]}, "
+                f"expected_sha256_prefix={expected_mac[:12]}, md5_match={expected_md5 == received_mac}, "
+                f"merchant_id={payload.get('MerchantID')!r}, expected_merchant={merchant_id!r}, "
+                f"rtn_code={payload.get('RtnCode')!r}, rtn_msg={payload.get('RtnMsg')!r}, "
+                f"payment_type={payload.get('PaymentType')!r}, simulate_paid={payload.get('SimulatePaid')!r}, "
+                f"keys={safe_keys}"
+            )
             return WebhookVerifyResult(
                 is_valid=False,
                 is_paid=False,
