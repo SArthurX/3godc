@@ -1,8 +1,29 @@
 # CloudPrint Backend
 
-無人化 3D 列印服務平台 — 後端 API。
+無人化 3D 列印服務平台 — 後端 API 與雲端切片服務。
 
-## Quick Start
+支援 **高彈性三模組解耦架構**（切片 Slicer / 主後端 Backend / 印表機橋接 Touch），可依環境需求透過 `.env` 與 Docker Compose Profiles 隨時切換部署拓撲。
+
+---
+
+## 🏗️ 彈性部署拓撲（4 種運作模式隨時切換）
+
+系統分為三大獨立積木，完全透過環境變數銜接，無須修改程式碼即可自由組合：
+1. **Slicer（切片器）**：由 `REMOTE_SLICER_URL` 控制（留空則呼叫本機 CLI，設定則轉發給遠端容器）。
+2. **Backend（主後端與訂單佇列）**：由 Cloudflare Worker 的 `TUNNEL_BACKEND_URL` 控制路由目標。
+3. **Touch（印表機 Moonraker + Webcam）**：由 `MOONRAKER_HOST` 與 `WEBCAM_*_URL` 控制硬體位址。
+
+| 模式 | 切片 (Orca) | 主後端 (FastAPI) | 印表機連線 (Touch) | 啟動與設定方式 |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. 本機全包開發**<br>*(Local All-in-One)* | Mac / PC 本機 | Mac / PC 本機 | 區網直連 (`192.168.x.x`) | `REMOTE_SLICER_URL=` (留空)<br>`uv run uvicorn app.main:app --reload` |
+| **2. OCI 切片 + RPi 後端**<br>*(混合分工模式)* | **Oracle Cloud A1** | 樹莓派 Zero 2W | 樹莓派區網直連 | OCI 執行：`docker compose up -d` (僅啟動 `orca`)<br>RPi 執行主後端並將 `REMOTE_SLICER_URL` 指向 OCI |
+| **3. OCI 全包 + RPi 純 Touch**<br>*(雲端中樞模式)* | **Oracle Cloud A1** | **Oracle Cloud A1** | RPi 僅跑 Tunnel 轉發區網印表機 (`:7125`) | OCI 執行：`docker compose --profile full up -d`<br>內部以 `http://orca:8000/slice` 零延遲直連切片 |
+
+---
+
+## 🚀 快速啟動
+
+### 方式 A：本機開發啟動 (uv)
 
 ```bash
 # 1. 安裝依賴（推薦使用 uv）
@@ -19,6 +40,33 @@ cp .env.example .env
 # 4. 啟動開發伺服器
 uv run uvicorn app.main:app --reload --port 8000
 ```
+
+### 方式 B：Oracle Cloud A1 (ARM64) 容器化部署
+
+內建 [`docker-compose.yml`](./docker-compose.yml) 與 [`.github/workflows/deploy-oci.yml`](../.github/workflows/deploy-oci.yml) 自動化 CI/CD：
+
+```bash
+# 僅在 OCI 啟動 OrcaSlicer 切片微服務 + Cloudflare Tunnel（預設模式）
+docker compose up -d --build
+
+# 在 OCI 同時啟動「主後端 + OrcaSlicer 切片 + Cloudflare Tunnel」（Full 整合模式）
+# 或在 .env 中設定 OCI_DEPLOY_MODE=full
+docker compose --profile full up -d --build
+```
+
+---
+
+## 📦 訂單儲存雙軌架構 (`data/orders.json` vs Cloudflare D1 / R2)
+
+為什麼有了 Cloudflare D1 與 R2，主後端仍保留 `data/orders.json`？
+
+1. **Cloudflare R2（大檔案對象儲存）**：存放 `.stl` / `.3mf` 原始模型與 `.gcode` 切片產物。前端預覽直接從 R2 邊緣拉取；後端派工開印時若本地無檔案，會自動從 `R2_PUBLIC_DOMAIN` 串流下載。
+2. **主後端 `data/orders.json`（權威狀態源 Master）**：
+   * 負責 **FIFO 排隊派工 (`dispatch-next`)**、**每 10 秒 Moonraker 完工自動偵測 (`_order_status_sync`)**、**攝影機觀看權限校驗 (`verify_camera_access`)** 與 **優惠碼防重複核銷**。
+   * 讓 FastAPI 後端具備 **100% 獨立運作能力**（無論在 Mac 本機、RPi 或 OCI 皆不需依賴外部雲端 DB 連線即可跑通完整閉環）。
+3. **Cloudflare D1（邊緣快取與高可用唯讀備援 Read Replica）**：
+   * 快取 `slice_cache`（相同模型與設定 0ms 秒回報價）。
+   * 下單時由 Worker 同步備份訂單至 D1 `orders` 表；當主後端離線或維護時，前端查單自動由 D1 無縫降級回應。
 
 ## API 文件
 

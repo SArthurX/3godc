@@ -121,16 +121,26 @@ job_id = hashlib.sha256(
 
 ---
 
-## 五、下單與實體列印流程
+## 五、下單與實體列印流程（含 `orders.json` 與 D1/R2 雙軌分工）
 
-1. **下單確認**：使用者選擇 7-11 門市並確認，建立排隊待審訂單（`status="queued"`）
-2. **管理員調度**：管理員透過 `POST /api/v1/printer/dispatch-next` 依序開印
+### 5.1 儲存角色定位：為何同時存在 `orders.json`、D1 與 R2？
+
+| 儲存層 | 存放內容 | 核心職責與存在意義 |
+| :--- | :--- | :--- |
+| **主後端 `data/orders.json`**<br>*(權威狀態源 Master)* | 完整訂單結構、`access_token`、排隊狀態 (`queued`/`printing`/`completed`) | 1. **FIFO 佇列派工 (`dispatch-next`)** 讀取來源<br>2. **Moonraker 完工每 10 秒自動同步 (`_order_status_sync`)** 狀態寫入目標<br>3. **攝影機權限 (`verify_camera_access`)** 與 **優惠碼防重複核銷** 即時檢核<br>4. 讓後端在 **本機開發 / RPi / OCI** 皆能不依賴外部資料庫 100% 獨立運作 |
+| **Cloudflare D1**<br>*(邊緣唯讀備援 Replica)* | `slice_cache`（切片快取）与 `orders`（訂單副本） | 1. 切片試算命中時於 Cloudflare 邊緣 **0ms 直接回傳報價**<br>2. 下單成功時由 Worker 同步寫入副本；當主後端離線時提供 **高可用查單降級備援** |
+| **Cloudflare R2**<br>*(大檔案物件倉庫)* | `models/{hash}.stl` 與 `gcodes/{job_id}.gcode` | 1. 前端 3D 預覽直接由 Worker 從 R2 邊緣串流直出（後端頻寬消耗 = 0）<br>2. 實體機台開印時若本地無 G-code，自動從 `R2_PUBLIC_DOMAIN` 按需下載 |
+
+### 5.2 下單至開印步驟
+
+1. **下單確認**：使用者選擇 7-11 門市並確認，建立排隊待審訂單（`status="queued"`）寫入主後端 `orders.json`，並由 Worker 非同步抄寫副本至 D1。
+2. **管理員調度**：管理員透過 `POST /api/v1/printer/dispatch-next` 依序開印。
 3. **調度 Klipper**：
-   * 樹莓派讀取 `gcodes/{job_id}.gcode`，透過 Moonraker 上傳並啟動列印
-   * Moonraker + Klipper 接管加熱與列印，**即使後端重啟，列印不中斷**
+   * 後端讀取本地 `gcodes/{job_id}.gcode`（若無則從 R2 下載），經安全掃描後透過 Moonraker 上傳並啟動列印。
+   * Moonraker + Klipper 接管加熱與列印，**即使後端重啟，列印不中斷**。
 4. **即時遙測 (SSE)**：
-   * `/api/v1/printer/telemetry/stream` 每秒推送噴頭/熱床溫度、進度、剩餘時間
-   * 前端內建指數退避自動重連
+   * `/api/v1/printer/telemetry/stream` 每 5 秒推送噴頭/熱床溫度、進度、剩餘時間。
+   * 前端內建指數退避自動重連。
 
 ---
 
@@ -178,7 +188,31 @@ job_id = hashlib.sha256(
 
 ---
 
-## 七、CI/CD 自動部署流程
+## 七、CI/CD 自動部署流程（Oracle Cloud A1 + 樹莓派雙軌）
+
+### 7.1 Oracle Cloud A1 自動部署（GitHub Actions Self-Hosted Runner）
+
+透過 [`.github/workflows/deploy-oci.yml`](../.github/workflows/deploy-oci.yml)，當 `cloudprint-backend/**` 發生變更並推送到 `main` 分支（或於 GitHub 網頁手動觸發 `workflow_dispatch`）時自動執行：
+
+```
+開發者本機 git push (修改 cloudprint-backend/**)
+   ↓
+GitHub Actions 觸發 Deploy to Oracle Cloud (OCI) 工作流
+   ↓
+OCI A1 上的 Self-Hosted Runner 接收任務（主動向外連線，免開 OCI 防火牆 Port）
+   ↓
+git fetch origin main && git reset --hard origin/main（同步最新程式碼與 3MF 設定檔）
+   ↓
+依部署模式執行 Docker Compose：
+  • 預設 (orca-only)：docker compose up -d --build --remove-orphans（僅跑切片 + Tunnel）
+  • 整合模式 (full) ：docker compose --profile full up -d --build（同時跑主後端 + 切片 + Tunnel）
+   ↓
+自動執行容器內 curl http://localhost:8000/health 驗證健康狀態
+```
+
+- **一鍵停用 / 手動切換模式**：可直接在 GitHub 倉庫 **Actions** 頁面點擊 `Disable workflow` 暫停自動更新，或點擊 `Run workflow` 下拉選擇 `orca-only` / `full` 模式即時切換架構。
+
+### 7.2 樹莓派自動部署（GitHub Webhook）
 
 ```
 開發者本機 git push

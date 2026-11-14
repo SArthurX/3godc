@@ -47,15 +47,21 @@
 | **Frontend** | Vue 3 + Vite + Tailwind CSS v4 + Three.js | SPA，STL 3D 預覽器、切片路徑預覽、即時遙測看板、MJPEG/WebRTC 影像串流 |
 | **Backend API** | Python FastAPI + httpx | 非同步 API、OrcaSlicer 切片整合、Moonraker 控制 |
 | **Edge Layer** | Cloudflare Workers + R2 + D1 | 前端託管、API 代理、切片快取、G-code 邊緣儲存 |
-| **Slicer Engine** | Google Cloud Run + OrcaSlicer CLI | 雲端容器化無頭切片微服務 |
+| **Slicer Engine** | Oracle Cloud A1 (ARM64) / Cloud Run + OrcaSlicer CLI | 雲端容器化無頭切片微服務（支援原生 `aarch64` 與 `x86_64`） |
 | **3D Printer** | Moonraker REST API (Klipper) | Ender 3 V3 KE 控制、溫度/進度遙測、檔案上傳與啟動 |
 | **Video Stream** | go2rtc (WebRTC/MSE) / MJPEG | 即時攝影機串流，支援外網低延遲 |
 | **Payment** | 綠界 ECPay AioCheckOut（規劃中）| 信用卡金流 |
 | **Logistics** | 綠界 ECPay C2C 物流（規劃中）| 7-11 門市取貨 |
 | **Email** | Resend API（規劃中）| 事件觸發式通知信 |
-| **CI/CD** | GitHub Webhook + adnanh/webhook + systemd | Push 即自動部署至樹莓派 |
+| **CI/CD** | GitHub Actions (OCI Runner) + GitHub Webhook (RPi) | Push 即自動部署至 Oracle Cloud 與樹莓派 |
 
-### 網路拓撲
+### 網路拓撲與彈性部署模式
+
+系統將「**切片 (Slicer)**」、「**主後端 (Backend)**」與「**印表機橋接 (Touch)**」解耦為三個可自由組合的模組，透過 Docker Compose Profiles 與環境變數支援三種部署拓撲：
+
+1. **模式 A（本機全包開發）**：Mac/PC 同時運行 FastAPI 後端、本機 OrcaSlicer CLI，並透過區網直連印表機 Moonraker。
+2. **模式 B（OCI 切片 + RPi 後端與 Touch，現行預設）**：Oracle Cloud Ampere A1 (4 OCPU / 24GB RAM) 常駐運行無頭 OrcaSlicer 切片微服務（零冷啟動）；樹莓派 Zero 2W 運行主後端並直連區網印表機。
+3. **模式 C（OCI 雲端中樞全包 + RPi 純 Touch 代理）**：Oracle Cloud A1 以 `docker compose --profile full` 同時運行主後端與切片微服務（容器內網 `http://orca:8000` 零延遲通訊）；樹莓派僅作為輕量網路橋接器（Cloudflare Tunnel），負責將指令轉發至區網 Moonraker (`:7125`) 與攝影機。
 
 ```mermaid
 flowchart TD
@@ -68,15 +74,16 @@ flowchart TD
         CF_Worker["Cloudflare Workers (前端託管 + 切片路由 + R2/D1 快取)"]
         R2[("Cloudflare R2 (cloudprint-assets)<br>models/ & gcodes/")]
         D1[("Cloudflare D1 (cloudprint-db)<br>slice_cache & orders")]
-        CF_Tunnel["Cloudflare Named Tunnel"]
+        CF_Tunnel["Cloudflare Named Tunnels"]
     end
 
-    subgraph Cloud ["雲端運算 (Google Cloud)"]
-        CloudRun["Cloud Run 切片微服務<br>(OrcaSlicer + Xvfb)"]
+    subgraph Cloud ["雲端運算 (Oracle Cloud A1 ARM64)"]
+        OCI_Orca["orca-slicer 切片微服務<br>(原生 aarch64 OrcaSlicer + Xvfb)"]
+        OCI_Backend["cloudprint-backend (選配 --profile full)<br>雲端主後端整合模式"]
     end
 
     subgraph RPi ["邊緣硬體節點 (Raspberry Pi)"]
-        FastAPI["FastAPI 後端 (Port 8000)"]
+        FastAPI["FastAPI 後端 或 純 Tunnel Bridge"]
     end
 
     subgraph Hardware ["3D 列印硬體 (LAN)"]
@@ -89,8 +96,11 @@ flowchart TD
     UI --> CF_Worker
     CF_Worker -.-> D1
     CF_Worker -.-> R2
-    CF_Worker --> CloudRun
-    CF_Worker --> CF_Tunnel --> FastAPI
+    CF_Worker --> CF_Tunnel
+    CF_Tunnel --> OCI_Orca
+    CF_Tunnel -.-> OCI_Backend
+    OCI_Backend -.-> OCI_Orca
+    CF_Tunnel --> FastAPI
     FastAPI --> Moonraker --> Klipper
     Webcam -.-> UI
 ```
