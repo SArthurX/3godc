@@ -49,11 +49,9 @@
 3. **嚴格拒絕盲猜 (Strict No-Guessing)**：
    * 解析順序：`請求指定 profile_id` → `環境變數 ORCA_ACTIVE_PROFILE` → `orca/profiles/active.json`。
    * 若上述皆未指定，或指定的 `{profile_id}.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422），**絕不隨便抓取目錄下第一個 `.3mf` 頂替**。
-4. **動態管理 API**：
-   * `GET /api/v1/slicer/profiles`：列出所有 `.3mf` 設定檔摘要（機台、工藝、線材、噴嘴/熱床目標溫度、列印範圍、`config_hash`）與當前 `active_profile_id`。
-   * `PUT /api/v1/slicer/profiles/active`：切換預設啟用之 `profile_id`（需管理員 Token）。
-   * `POST /api/v1/slicer/profiles`：上傳新增或覆寫 `.3mf` 設定檔，上傳時即時驗證內部 `Metadata/project_settings.config` 合法性（需管理員 Token）。
-   * `DELETE /api/v1/slicer/profiles/{profile_id}`：刪除指定 `.3mf` 設定檔，並保護當前啟用設定檔不被誤刪（需管理員 Token）。
+4. **管理員唯讀查詢 API**：
+   * `GET /api/v1/slicer/profiles`（需管理員 `Authorization: Bearer <ADMIN_TOKEN>`）：唯讀列出所有已安裝 `.3mf` 設定檔摘要（機台、工藝、線材、噴嘴/熱床目標溫度、列印範圍、`config_hash`）與當前 `active_profile_id`。
+   * 為確保執行環境安全，不開放外部動態寫入/刪除設定檔或由客戶端注入設定 JSON，設定檔統一由版本庫 `orca/profiles/` 與部署管線維護。
 
 ---
 

@@ -22,30 +22,28 @@ uv run uvicorn app.main:app --reload --port 8000
 
 ## API 文件
 
-啟動後開啟：
+啟動後開啟（需設定 `ENABLE_API_DOCS=true`）：
 - Swagger UI: http://localhost:8000/docs
 - ReDoc: http://localhost:8000/redoc
+- 權限與認證總覽：[`docs/API_AUTH.md`](../docs/API_AUTH.md)
 
 ## 目前已實作端點
 
 | 方法 | 路徑 | 說明 |
 |------|------|------|
 | GET | `/health` | 健康檢查 |
-| POST | `/api/v1/slice-estimate` | STL/3MF 切片試算（支援選填 `profile_id`，依 `.3mf` 檢查尺寸並回傳克重、時間、報價）|
-| GET | `/api/v1/slicer/profiles` | 列出所有可用 `.3mf` 切片設定檔與目前啟用之 `active_profile_id` |
-| PUT | `/api/v1/slicer/profiles/active` | 切換預設啟用之 `.3mf` 設定檔（需管理員認證） |
-| POST | `/api/v1/slicer/profiles` | 上傳新增或覆寫 `.3mf` 切片設定檔（需管理員認證） |
-| DELETE | `/api/v1/slicer/profiles/{profile_id}` | 刪除指定 `.3mf` 設定檔（需管理員認證） |
+| POST | `/api/v1/slice-estimate` | STL/3MF 切片試算（使用預設啟用之 `.3mf` 檢查尺寸並回傳克重、時間、報價）|
+| GET | `/api/v1/slicer/profiles` | 唯讀列出所有可用 `.3mf` 切片設定檔與目前啟用之 `active_profile_id`（需管理員認證） |
 | GET | `/api/v1/gcode/{job_id}` | 下載切片 G-code |
-| GET/POST | `/api/v1/printer/*` | Moonraker 機台遙測、SSE 串流、攝影機快照、排隊調度開印、緊急停止 |
-| GET/POST | `/api/v1/orders/*` | 訂單建立與查詢（需 `access_token` 驗證） |
+| GET/POST | `/api/v1/printer/*` | Moonraker 機台遙測、SSE 串流、攝影機票券/快照 (`X-Order-Token`)、排隊調度開印、緊急停止 |
+| GET/POST | `/api/v1/orders/*` | 訂單查詢（`POST /lookup` 或 `X-Order-Token` 標頭驗證） |
 
 ## 3MF 切片設定檔管理 (`orca/profiles/`)
 
 系統直接讀取 OrcaSlicer 儲存之 `.3mf` 專案檔內的 `Metadata/project_settings.config`（包含完整機台、工藝、線材攤平參數），無需維護傳統 `datadir` 下的數十個 JSON 檔案：
 - **存放路徑**：`cloudprint-backend/orca/profiles/{profile_id}.3mf`
 - **預設啟用設定**：`cloudprint-backend/orca/profiles/active.json`（或環境變數 `ORCA_ACTIVE_PROFILE`）
-- **嚴格指定原則**：若切片請求未指定 `profile_id` 且系統未設定 `active_profile_id`（或指定的 `.3mf` 不存在），API 將直接回傳 HTTP 422 報錯，絕不隨意挑選其他 `.3mf` 檔案。
+- **嚴格指定原則**：若系統未設定 `active_profile_id`（或指定的 `.3mf` 不存在），API 將直接回傳 HTTP 422 報錯，絕不隨意挑選其他 `.3mf` 檔案。
 
 ## Mock Mode
 

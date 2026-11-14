@@ -345,22 +345,21 @@ erDiagram
 | 方法 | 路徑 | 說明 |
 |------|------|------|
 | `GET` | `/health` | 伺服器健康檢查 |
-| `POST` | `/api/v1/slice-estimate` | STL/3MF 切片試算（支援選填 `profile_id` 並依 `.3mf` 設定檔檢查模型尺寸） |
-| `GET` | `/api/v1/slicer/profiles` | 列出所有可用 `.3mf` 切片設定檔與目前啟用之 `active_profile_id` |
-| `PUT` | `/api/v1/slicer/profiles/active` | 切換預設啟用之 `.3mf` 設定檔（需管理員認證） |
-| `POST` | `/api/v1/slicer/profiles` | 上傳新增或覆寫 `.3mf` 切片設定檔（需管理員認證） |
-| `DELETE` | `/api/v1/slicer/profiles/{profile_id}` | 刪除指定 `.3mf` 設定檔，禁止刪除啟用中設定檔（需管理員認證） |
+| `POST` | `/api/v1/slice-estimate` | STL/3MF 切片試算（強制使用當前 `active_profile_id` 並依 `.3mf` 檢查模型尺寸） |
+| `GET` | `/api/v1/slicer/profiles` | 唯讀列出所有可用 `.3mf` 切片設定檔與目前啟用之 `active_profile_id`（需管理員認證） |
 | `GET` | `/api/v1/gcode/{job_id}` | 下載切片 G-code |
 | `POST` | `/api/v1/printables/resolve` | Printables 模型解析 |
-| `GET` | `/api/v1/printables/stl` | 下載 Printables STL |
+| `POST` | `/api/v1/printables/stl` | 下載 Printables STL |
 | `GET` | `/api/v1/printer/telemetry` | 機台遙測（單次）|
 | `GET` | `/api/v1/printer/telemetry/stream` | 機台遙測 SSE 串流 |
-| `GET` | `/api/v1/printer/snapshot` | 攝影機快照 |
-| `GET` | `/api/v1/printer/stream-info` | 攝影機串流資訊 |
-| `POST` | `/api/v1/printer/dispatch-next` | 管理員調度列印（需認證）|
-| `GET` | `/api/v1/printer/queue` | 列印佇列（需認證）|
-| `POST` | `/api/v1/printer/emergency-stop` | 緊急停止（需認證）|
-| `GET` | `/api/v1/orders/{order_id}` | 訂單查詢（需 access_token）|
+| `POST` | `/api/v1/printer/camera/ticket` | 換取攝影機 WebSocket 60 秒一次性連線票券（需 `X-Order-Token` 或管理員認證） |
+| `GET` | `/api/v1/printer/snapshot` | 攝影機快照（需 `X-Order-Token` 或管理員認證） |
+| `GET` | `/api/v1/printer/stream-info` | 攝影機串流資訊（需 `X-Order-Token` 或管理員認證） |
+| `POST` | `/api/v1/printer/dispatch-next` | 管理員調度列印（需管理員認證）|
+| `GET` | `/api/v1/printer/queue` | 列印佇列（需管理員認證）|
+| `POST` | `/api/v1/printer/emergency-stop` | 緊急停止（需管理員認證或當前列印中訂單之 `X-Order-Token`）|
+| `POST` | `/api/v1/orders/lookup` | 訂單查詢（透過 JSON Body 或 `X-Order-Token` 驗證）|
+| `GET` | `/api/v1/orders/{identifier}` | 訂單詳情查詢（透過 `X-Order-Token` 或管理員認證）|
 
 ---
 
