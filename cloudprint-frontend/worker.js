@@ -37,6 +37,9 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/v1/site-config' && request.method === 'GET') {
       const fallbackEmail = env.CONTACT_EMAIL || env.VITE_CONTACT_EMAIL || ''
       const fallbackPhone = env.CONTACT_PHONE || env.VITE_CONTACT_PHONE || ''
+      const wsBaseUrl = env.TUNNEL_BACKEND_URL
+        ? String(env.TUNNEL_BACKEND_URL).trim().replace(/^http/i, 'ws').replace(/\/+$/, '')
+        : ''
       if (env.TUNNEL_BACKEND_URL) {
         try {
           const targetUrl = new URL('/api/v1/site-config', env.TUNNEL_BACKEND_URL)
@@ -56,6 +59,7 @@ async function routeRequest(request, env, ctx) {
                 ...backendCfg,
                 email: backendCfg?.email || fallbackEmail,
                 phone: backendCfg?.phone || fallbackPhone,
+                ws_base_url: wsBaseUrl || backendCfg?.ws_base_url || '',
               },
               200,
               { 'Cache-Control': 'public, max-age=15' }
@@ -67,6 +71,7 @@ async function routeRequest(request, env, ctx) {
         {
           email: fallbackEmail,
           phone: fallbackPhone,
+          ws_base_url: wsBaseUrl,
         },
         200,
         { 'Cache-Control': 'public, max-age=15' }

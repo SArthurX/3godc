@@ -69,9 +69,9 @@ function buildWsUrl(ticket) {
   if (typeof window === 'undefined' || !ticket) return ''
   const queryStr = `?ticket=${encodeURIComponent(ticket)}`
 
-  // 雲端正式環境 (Cloudflare Tunnel 直通本機後端)
-  if (window.location.hostname.includes('quantumiceball.com')) {
-    return `wss://api.quantumiceball.com/api/v1/printer/camera/ws${queryStr}`
+  // 雲端環境：優先使用 Worker 由 TUNNEL_BACKEND_URL 注入之 WebSocket 基底網址（避免硬編碼網域且隔離正式/測試站）
+  if (cameraConfig.wsBaseUrl) {
+    return `${cameraConfig.wsBaseUrl}/api/v1/printer/camera/ws${queryStr}`
   }
 
   // 區域網或本機開發環境
@@ -155,6 +155,10 @@ async function connectWebSocket() {
   }
 
   if (isDestroyed || !ticket) return
+  if (!cameraConfig.wsBaseUrl) {
+    await loadSiteConfig()
+  }
+  if (isDestroyed) return
   const targetUrl = buildWsUrl(ticket)
   if (!targetUrl) return
 

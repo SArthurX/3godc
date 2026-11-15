@@ -37,10 +37,11 @@ export const slicerConfig = reactive({
   buildVolume: null,
 })
 
-// ── 攝影機方向 ──
+// ── 攝影機方向與 WebSocket 端點 ──
 export const cameraConfig = reactive({
   flipVertical: true,
   mirrorHorizontal: false,
+  wsBaseUrl: '',
 })
 
 // ── 金流／物流公開旗標 ──
@@ -78,6 +79,10 @@ export function applySiteConfigPayload(data) {
   if (typeof data.hours === 'string' && data.hours) contactInfo.hours = data.hours
   if (typeof data.location === 'string' && data.location) contactInfo.location = data.location
   if (typeof data.announcement === 'string') siteMeta.announcement = data.announcement
+
+  if (typeof data.ws_base_url === 'string') {
+    cameraConfig.wsBaseUrl = data.ws_base_url.trim().replace(/\/+$/, '')
+  }
 
   if (data.camera && typeof data.camera === 'object') {
     if (typeof data.camera.flip_vertical === 'boolean') {
