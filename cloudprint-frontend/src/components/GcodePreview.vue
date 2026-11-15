@@ -165,15 +165,15 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="relative w-full rounded-lg border border-clay bg-linen/30 overflow-hidden min-h-[300px] md:min-h-[400px] select-none shadow-xs"
+    class="relative w-full rounded-lg border border-clay bg-linen/30 overflow-hidden min-h-[340px] md:min-h-[420px] select-none shadow-xs"
   >
     <!-- Three.js Canvas Container -->
-    <div ref="canvasContainer" class="w-full h-full min-h-[300px] md:min-h-[400px]"></div>
+    <div ref="canvasContainer" class="w-full h-full min-h-[340px] md:min-h-[420px]"></div>
 
     <!-- ── Loaded: Feature Legend (Top-Left) ────── -->
     <div
       v-if="isLoaded"
-      class="absolute top-4 left-4 z-10 bg-cream/90 backdrop-blur-xs border border-clay rounded px-3 py-2.5 shadow-xs max-h-[calc(100%-6rem)] overflow-y-auto"
+      class="absolute top-3.5 left-3.5 z-10 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-3 py-2.5 shadow-xs max-h-[calc(100%-7.5rem)] overflow-y-auto"
     >
       <div class="text-[10px] tracking-[0.15em] uppercase text-warm-gray mb-1.5">路徑類型 FEATURES</div>
       <ul class="space-y-0.5">
@@ -195,10 +195,10 @@ onUnmounted(() => {
       </ul>
     </div>
 
-    <!-- ── Loaded: Layer Slider (Right) ─────────── -->
+    <!-- ── Loaded: Layer Slider (Right, between Top-Right orientation dropdown and Bottom-Right scale card) ── -->
     <div
       v-if="isLoaded"
-      class="absolute top-4 right-4 bottom-20 z-10 flex flex-col items-center gap-2 bg-cream/90 backdrop-blur-xs border border-clay rounded px-2 py-2.5 shadow-xs"
+      class="absolute top-14 right-3.5 bottom-28 z-10 flex flex-col items-center gap-2 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-2 py-2.5 shadow-xs"
     >
       <div class="text-center leading-tight">
         <div class="text-[10px] tracking-[0.1em] text-warm-gray">LAYER</div>
@@ -216,10 +216,10 @@ onUnmounted(() => {
       <div class="text-[10px] text-warm-gray tabular-nums">Z {{ currentZ.toFixed(2) }}</div>
     </div>
 
-    <!-- ── Loaded: Playback Bar (Bottom) ────────── -->
+    <!-- ── Loaded: Playback Bar (Bottom-Left, leaving right side for Scale overlay on desktop) ── -->
     <div
       v-if="isLoaded"
-      class="absolute bottom-4 left-4 right-4 z-10 flex items-center gap-3 bg-cream/90 backdrop-blur-xs border border-clay rounded px-3 py-2 shadow-xs"
+      class="absolute bottom-28 sm:bottom-3.5 left-3.5 right-3.5 sm:right-64 z-10 flex items-center gap-3 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-3 py-2 shadow-xs"
     >
       <button
         type="button"

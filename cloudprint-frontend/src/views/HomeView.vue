@@ -40,7 +40,12 @@ const previewTab = ref('model') // 'model' | 'gcode'
 const userPickedTab = ref(false)
 const gcodeReady = ref(false)
 const gcodeError = ref('')
+const stlPreviewRef = ref(null)
 const gcodePreviewRef = ref(null)
+const orientationDropdownRef = ref(null)
+const orientationMenuOpen = ref(false)
+const hasShownOrientationTip = ref(false)
+const showOrientationTip = ref(false)
 const jobId = computed(() => result.value?.job_id || '')
 const remoteJobId = computed(() => result.value?.remote_job_id || '')
 const gcodeState = computed(() => {
@@ -130,6 +135,10 @@ function triggerSliceEstimate() {
 
 watch([jobId, remoteJobId], ([newId, newRemoteId], [oldId]) => {
   if (!newId) return
+  if (!hasShownOrientationTip.value) {
+    hasShownOrientationTip.value = true
+    showOrientationTip.value = true
+  }
   if (gcodePreviewRef.value?.isJobLoaded(newId)) {
     gcodeReady.value = true
     gcodeError.value = ''
@@ -160,14 +169,41 @@ function onScaleInput() {
   triggerSliceEstimate()
 }
 
-function onOrientationInput() {
-  triggerSliceEstimate()
-}
-
 function selectOrientation(idx) {
+  orientationMenuOpen.value = false
+  showOrientationTip.value = false
   if (orientationIndex.value === idx) return
   orientationIndex.value = idx
   triggerSliceEstimate()
+}
+
+function toggleOrientationMenu() {
+  showOrientationTip.value = false
+  orientationMenuOpen.value = !orientationMenuOpen.value
+}
+
+function openOrientationFromTip() {
+  showOrientationTip.value = false
+  orientationMenuOpen.value = true
+}
+
+function dismissOrientationTip() {
+  showOrientationTip.value = false
+}
+
+function onResetActiveCamera() {
+  if (previewTab.value === 'gcode') {
+    gcodePreviewRef.value?.resetCamera()
+  } else {
+    stlPreviewRef.value?.resetCamera()
+  }
+}
+
+function handleDocumentPointerDown(event) {
+  if (!orientationMenuOpen.value) return
+  if (orientationDropdownRef.value && !orientationDropdownRef.value.contains(event.target)) {
+    orientationMenuOpen.value = false
+  }
 }
 
 function applyFitScale() {
@@ -175,7 +211,14 @@ function applyFitScale() {
   onScaleInput()
 }
 
-onUnmounted(() => clearTimeout(sliceTimer))
+onMounted(() => {
+  document.addEventListener('pointerdown', handleDocumentPointerDown)
+})
+
+onUnmounted(() => {
+  clearTimeout(sliceTimer)
+  document.removeEventListener('pointerdown', handleDocumentPointerDown)
+})
 
 function selectTab(tab) {
   if (tab.disabled) return
@@ -229,6 +272,9 @@ function onFilesSelected(files) {
   baseDims.value = null
   scalePercent.value = 100
   orientationIndex.value = 0 // 預設使用原始設計朝向
+  orientationMenuOpen.value = false
+  hasShownOrientationTip.value = false
+  showOrientationTip.value = false
   resetPreview()
   reset()
   estimate(expandedFiles.value, 100, 'original')
@@ -317,6 +363,9 @@ function onReset() {
   baseDims.value = null
   scalePercent.value = 100
   orientationIndex.value = 0
+  orientationMenuOpen.value = false
+  hasShownOrientationTip.value = false
+  showOrientationTip.value = false
   resetPreview()
   reset()
 }
@@ -429,96 +478,190 @@ function onReset() {
               {{ tab.label }}<span v-if="tab.hint" class="ml-1 normal-case tracking-normal text-light-gray">{{ tab.hint }}</span>
             </button>
           </div>
-          <!-- v-show 保留兩個檢視器狀態；G-code 來自後端切片產物（job_id），切片完成自動切換 -->
-          <StlPreview
-            v-show="previewTab === 'model'"
-            :active="previewTab === 'model'"
-            :file="selectedFile"
-            :files="expandedFiles"
-            :scale="scalePercent"
-            :slicing="loading"
-            @dimensions="onBaseDimensions"
-          />
-          <GcodePreview
-            ref="gcodePreviewRef"
-            v-show="previewTab === 'gcode'"
-            :active="previewTab === 'gcode'"
-            :job-id="jobId"
-            :remote-job-id="remoteJobId"
-            @loaded="onGcodeLoaded"
-            @error="onGcodeError"
-          />
+          <!-- 3D 預覽舞台：共用右上角「模型擺放」下拉選單與右下角「模型縮放」浮動控制 -->
+          <div class="relative">
+            <!-- v-show 保留兩個檢視器狀態；G-code 來自後端切片產物（job_id），切片完成自動切換 -->
+            <StlPreview
+              ref="stlPreviewRef"
+              v-show="previewTab === 'model'"
+              :active="previewTab === 'model'"
+              :file="selectedFile"
+              :files="expandedFiles"
+              :scale="scalePercent"
+              :slicing="loading"
+              @dimensions="onBaseDimensions"
+            />
+            <GcodePreview
+              ref="gcodePreviewRef"
+              v-show="previewTab === 'gcode'"
+              :active="previewTab === 'gcode'"
+              :job-id="jobId"
+              :remote-job-id="remoteJobId"
+              @loaded="onGcodeLoaded"
+              @error="onGcodeError"
+            />
 
-          <!-- 控制面板：模型縮放 + 三選項擺放拉桿 (並排於大螢幕) -->
-          <div class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <!-- 縮放拉桿：預覽即時變化，停手後重新切片報價 -->
-            <div class="rounded-lg border border-clay bg-cream/60 px-4 py-3 flex flex-col justify-between">
-              <div>
-                <div class="flex items-center justify-between mb-2">
-                  <label for="scale-slider" class="text-[11px] tracking-[0.15em] uppercase text-warm-gray">模型縮放 SCALE</label>
-                  <span class="text-sm text-charcoal font-medium tabular-nums">{{ scalePercent }}%</span>
-                </div>
-                <input
-                  id="scale-slider"
-                  v-model.number="scalePercent"
-                  type="range"
-                  :min="SCALE_MIN"
-                  :max="SCALE_MAX"
-                  step="1"
-                  @input="onScaleDrag"
-                  @change="onScaleInput"
-                  class="w-full accent-terracotta cursor-pointer"
-                  aria-label="模型縮放比例"
-                />
+            <!-- 右上角：旋轉提示 + 模型擺放下拉選單（取代原看底面按鈕）+ 重置視角 -->
+            <div ref="orientationDropdownRef" class="absolute top-3.5 right-3.5 z-20 flex items-center gap-2">
+              <div
+                class="hidden sm:flex items-center gap-1.5 text-[11px] text-warm-gray bg-cream/85 backdrop-blur-xs border border-clay/60 px-2.5 py-1 rounded-md shadow-xs pointer-events-none"
+              >
+                <span class="w-1.5 h-1.5 rounded-full bg-sage"></span>
+                <span class="tracking-wider">左鍵 360° 旋轉檢視</span>
               </div>
-              <div class="mt-2.5 flex items-center justify-between text-xs">
-                <span :class="scaledOversize ? 'text-rose' : 'text-light-gray'">
-                  {{ scaledOversize ? '超出範圍請縮小' : `最大 ${fitScale}%` }}
-                </span>
-                <div class="flex gap-2 text-warm-gray">
-                  <button type="button" class="underline underline-offset-4 hover:text-charcoal cursor-pointer" @click="scalePercent = 100; onScaleInput()">原始</button>
-                  <button type="button" class="underline underline-offset-4 hover:text-charcoal cursor-pointer" @click="applyFitScale">最大可印</button>
-                </div>
-              </div>
-            </div>
 
-            <!-- 擺放拉桿：三選項拉桿 (原始 / 面積最大擺放 / 演算法最佳) -->
-            <div class="rounded-lg border border-clay bg-cream/60 px-4 py-3 flex flex-col justify-between">
-              <div>
-                <div class="flex items-center justify-between mb-2">
-                  <label for="orientation-slider" class="text-[11px] tracking-[0.15em] uppercase text-warm-gray">模型擺放 ORIENTATION</label>
-                  <span class="text-[11px] px-2 py-0.5 rounded bg-terracotta/10 text-terracotta font-medium tracking-wide">
-                    {{ currentOrientationOption.shortLabel }}
-                  </span>
-                </div>
-                <input
-                  id="orientation-slider"
-                  v-model.number="orientationIndex"
-                  type="range"
-                  min="0"
-                  max="2"
-                  step="1"
-                  @input="onOrientationInput"
-                  class="w-full accent-terracotta cursor-pointer"
-                  aria-label="模型擺放方向策略"
-                />
-              </div>
-              <div>
-                <div class="mt-2 flex items-center justify-between text-xs text-warm-gray">
+              <div class="relative flex items-center bg-cream/92 backdrop-blur-xs border border-clay rounded-md p-0.5 shadow-xs">
+                <button
+                  type="button"
+                  @click="toggleOrientationMenu"
+                  :aria-expanded="orientationMenuOpen"
+                  class="inline-flex items-center gap-1.5 text-[11px] text-charcoal hover:text-terracotta hover:bg-linen/70 px-2.5 py-1 rounded transition-colors cursor-pointer"
+                  title="切換模型擺放方向策略"
+                >
+                  <svg class="w-3.5 h-3.5 text-terracotta shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
+                  </svg>
+                  <span class="font-medium">擺放：{{ currentOrientationOption.shortLabel }}</span>
+                  <svg
+                    class="w-3 h-3 text-warm-gray transition-transform duration-200"
+                    :class="orientationMenuOpen ? 'rotate-180 text-terracotta' : ''"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    stroke-width="2"
+                  >
+                    <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  @click="onResetActiveCamera"
+                  class="inline-flex items-center gap-1 text-[11px] text-warm-gray hover:text-charcoal hover:bg-linen/70 px-2 py-1 rounded transition-colors cursor-pointer"
+                  title="重置視角"
+                  aria-label="重置視角"
+                >
+                  <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
+                  </svg>
+                </button>
+
+                <!-- 模型擺放下拉選單 -->
+                <div
+                  v-if="orientationMenuOpen"
+                  class="absolute top-full right-0 mt-1.5 w-64 bg-cream/95 backdrop-blur-md border border-clay rounded-lg shadow-lg p-1.5 z-30 animate-fade-in"
+                >
+                  <div class="px-2.5 py-1 text-[10px] tracking-[0.15em] uppercase text-warm-gray border-b border-clay/50 mb-1">
+                    模型擺放 ORIENTATION
+                  </div>
                   <button
                     v-for="(opt, idx) in ORIENTATION_OPTIONS"
                     :key="opt.value"
                     type="button"
-                    class="transition-colors cursor-pointer text-xs"
-                    :class="orientationIndex === idx ? 'font-medium text-charcoal' : 'text-light-gray hover:text-charcoal'"
                     @click="selectOrientation(idx)"
+                    class="w-full text-left px-2.5 py-2 rounded-md transition-colors flex items-start justify-between gap-2 cursor-pointer"
+                    :class="orientationIndex === idx ? 'bg-terracotta/12 text-charcoal' : 'hover:bg-linen/80 text-charcoal'"
                   >
-                    {{ opt.shortLabel }}
+                    <div class="min-w-0">
+                      <div class="text-xs font-medium flex items-center gap-1.5">
+                        <span>{{ opt.name }}</span>
+                      </div>
+                      <p class="text-[11px] text-warm-gray mt-0.5 leading-snug">{{ opt.hint }}</p>
+                    </div>
+                    <span
+                      v-if="orientationIndex === idx"
+                      class="w-4 h-4 rounded-full bg-terracotta text-cream flex items-center justify-center shrink-0 mt-0.5 text-[10px]"
+                    >
+                      ✓
+                    </span>
                   </button>
                 </div>
-                <p class="mt-1 text-[11px] text-light-gray truncate" :title="currentOrientationOption.hint">
-                  {{ currentOrientationOption.hint }}
-                </p>
+
+                <!-- 首次切片完成提示氣泡：引導嘗試其他擺放方式 -->
+                <div
+                  v-if="showOrientationTip && !orientationMenuOpen"
+                  class="absolute top-full right-0 mt-2.5 w-64 bg-charcoal text-cream rounded-lg px-3.5 py-3 shadow-lg z-30 animate-fade-in"
+                  role="status"
+                >
+                  <span class="absolute -top-1.5 right-14 w-3 h-3 bg-charcoal rotate-45"></span>
+                  <div class="relative flex items-start justify-between gap-2">
+                    <p class="text-xs font-medium tracking-wide text-cream">
+                      擺放不佳嗎？嘗試其他擺放方式
+                    </p>
+                    <button
+                      type="button"
+                      @click="dismissOrientationTip"
+                      class="text-cream/60 hover:text-cream text-xs leading-none cursor-pointer px-1"
+                      aria-label="關閉提示"
+                    >
+                      &times;
+                    </button>
+                  </div>
+                  <p class="relative mt-1 text-[11px] text-cream/80 leading-relaxed">
+                    點選上方「擺放」選單，可切換面積最大貼床或演算法最佳方向以減少支撐。
+                  </p>
+                  <div class="relative mt-2.5 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      @click="dismissOrientationTip"
+                      class="text-[11px] text-cream/70 hover:text-cream px-2 py-0.5 cursor-pointer"
+                    >
+                      知道了
+                    </button>
+                    <button
+                      type="button"
+                      @click="openOrientationFromTip"
+                      class="text-[11px] bg-terracotta hover:bg-copper text-cream font-medium px-2.5 py-1 rounded transition-colors cursor-pointer"
+                    >
+                      切換擺放 ▾
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 右下角：模型縮放浮動控制卡片（不再獨立佔用下方方格） -->
+            <div
+              class="absolute bottom-3.5 right-3.5 z-20 w-56 bg-cream/92 backdrop-blur-xs border border-clay rounded-lg px-3.5 py-2.5 shadow-xs"
+            >
+              <div class="flex items-center justify-between mb-1">
+                <label for="scale-slider" class="text-[10px] tracking-[0.15em] uppercase text-warm-gray font-medium">
+                  模型縮放 SCALE
+                </label>
+                <span class="text-xs text-charcoal font-semibold tabular-nums">{{ scalePercent }}%</span>
+              </div>
+              <input
+                id="scale-slider"
+                v-model.number="scalePercent"
+                type="range"
+                :min="SCALE_MIN"
+                :max="SCALE_MAX"
+                step="1"
+                @input="onScaleDrag"
+                @change="onScaleInput"
+                class="w-full h-1.5 accent-terracotta cursor-pointer my-1 block"
+                aria-label="模型縮放比例"
+              />
+              <div class="mt-1 flex items-center justify-between text-[11px]">
+                <span :class="scaledOversize ? 'text-rose font-medium' : 'text-light-gray'">
+                  {{ scaledOversize ? '超出範圍請縮小' : `最大 ${fitScale}%` }}
+                </span>
+                <div class="flex gap-2 text-warm-gray">
+                  <button
+                    type="button"
+                    class="underline underline-offset-2 hover:text-charcoal cursor-pointer"
+                    @click="scalePercent = 100; onScaleInput()"
+                  >
+                    原始
+                  </button>
+                  <button
+                    type="button"
+                    class="underline underline-offset-2 hover:text-charcoal cursor-pointer"
+                    @click="applyFitScale"
+                  >
+                    最大可印
+                  </button>
+                </div>
               </div>
             </div>
           </div>

@@ -59,10 +59,13 @@ const {
   dimensions,
   baseDimensions,
   isOversize,
-  viewBottom,
   resetCamera,
   cleanup,
 } = useStlViewer()
+
+defineExpose({
+  resetCamera,
+})
 
 function startProgressSimulation() {
   clearInterval(progressTimer)
@@ -162,15 +165,15 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="relative w-full rounded-lg border border-clay bg-linen/30 overflow-hidden min-h-[300px] md:min-h-[400px] flex items-center justify-center select-none shadow-xs"
+    class="relative w-full rounded-lg border border-clay bg-linen/30 overflow-hidden min-h-[340px] md:min-h-[420px] flex items-center justify-center select-none shadow-xs"
   >
     <!-- Three.js Canvas Container -->
-    <div ref="canvasContainer" class="w-full h-full min-h-[300px] md:min-h-[400px]"></div>
+    <div ref="canvasContainer" class="w-full h-full min-h-[340px] md:min-h-[420px]"></div>
 
-    <!-- 切片中：模擬進度條 HUD -->
+    <!-- 切片中：模擬進度條 HUD（位於右下角縮放控制卡片上方） -->
     <div
       v-if="slicing"
-      class="absolute bottom-4 right-4 z-10 w-56 sm:w-64 bg-cream/92 backdrop-blur-xs border border-clay rounded px-3.5 py-2.5 text-xs shadow-xs animate-fade-in"
+      class="absolute bottom-28 right-3.5 z-10 w-56 bg-cream/92 backdrop-blur-xs border border-clay rounded-lg px-3.5 py-2.5 text-xs shadow-xs animate-fade-in"
     >
       <div class="flex items-center justify-between mb-1.5">
         <div class="flex items-center gap-1.5">
@@ -199,11 +202,11 @@ onUnmounted(() => {
     <!-- Dimensions Badge & Oversize Warning (Bottom-Left) -->
     <div
       v-if="dimensions.x > 0"
-      class="absolute bottom-4 left-4 z-10 flex flex-col gap-2 max-w-[calc(100%-2rem)]"
+      class="absolute bottom-3.5 left-3.5 z-10 flex flex-col gap-2 max-w-[calc(100%-16rem)]"
     >
       <!-- Dimensions Badge -->
       <div
-        class="bg-cream/90 backdrop-blur-xs border border-clay rounded px-3.5 py-2 text-xs shadow-xs"
+        class="bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-3.5 py-2 text-xs shadow-xs"
       >
         <div class="text-[10px] tracking-[0.15em] uppercase text-warm-gray font-body mb-0.5">
           模型尺寸 DIMENSIONS
@@ -216,7 +219,7 @@ onUnmounted(() => {
       <!-- Oversize Warning -->
       <div
         v-if="isOversize"
-        class="bg-rose/15 backdrop-blur-xs border border-rose/30 text-rose rounded px-3 py-2 text-xs flex items-center gap-2 shadow-xs animate-fade-in"
+        class="bg-rose/15 backdrop-blur-xs border border-rose/30 text-rose rounded-lg px-3 py-2 text-xs flex items-center gap-2 shadow-xs animate-fade-in"
       >
         <svg class="w-4 h-4 shrink-0" viewBox="0 0 20 20" fill="currentColor">
           <path
@@ -226,43 +229,6 @@ onUnmounted(() => {
           />
         </svg>
         <span class="font-medium">尺寸超出成型範圍 (最大 220 × 220 × 240 mm)</span>
-      </div>
-    </div>
-
-    <!-- 視角快速切換與提示 (Top-Right) -->
-    <div class="absolute top-4 right-4 z-10 flex items-center gap-2">
-      <!-- 互動提示 (桌面端顯示) -->
-      <div
-        class="hidden sm:flex items-center gap-1.5 text-[11px] text-warm-gray bg-cream/80 backdrop-blur-xs border border-clay/60 px-2.5 py-1 rounded shadow-xs pointer-events-none"
-      >
-        <span class="w-1.5 h-1.5 rounded-full bg-sage"></span>
-        <span class="tracking-wider">左鍵360°旋轉（可仰視底面）</span>
-      </div>
-
-      <!-- 快速視角切換按鈕組 -->
-      <div class="flex items-center bg-cream/90 backdrop-blur-xs border border-clay rounded p-0.5 shadow-xs">
-        <button
-          type="button"
-          @click="viewBottom"
-          class="inline-flex items-center gap-1 text-[11px] text-warm-gray hover:text-terracotta hover:bg-linen/60 px-2.5 py-1 rounded transition-colors"
-          title="從下方仰視底面與孔洞"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-            <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 15.75 7.5-7.5 7.5 7.5" />
-          </svg>
-          <span class="font-medium">看底面</span>
-        </button>
-
-        <button
-          type="button"
-          @click="resetCamera"
-          class="inline-flex items-center gap-1 text-[11px] text-warm-gray hover:text-charcoal hover:bg-linen/60 px-2 py-1 rounded transition-colors"
-          title="重置視角"
-        >
-          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
-          </svg>
-        </button>
       </div>
     </div>
 
