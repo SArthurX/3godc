@@ -100,6 +100,36 @@ class TestSlicerModulesSplit(unittest.TestCase):
         finally:
             gcode_path.unlink(missing_ok=True)
 
+    def test_multi_stl_build_command_and_plate_overflow_guard(self) -> None:
+        raw_3mf = _make_sample_3mf_bytes()
+        prof = slicer_profiles._parse_3mf_bytes(raw_3mf, "ender3_pla_test", Path("/tmp/ender3_pla_test.3mf"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir)
+            stl_a = out_dir / "part_a.stl"
+            stl_b = out_dir / "part_b.stl"
+            stl_a.write_bytes(b"solid a\nendsolid a\n")
+            stl_b.write_bytes(b"solid b\nendsolid b\n")
+
+            cmd = slicer.slicer_service._build_command(
+                [stl_a, stl_b],
+                out_dir,
+                profile=prof,
+                orientation="ground_largest",
+            )
+            self.assertIn("--arrange", cmd)
+            arrange_idx = cmd.index("--arrange")
+            self.assertEqual(cmd[arrange_idx + 1], "1")
+            self.assertIn("--ground-largest-face", cmd)
+            self.assertEqual(cmd[-2], str(stl_a.resolve()))
+            self.assertEqual(cmd[-1], str(stl_b.resolve()))
+
+            # 若自動排盤溢出至第 2 盤 (產生 plate_1.gcode 與 plate_2.gcode)，應拋出 SliceFailedError
+            (out_dir / "plate_1.gcode").write_text("G28\n", encoding="utf-8")
+            (out_dir / "plate_2.gcode").write_text("G28\n", encoding="utf-8")
+            with self.assertRaises(slicer.SliceFailedError) as ctx:
+                slicer.slicer_service._find_gcode(out_dir, stl_a)
+            self.assertIn("plate overflow", (ctx.exception.stderr or "").lower())
+
 
 class TestRuntimeConfigStore(unittest.TestCase):
     """驗證 RuntimeConfigStore 的持久化、欄位邊界保護與動態計價。"""

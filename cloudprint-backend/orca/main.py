@@ -449,7 +449,8 @@ def list_profiles():
 
 @app.post("/slice", response_model=SliceResponse, dependencies=[Depends(verify_orca_auth)])
 async def slice_model(
-    file: UploadFile = File(..., description="STL 或 3MF 模型檔案（≤ 50MB）"),
+    file: list[UploadFile] | None = File(None, description="STL 或 3MF 模型檔案（相容單檔或多檔 ≤ 50MB）"),
+    files: list[UploadFile] | None = File(None, description="多模型同盤列印 STL 或 3MF 檔案清單（≤ 50MB）"),
     scale: float = Form(100.0, description="縮放百分比 (1.0 - 1000.0)"),
     orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
     ground_largest_face: bool = Form(False, description="相容舊版: 是否以最大平整面貼床"),
@@ -458,6 +459,18 @@ async def slice_model(
     profile_id: str | None = Form(None, description="指定使用的 3MF 設定檔 ID（未傳則讀取 active profile；未設定則報錯）"),
 ):
     cleanup_old_jobs(1800)
+
+    upload_list = [u for u in ((file or []) + (files or [])) if u is not None]
+    if not upload_list:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="請至少上傳一個 STL 或 3MF 模型檔案",
+        )
+    if len(upload_list) > 20:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="單次同盤列印最多支援 20 件模型",
+        )
 
     # 0. 嚴格解析內建 3MF 切片設定（絕不盲猜，且不接受呼叫端直接傳入任意設定 JSON）
     try:
@@ -480,55 +493,59 @@ async def slice_model(
     work_dir = JOBS_DIR / job_id
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    filename = file.filename or "model.stl"
-    ext = Path(filename).suffix.lower()
-    if ext not in [".stl", ".3mf"]:
-        ext = ".stl"
-
     output_dir = work_dir / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     max_bytes = 50 * 1024 * 1024
     total_bytes = 0
-    content_chunks = []
-    input_path: Path | None = None
+    input_paths: list[Path] = []
 
     try:
-        # 2. 分塊讀取並強制檢查 50MB 上限
-        while True:
-            chunk = await file.read(1024 * 1024)
-            if not chunk:
-                break
-            total_bytes += len(chunk)
-            if total_bytes > max_bytes:
-                content_chunks.clear()
-                raise HTTPException(
-                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                    detail="模型檔案超過上限 50MB",
-                )
-            content_chunks.append(chunk)
-
-        if total_bytes == 0:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上傳檔案為空")
-
-        raw_bytes = b"".join(content_chunks)
-        content_chunks.clear()
-
-        # 3. 若為 .3mf，純粹萃取幾何網格為 Binary STL，嚴格丟棄所有內嵌設定與 G-code
-        if ext == ".3mf":
-            try:
-                raw_bytes = extract_stl_from_3mf(raw_bytes)
+        # 2. 分塊讀取所有上傳檔案並強制檢查總計 50MB 上限
+        for idx, up_file in enumerate(upload_list):
+            filename = up_file.filename or f"model_{idx}.stl"
+            ext = Path(filename).suffix.lower()
+            if ext not in [".stl", ".3mf"]:
                 ext = ".stl"
-            except Exception as e:
-                logger.warning(f"[{job_id}] 3MF 解析失敗: {e}")
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail="3MF 解析失敗或格式不合法，請確認檔案包含有效 3D 幾何網格。",
-                )
 
-        input_path = work_dir / f"model{ext}"
-        input_path.write_bytes(raw_bytes)
-        del raw_bytes
+            content_chunks: list[bytes] = []
+            file_bytes = 0
+            while True:
+                chunk = await up_file.read(1024 * 1024)
+                if not chunk:
+                    break
+                file_bytes += len(chunk)
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    content_chunks.clear()
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail="模型檔案總大小超過上限 50MB",
+                    )
+                content_chunks.append(chunk)
+
+            if file_bytes == 0:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"上傳檔案 '{filename}' 為空")
+
+            raw_bytes = b"".join(content_chunks)
+            content_chunks.clear()
+
+            # 3. 若為 .3mf，純粹萃取幾何網格為 Binary STL，嚴格丟棄所有內嵌設定與 G-code
+            if ext == ".3mf":
+                try:
+                    raw_bytes = extract_stl_from_3mf(raw_bytes)
+                    ext = ".stl"
+                except Exception as e:
+                    logger.warning(f"[{job_id}] 3MF 解析失敗 ({filename}): {e}")
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail=f"3MF 檔案 '{filename}' 解析失敗或格式不合法，請確認檔案包含有效 3D 幾何網格。",
+                    )
+
+            part_path = work_dir / (f"model{ext}" if len(upload_list) == 1 else f"model_{idx}{ext}")
+            part_path.write_bytes(raw_bytes)
+            input_paths.append(part_path)
+            del raw_bytes
 
         # 組裝 OrcaSlicer 指令（直接由 3MF 內嵌設定生成獨立設定檔，免依賴外部 datadir）
         isolated_datadir = work_dir / "datadir"
@@ -565,11 +582,15 @@ async def slice_model(
         if ensure_on_bed:
             cmd.append("--ensure-on-bed")
 
+        # 自動排列同盤模型 (--arrange 1)，防止多件 STL 在原點重疊碰撞
+        cmd.extend(["--arrange", "1"])
+
         cmd.extend(["--load-settings", str(extracted_cfg_path.resolve())])
         cmd.extend(["--outputdir", str(output_dir.resolve())])
-        cmd.append(str(input_path.resolve()))
+        for p in input_paths:
+            cmd.append(str(p.resolve()))
 
-        logger.info(f"[{job_id}] 執行切片: {' '.join(cmd)}")
+        logger.info(f"[{job_id}] 執行切片 ({len(input_paths)} 件模型): {' '.join(cmd)}")
 
         async with _slice_semaphore:
             proc = await asyncio.create_subprocess_exec(
@@ -595,16 +616,23 @@ async def slice_model(
             # 過濾系統本機路徑與除錯堆疊，回傳使用者友善的安全錯誤訊息
             safe_detail = "切片處理失敗，請確認 3D 模型網格是否合法且完整。"
             combined = (stderr_str + " " + stdout_str).lower()
-            if "empty" in combined:
+            if "no object is fully inside the print volume" in combined:
+                safe_detail = "模型或同盤排列超出熱床成型範圍，請縮小比例或減少同盤模型數量。"
+            elif "empty" in combined:
                 safe_detail = "模型網格為空或無效幾何體。"
             elif "support" in combined:
                 safe_detail = "支撐結構生成失敗，請調整模型擺放角度或尺寸。"
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=safe_detail)
 
         # 尋找產生的 gcode
-        gcode_files = list(output_dir.glob("*.gcode"))
+        gcode_files = sorted(output_dir.glob("*.gcode"))
         if not gcode_files:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="切片完成但未產生 G-code 檔案")
+        if len(gcode_files) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="多個模型自動排盤後超出單一熱床範圍，無法於單盤內完成列印，請縮小比例或減少模型數量。",
+            )
 
         target_gcode = gcode_files[0]
         weight_g, time_sec = parse_gcode_metadata(target_gcode)
@@ -628,8 +656,9 @@ async def slice_model(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="切片微服務發生內部錯誤，請稍後再試。")
     finally:
         # 清除臨時工作區輸入檔，保留輸出（或可依需求定期排程清理）
-        if input_path is not None and input_path.exists():
-            input_path.unlink(missing_ok=True)
+        for p in input_paths:
+            if p.exists():
+                p.unlink(missing_ok=True)
 
 
 @app.get("/download/{job_id}")

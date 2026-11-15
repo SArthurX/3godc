@@ -107,32 +107,37 @@ class SlicerService:
 
     async def estimate(
         self,
-        stl_path: Path,
+        stl_path: Path | list[Path],
         orientation: str = "original",
         profile_id: str | None = None,
+        job_id: str | None = None,
     ) -> SliceResult:
-        """執行切片並回傳結果。
+        """執行切片並回傳結果（支援單一模型或同盤多模型自動排列切片）。
 
         嚴格校驗 3MF 設定檔（若未指定 profile_id 且未設定 active profile，直接拋出 SlicerProfileError）。
         支援記憶體快取、磁碟快取與 R2 雲端邊緣快取，避免重複切片。
         """
+        stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
+        if not stl_paths:
+            raise SliceFailedError("未提供任何 STL 檔案路徑")
+
         # 0. 嚴格取得並驗證 3MF 設定檔（未指定或不存在立即報錯，絕不盲猜）
         profile = load_3mf_profile(profile_id)
-        job_id = stl_path.stem
+        effective_job_id = job_id or stl_paths[0].stem
 
         # 1 & 2. 檢查記憶體與本地磁碟快取
-        cached = self.get_cached(job_id, profile_id=profile.profile_id)
+        cached = self.get_cached(effective_job_id, profile_id=profile.profile_id)
         if cached:
             return cached
 
         # 3. 檢查 Cloudflare R2 雲端儲存是否已有此 job_id 的 G-code
         if settings.r2_public_domain:
             try:
-                r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{job_id}.gcode"
+                r2_url = f"{settings.r2_public_domain.rstrip('/')}/gcodes/{effective_job_id}.gcode"
                 async with httpx.AsyncClient(timeout=5.0) as client:
                     r2_resp = await client.get(r2_url)
                     if r2_resp.status_code == 200 and len(r2_resp.content) > 0:
-                        local_gcode = settings.gcode_path / f"{job_id}.gcode"
+                        local_gcode = settings.gcode_path / f"{effective_job_id}.gcode"
                         settings.gcode_path.mkdir(parents=True, exist_ok=True)
                         local_gcode.write_bytes(r2_resp.content)
                         weight_g, time_sec = parse_gcode_metadata(local_gcode)
@@ -146,28 +151,36 @@ class SlicerService:
                                 nozzle_target=profile.nozzle_target,
                                 bed_target=profile.bed_target,
                             )
-                            self._cache[job_id] = result
+                            self._cache[effective_job_id] = result
                             return result
             except Exception as e:
                 logger.debug(f"R2 快取檢查略過: {e}")
 
         if settings.mock_slicer:
-            result = self._mock_result(job_id=job_id, profile=profile)
+            result = self._mock_result(job_id=effective_job_id, profile=profile, model_count=len(stl_paths))
         elif settings.remote_slicer_url:
-            result = await self._run_remote_slice(stl_path, profile=profile, orientation=orientation)
+            result = await self._run_remote_slice(
+                stl_paths, profile=profile, orientation=orientation, job_id=effective_job_id
+            )
         else:
-            result = await self._run_real_slice(stl_path, profile=profile, orientation=orientation)
+            result = await self._run_real_slice(
+                stl_paths, profile=profile, orientation=orientation, job_id=effective_job_id
+            )
 
-        self._cache[job_id] = result
+        self._cache[effective_job_id] = result
         return result
 
     def _mock_result(
         self,
         job_id: str | None = None,
         profile: ThreeMFProfile | None = None,
+        model_count: int = 1,
     ) -> SliceResult:
         """Mock Mode — 回傳模擬切片結果，供開發測試。"""
-        logger.info("🔧 Mock Mode: 回傳模擬切片數據")
+        count = max(1, int(model_count))
+        weight_g = round(42.5 * count, 1)
+        print_time_sec = 7200 * count
+        logger.info(f"🔧 Mock Mode: 回傳模擬切片數據 (模型數量: {count}, 總重: {weight_g}g)")
         filename = f"{job_id}.gcode" if job_id else "mock_model.gcode"
         mock_gcode = settings.gcode_path / filename
         nozzle_t = profile.nozzle_target if profile else 205.0
@@ -176,8 +189,8 @@ class SlicerService:
             mock_gcode.parent.mkdir(parents=True, exist_ok=True)
             mock_gcode.write_text(
                 "; Mock G-code for CloudPrint local testing (No-op: no movement, no heating)\n"
-                "; filament used [g] = 42.5\n"
-                "; estimated printing time (normal mode) = 2h 0m 0s\n"
+                f"; filament used [g] = {weight_g}\n"
+                f"; estimated printing time (normal mode) = {2 * count}h 0m 0s\n"
                 "M117 CloudPrint Mock Test\n"
                 "M400\n"
                 "M84\n"
@@ -186,9 +199,9 @@ class SlicerService:
             logger.warning(f"建立 mock gcode 失敗: {e}")
 
         return SliceResult(
-            weight_g=42.5,
-            print_time_sec=7200,
-            print_time_human=format_time_human(7200),
+            weight_g=weight_g,
+            print_time_sec=print_time_sec,
+            print_time_human=format_time_human(print_time_sec),
             gcode_path=mock_gcode if mock_gcode.exists() else None,
             nozzle_target=nozzle_t,
             bed_target=bed_t,
@@ -196,17 +209,20 @@ class SlicerService:
 
     async def _run_remote_slice(
         self,
-        stl_path: Path,
+        stl_path: Path | list[Path],
         profile: ThreeMFProfile,
         orientation: str = "original",
+        job_id: str | None = None,
     ) -> SliceResult:
         """呼叫遠端 OrcaSlicer 雲端微服務執行切片（透過 Semaphore 限制並行防刷）。
         僅傳遞 profile_id，由遠端服務載入容器內建的受信任 .3mf 設定檔。
         """
+        stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
+        effective_job_id = job_id or stl_paths[0].stem
         async with self._remote_slice_semaphore:
             logger.info(
                 f"🌐 呼叫遠端切片伺服器: {settings.remote_slicer_url} "
-                f"(設定檔: {profile.profile_id}, 擺放策略: {orientation})"
+                f"(設定檔: {profile.profile_id}, 擺放策略: {orientation}, 模型數: {len(stl_paths)})"
             )
             auth_headers = {}
             if settings.orca_api_key:
@@ -215,18 +231,25 @@ class SlicerService:
             timeout_sec = float(runtime_config.get_operations()["slice_timeout_sec"])
             try:
                 async with httpx.AsyncClient(timeout=timeout_sec) as client:
-                    with open(stl_path, "rb") as f:
-                        files = {"file": (stl_path.name, f, "application/octet-stream")}
-                        data = {
-                            "orientation": orientation,
-                            "profile_id": profile.profile_id,
-                        }
-                        resp = await client.post(
-                            settings.remote_slicer_url,
-                            files=files,
-                            data=data,
-                            headers=auth_headers,
-                        )
+                    if len(stl_paths) == 1:
+                        files_payload = [
+                            ("file", (stl_paths[0].name, stl_paths[0].read_bytes(), "application/octet-stream"))
+                        ]
+                    else:
+                        files_payload = [
+                            ("files", (p.name, p.read_bytes(), "application/octet-stream"))
+                            for p in stl_paths
+                        ]
+                    data = {
+                        "orientation": orientation,
+                        "profile_id": profile.profile_id,
+                    }
+                    resp = await client.post(
+                        settings.remote_slicer_url,
+                        files=files_payload,
+                        data=data,
+                        headers=auth_headers,
+                    )
 
                     if resp.status_code == 504:
                         raise SliceTimeoutError(f"遠端切片逾時（超過 {int(timeout_sec)} 秒）")
@@ -247,7 +270,7 @@ class SlicerService:
                     bed_target = float(data.get("bed_target", profile.bed_target))
 
                     # 下載遠端切片產出的 G-code 到本地 gcodes/ 目錄（供「切片預覽」與「Moonraker 列印」使用）
-                    local_gcode = settings.gcode_path / f"{stl_path.stem}.gcode"
+                    local_gcode = settings.gcode_path / f"{effective_job_id}.gcode"
                     remote_job_id = data.get("job_id")
                     if remote_job_id:
                         try:
@@ -281,20 +304,23 @@ class SlicerService:
 
     async def _run_real_slice(
         self,
-        stl_path: Path,
+        stl_path: Path | list[Path],
         profile: ThreeMFProfile,
         orientation: str = "original",
+        job_id: str | None = None,
     ) -> SliceResult:
         """呼叫真實 OrcaSlicer CLI 執行切片（透過 Semaphore 限制並行上限以防止 CPU 耗盡）。"""
+        stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
+        effective_job_id = job_id or stl_paths[0].stem
         async with self._real_slice_semaphore:
             settings.gcode_path.mkdir(parents=True, exist_ok=True)
 
             # 建立每個切片任務獨立專屬的臨時輸出目錄，杜絕並發切片時 plate_1.gcode 覆寫或互換
-            job_temp_dir = settings.gcode_path / f"tmp_{stl_path.stem}_{secrets.token_hex(4)}"
+            job_temp_dir = settings.gcode_path / f"tmp_{effective_job_id}_{secrets.token_hex(4)}"
             job_temp_dir.mkdir(parents=True, exist_ok=True)
 
-            cmd = self._build_command(stl_path, job_temp_dir, profile=profile, orientation=orientation)
-            logger.info(f"🔧 執行 OrcaSlicer (profile={profile.profile_id}): {' '.join(cmd)}")
+            cmd = self._build_command(stl_paths, job_temp_dir, profile=profile, orientation=orientation)
+            logger.info(f"🔧 執行 OrcaSlicer (profile={profile.profile_id}, count={len(stl_paths)}): {' '.join(cmd)}")
 
             timeout_sec = float(runtime_config.get_operations()["slice_timeout_sec"])
             try:
@@ -342,8 +368,13 @@ class SlicerService:
                     stderr=stderr_text,
                 )
 
-            raw_gcode = self._find_gcode(job_temp_dir, stl_path)
-            final_gcode = settings.gcode_path / f"{stl_path.stem}.gcode"
+            try:
+                raw_gcode = self._find_gcode(job_temp_dir, stl_paths[0])
+            except Exception:
+                shutil.rmtree(job_temp_dir, ignore_errors=True)
+                raise
+
+            final_gcode = settings.gcode_path / f"{effective_job_id}.gcode"
             shutil.move(str(raw_gcode), str(final_gcode))
             shutil.rmtree(job_temp_dir, ignore_errors=True)
 
@@ -364,12 +395,13 @@ class SlicerService:
 
     def _build_command(
         self,
-        stl_path: Path,
+        stl_path: Path | list[Path],
         output_dir: Path,
         profile: ThreeMFProfile,
         orientation: str = "original",
     ) -> list[str]:
-        """組裝 OrcaSlicer CLI 指令（直接使用明確指定的 3MF 內嵌完整設定檔）。"""
+        """組裝 OrcaSlicer CLI 指令（直接使用明確指定的 3MF 內嵌完整設定檔，並啟用 --arrange 1 自動排盤）。"""
+        stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
         cmd = [settings.orca_slicer_path]
 
         isolated_datadir = output_dir / "datadir"
@@ -388,17 +420,26 @@ class SlicerService:
             cmd.extend(["--orient", "0"])
 
         cmd.append("--ensure-on-bed")
+        cmd.extend(["--arrange", "1"])
 
         extracted_cfg_path = output_dir / "profile_settings.json"
         extracted_cfg_path.write_bytes(profile.cli_settings_json)
         cmd.extend(["--load-settings", str(extracted_cfg_path.resolve())])
         cmd.extend(["--outputdir", str(output_dir.resolve())])
-        cmd.append(str(stl_path.resolve()))
+        for p in stl_paths:
+            cmd.append(str(p.resolve()))
 
         return cmd
 
     def _find_gcode(self, output_dir: Path, stl_path: Path) -> Path:
-        """在輸出目錄中找到切片生成的 gcode 檔案（絕不模糊猜測）。"""
+        """在輸出目錄中找到切片生成的 gcode 檔案（若自動排盤溢出至第 2 盤則拋出超限例外）。"""
+        all_gcodes = sorted(output_dir.glob("*.gcode"))
+        if len(all_gcodes) > 1:
+            raise SliceFailedError(
+                "多個模型自動排盤後超出單一熱床範圍",
+                stderr="No object is fully inside the print volume (plate overflow)",
+            )
+
         stem = stl_path.stem
 
         exact_match = output_dir / f"{stem}.gcode"
@@ -408,6 +449,9 @@ class SlicerService:
         plate_default = output_dir / "plate_1.gcode"
         if plate_default.exists():
             return plate_default
+
+        if len(all_gcodes) == 1:
+            return all_gcodes[0]
 
         raise GcodeParseError(
             f"切片完成但找不到 gcode 檔案。"

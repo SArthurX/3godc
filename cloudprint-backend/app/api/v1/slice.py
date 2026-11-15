@@ -98,8 +98,8 @@ def _oversize_error(
 @router.post(
     "/slice-estimate",
     response_model=SliceEstimateResponse,
-    summary="STL 切片試算",
-    description="上傳 .stl 檔案，自動切片並回傳克重、預估列印時間與報價。",
+    summary="STL / 3MF 單檔或多檔自動排盤切片試算",
+    description="上傳一或多個 .stl / .3mf 檔案，由 OrcaSlicer 自動排盤 (--arrange) 並回傳總克重、預估列印時間與報價。",
     responses={
         400: {"model": SliceErrorResponse, "description": "檔案格式錯誤"},
         413: {"model": SliceErrorResponse, "description": "檔案過大"},
@@ -109,21 +109,12 @@ def _oversize_error(
 )
 async def slice_estimate(
     request: Request,
-    file: UploadFile = File(..., description="STL 3D 模型檔案（≤ 50MB）"),
+    file: list[UploadFile] | None = File(None, description="STL/3MF 3D 模型檔案（相容單檔或多檔 ≤ 50MB）"),
+    files: list[UploadFile] | None = File(None, description="多模型同盤列印 STL/3MF 檔案清單（≤ 50MB）"),
     scale: float = Form(100, ge=1, le=1000, description="等比例縮放百分比"),
     orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
 ):
-    """上傳 STL 檔案，執行 OrcaSlicer 切片試算。
-
-    流程：
-    0. 檢查 Content-Length 標頭
-    1. 驗證檔案副檔名為 .stl 或 .3mf
-    2. 分塊流式驗證檔案大小 ≤ 50MB 並防範記憶體重複複製
-    3. 儲存至臨時目錄
-    4. 呼叫 OrcaSlicer CLI 切片
-    5. 解析 gcode，計算報價
-    6. 回傳 SliceEstimateResponse
-    """
+    """上傳一或多個 STL/3MF 檔案，執行 OrcaSlicer 自動排盤切片試算。"""
     # ── 0. 檢查單 IP 切片速率限制與 Content-Length 標頭 ──
     _check_slice_rate_limit(request)
     ops_cfg = runtime_config.get_operations()
@@ -136,129 +127,178 @@ async def slice_estimate(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail={
                     "error": "FILE_TOO_LARGE",
-                    "detail": f"檔案大小超過上限 {max_mb}MB。",
+                    "detail": f"檔案總大小超過上限 {max_mb}MB。",
                 },
             )
 
-    # ── 1. 驗證副檔名 ──────────────────────────
-    filename = file.filename or "unknown"
-    lower_name = filename.lower()
-    if not lower_name.endswith((".stl", ".3mf")):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail={
-                "error": "INVALID_FILE_TYPE",
-                "detail": f"僅接受 .stl 或 .3mf 檔案，收到: {filename}",
-            },
-        )
-
-    # ── 2. 分塊流式讀取並驗證檔案大小（防止惡意大檔案造成記憶體溢出 OOM）────
-    chunk_size = 1024 * 1024  # 1MB chunk
-    total_bytes = 0
-    spooled = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024)
-
-    try:
-        while True:
-            chunk = await file.read(chunk_size)
-            if not chunk:
-                break
-            total_bytes += len(chunk)
-            if total_bytes > max_bytes:
-                spooled.close()
-                raise HTTPException(
-                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                    detail={
-                        "error": "FILE_TOO_LARGE",
-                        "detail": (
-                            f"檔案大小超過上限 {max_mb}MB。"
-                        ),
-                    },
-                )
-            spooled.write(chunk)
-    except HTTPException:
-        spooled.close()
-        raise
-    except Exception as e:
-        spooled.close()
-        logger.error(f"讀取上傳檔案失敗: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail={
-                "error": "FILE_READ_ERROR",
-                "detail": "無法讀取上傳檔案，請確認檔案未損毀。",
-            },
-        )
-
-    if total_bytes == 0:
-        spooled.close()
+    upload_files = [u for u in ((file or []) + (files or [])) if u is not None]
+    if not upload_files:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "error": "EMPTY_FILE",
-                "detail": "上傳的檔案為空，請重新選擇檔案。",
+                "detail": "請至少選擇一個 .stl 或 .3mf 模型檔案。",
             },
         )
+    if len(upload_files) > 20:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "error": "TOO_MANY_FILES",
+                "detail": "單次同盤列印最多支援 20 件模型，請分批上傳。",
+            },
+        )
+
+    # ── 1. 驗證副檔名並分塊流式讀取（防止惡意大檔案造成記憶體溢出 OOM）────
+    chunk_size = 1024 * 1024  # 1MB chunk
+    total_bytes = 0
+    raw_items: list[tuple[str, bytes]] = []
+
+    for up_file in upload_files:
+        fname = up_file.filename or "unknown.stl"
+        lower_name = fname.lower()
+        if not lower_name.endswith((".stl", ".3mf")):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error": "INVALID_FILE_TYPE",
+                    "detail": f"僅接受 .stl 或 .3mf 檔案，收到: {fname}",
+                },
+            )
+
+        spooled = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024)
+        file_bytes = 0
+        try:
+            while True:
+                chunk = await up_file.read(chunk_size)
+                if not chunk:
+                    break
+                file_bytes += len(chunk)
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    spooled.close()
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail={
+                            "error": "FILE_TOO_LARGE",
+                            "detail": f"檔案總大小超過上限 {max_mb}MB。",
+                        },
+                    )
+                spooled.write(chunk)
+            if file_bytes == 0:
+                spooled.close()
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "error": "EMPTY_FILE",
+                        "detail": f"上傳的檔案 '{fname}' 為空，請重新選擇檔案。",
+                    },
+                )
+            spooled.seek(0)
+            raw_items.append((fname, spooled.read()))
+            spooled.close()
+        except HTTPException:
+            spooled.close()
+            raise
+        except Exception as e:
+            spooled.close()
+            logger.error(f"讀取上傳檔案失敗 ({fname}): {e}")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error": "FILE_READ_ERROR",
+                    "detail": f"無法讀取上傳檔案 '{fname}'，請確認檔案未損毀。",
+                },
+            )
 
     # ── 2.2 嚴格取得當前啟用的 3MF 設定檔（不接受客戶端指定其他機型設定檔）────
     try:
         profile = load_3mf_profile(None)
     except SlicerProfileError as e:
-        spooled.close()
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": e.code, "detail": str(e)},
         )
 
     build_limits = profile.build_volume
+    processed_models: list[tuple[str, str, bytes]] = []  # (part_hash, filename, stl_bytes)
+    max_dims = (0.0, 0.0, 0.0)
 
     async with _parse_semaphore:
-        spooled.seek(0)
-        content = spooled.read()
-        spooled.close()
+        for fname, raw_content in raw_items:
+            content = raw_content
+            lower_name = fname.lower()
+            # ── 2.1 如果是 .3mf，萃取為純幾何 Binary STL ─────
+            if lower_name.endswith(".3mf") and content.startswith(b"PK\x03\x04"):
+                try:
+                    content = await asyncio.to_thread(extract_stl_from_3mf, content)
+                except ThreeMFParseError as e:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail={"error": "INVALID_3MF", "detail": f"3MF 格式錯誤或無法解析 ({fname}): {e}"},
+                    )
 
-        # ── 2.1 如果是 .3mf，萃取為純幾何 Binary STL ─────
-        if lower_name.endswith(".3mf") and content.startswith(b"PK\x03\x04"):
+            # ── 2.5 解析尺寸、套用縮放、檢查單件成型範圍 ─────
             try:
-                content = await asyncio.to_thread(extract_stl_from_3mf, content)
-            except ThreeMFParseError as e:
+                if scale != 100:
+                    content = await asyncio.to_thread(scale_stl, content, scale / 100)
+                dims = await asyncio.to_thread(stl_dimensions, content)
+            except StlParseError as e:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail={"error": "INVALID_3MF", "detail": f"3MF 格式錯誤或無法解析: {e}"},
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={"error": "INVALID_STL", "detail": f"{fname}: {e}"},
                 )
 
-        # ── 2.5 解析尺寸、套用縮放、檢查成型範圍 ─────
-        try:
-            if scale != 100:
-                content = await asyncio.to_thread(scale_stl, content, scale / 100)
-            dims = await asyncio.to_thread(stl_dimensions, content)
-        except StlParseError as e:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail={"error": "INVALID_STL", "detail": str(e)},
+            if any(d > limit for d, limit in zip(dims, build_limits)):
+                raise _oversize_error(dims, build_limits)
+
+            max_dims = (
+                max(max_dims[0], dims[0]),
+                max(max_dims[1], dims[1]),
+                max(max_dims[2], dims[2]),
             )
-    if any(d > limit for d, limit in zip(dims, build_limits)):
-        raise _oversize_error(dims, build_limits)
+            part_hash = hashlib.sha256(content).hexdigest()[:16]
+            processed_models.append((part_hash, fname, content))
+
+    raw_items.clear()
 
     # ── 3. 計算內容特徵雜湊（Content-addressed deterministic ID） ────────────────
-    # 結合原始幾何雜湊、縮放比例、擺放策略與 3MF 設定指紋，產生命定性 job_id (12 碼十六進位)
+    # 結合原始幾何雜湊（多檔時依 part_hash 排序組合）、縮放比例、擺放策略與 3MF 設定指紋，產生命定性 job_id (12 碼十六進位)
     if orientation not in ("original", "ground_largest", "algorithm_best"):
         orientation = "original"
 
-    content_hash = hashlib.sha256(content).hexdigest()[:16]
+    if len(processed_models) == 1:
+        content_hash = processed_models[0][0]
+    else:
+        processed_models.sort(key=lambda item: item[0])
+        combined_hashes = "_".join(item[0] for item in processed_models)
+        content_hash = hashlib.sha256(combined_hashes.encode()).hexdigest()[:16]
+
     config_hash = profile.config_hash
     job_id = hashlib.sha256(f"{content_hash}_{round(scale, 2)}_{orientation}_{config_hash}".encode()).hexdigest()[:12]
-    safe_name = f"{job_id}.stl"
-    stl_path = settings.upload_path / safe_name
 
     upload_dir = settings.upload_path
     upload_dir.mkdir(parents=True, exist_ok=True)
+    stl_paths: list[Path] = []
 
     try:
-        if not stl_path.exists():
-            stl_path.write_bytes(content)
-            logger.info(f"📁 已儲存 STL: {stl_path} ({len(content) / 1024:.1f}KB)")
+        if len(processed_models) == 1:
+            single_path = upload_dir / f"{job_id}.stl"
+            if not single_path.exists():
+                single_path.write_bytes(processed_models[0][2])
+                logger.info(f"📁 已儲存 STL: {single_path} ({len(processed_models[0][2]) / 1024:.1f}KB)")
+            stl_paths.append(single_path)
+        else:
+            for idx, (_, _, stl_bytes) in enumerate(processed_models):
+                part_path = upload_dir / f"{job_id}_{idx}.stl"
+                if not part_path.exists():
+                    part_path.write_bytes(stl_bytes)
+                stl_paths.append(part_path)
+            logger.info(f"📁 已儲存同盤多件 STL ({len(stl_paths)} 件): job_id={job_id}")
     except OSError as e:
         logger.error(f"儲存 STL 檔案失敗: {e}")
+        for p in stl_paths:
+            _cleanup_file(p)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={
@@ -267,22 +307,33 @@ async def slice_estimate(
             },
         )
 
+    all_filenames = [ fname for _, fname, _ in processed_models ]
+    if len(all_filenames) == 1:
+        display_filename = all_filenames[0]
+    elif len(all_filenames) == 2:
+        display_filename = f"{all_filenames[0]} + {all_filenames[1]}"
+    else:
+        display_filename = f"{all_filenames[0]} 等 {len(all_filenames)} 件模型"
+
     # ── 4. 呼叫切片引擎 ──────────────────────────
     try:
         result = await slicer_service.estimate(
-            stl_path,
+            stl_paths if len(stl_paths) > 1 else stl_paths[0],
             orientation=orientation,
             profile_id=profile.profile_id,
+            job_id=job_id,
         )
     except SlicerProfileError as e:
-        _cleanup_file(stl_path)
+        for p in stl_paths:
+            _cleanup_file(p)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"error": e.code, "detail": str(e)},
         )
     except SliceTimeoutError as e:
         logger.warning(f"⏱️ 切片超時: {e}")
-        _cleanup_file(stl_path)
+        for p in stl_paths:
+            _cleanup_file(p)
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail={
@@ -292,15 +343,27 @@ async def slice_estimate(
         )
     except SliceFailedError as e:
         logger.error(f"❌ 切片失敗: {e}")
-        _cleanup_file(stl_path)
-        if "No object is fully inside the print volume" in (e.stderr or ""):
-            raise _oversize_error(dims, build_limits)
+        for p in stl_paths:
+            _cleanup_file(p)
+        err_combined = (str(e) + " " + (e.stderr or "")).lower()
+        if "no object is fully inside the print volume" in err_combined or "plate overflow" in err_combined:
+            if len(stl_paths) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail={
+                        "error": "MODEL_OVERSIZE",
+                        "detail": (
+                            f"同盤 {len(stl_paths)} 件模型自動排列後超出單一熱床範圍 "
+                            f"({int(build_limits[0])}×{int(build_limits[1])}mm)，請縮小比例或減少同盤模型數量。"
+                        ),
+                    },
+                )
+            raise _oversize_error(max_dims, build_limits)
         # 過濾本機路徑與伺服器除錯細節，回傳安全的提示訊息
         safe_msg = "切片處理失敗，請確認 3D 模型網格是否合法且完整。"
-        err_text = (str(e) + " " + (e.stderr or "")).lower()
-        if "empty" in err_text:
+        if "empty" in err_combined:
             safe_msg = "模型網格為空或無效幾何體。"
-        elif "support" in err_text:
+        elif "support" in err_combined:
             safe_msg = "支撐結構生成失敗，請調整模型擺放角度或尺寸。"
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -311,7 +374,8 @@ async def slice_estimate(
         )
     except GcodeParseError as e:
         logger.error(f"❌ Gcode 解析失敗: {e}")
-        _cleanup_file(stl_path)
+        for p in stl_paths:
+            _cleanup_file(p)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
@@ -321,7 +385,8 @@ async def slice_estimate(
         )
     except Exception as e:
         logger.exception(f"💥 未預期的切片錯誤: {e}")
-        _cleanup_file(stl_path)
+        for p in stl_paths:
+            _cleanup_file(p)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={
@@ -349,7 +414,7 @@ async def slice_estimate(
         warnings=[],
         job_id=job_id,
         remote_job_id=result.remote_job_id,
-        stl_filename=filename,
+        stl_filename=display_filename,
         gcode_filename=gcode_filename,
         orientation=orientation,
     )
