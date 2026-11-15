@@ -50,6 +50,31 @@
    - 修改 `cloudprint-frontend/wrangler.json` 的 `REMOTE_SLICER_URL` 為 `https://orca.quantumiceball.com/slice` 並重新部署 Worker。
    - 修改樹莓派 `cloudprint-backend/.env` 的 `REMOTE_SLICER_URL` 與 `ORCA_API_KEY`。
 
+#### 正式機 + 測試站 (`dev`) 整合調度與 Docker Compose 運作邏輯：
+
+當使用上層 [`../docker-compose.yml`](../docker-compose.yml) 部署於 Oracle Cloud A1（並建立共用外部網路 `docker network create cloudprint-edge`）時，同一份 Compose 檔透過 `profiles` 與旗標支援三種啟動方式：
+
+| 使用情境 | 實際指令 | 啟動容器 |
+| :--- | :--- | :--- |
+| **正式機・純切片模式** | `docker compose up -d --build` | `orca-slicer` + `cloudprint-tunnel` |
+| **正式機・全包整合模式** | `docker compose --profile full up -d --build` | `orca-slicer` + `cloudprint-tunnel` + `cloudprint-backend` |
+| **測試站 (`dev`)・單後端共用模式** | `docker compose -p cloudprint-dev --profile full up -d --no-deps --build backend` | **僅啟動 `dev-cloudprint-backend`**，透過 `cloudprint-edge` 共用正式機 `orca-slicer` (`http://orca-slicer:8000/slice`) 與 `cloudprint-tunnel` |
+
+- **指令旗標說明（為何這樣不會重複啟動 `dev-orca-slicer`）**：
+  - **`--profile full`**：[`../docker-compose.yml`](../docker-compose.yml) 中 `orca` 與 `cloudflared` 預設永遠啟動，只有 `backend` 設定了 `profiles: ["full"]`；必須帶入 `--profile full` 才會解鎖讓 `backend` 成為可操作目標。
+  - **結尾指定 `backend`**：只重建並啟動 `backend` 這一個服務，不主動拉起 `orca` 與 `cloudflared`。
+  - **`--no-deps`**：因 `backend` 設有 `depends_on: - orca`，**必須加 `--no-deps`** 才會跳過相依檢查，不讓 Compose 順手起動 `dev-orca-slicer`。
+  - **`-p cloudprint-dev`（或 `COMPOSE_PROJECT_NAME=cloudprint-dev`）**：將測試環境的網路與容器生命週期與正式環境完全隔離，互不影響或誤刪 orphan 容器。
+- **為何不需修改 `.env` 中的 `OCI_DEPLOY_MODE=full`**：
+  - `OCI_DEPLOY_MODE` 僅在 [`.github/workflows/deploy-oci.yml`](../../.github/workflows/deploy-oci.yml) 部署 `main`（正式環境）時被讀取；推送 `develop` 分支時，CI 會直接走 `develop` 專用路徑執行上述 `--no-deps ... backend` 指令，不會讀取 `OCI_DEPLOY_MODE`。
+- **常見衝突排除（`/dev-orca-slicer` 容器名稱衝突）**：
+  - 切勿在 `~/3godc-dev/cloudprint-backend` 目錄下執行未指定服務的 `docker compose --profile full up -d`，否則會嘗試額外建立 `dev-orca-slicer` 與 `dev-cloudprint-tunnel` 並造成名稱或 `8001` Port 衝突。若曾誤建殘留容器，只移除 `dev-` 前綴容器再重起 `backend` 即可（切勿誤刪正式機 `orca-slicer` / `cloudprint-tunnel`）：
+    ```bash
+    docker rm -f dev-orca-slicer dev-cloudprint-tunnel 2>/dev/null || true
+    cd ~/3godc-dev/cloudprint-backend
+    docker compose -p cloudprint-dev --profile full up -d --no-deps --build backend
+    ```
+
 ---
 
 ### 選項 B：Google Cloud Run（按量計費 / 免費額度備選）

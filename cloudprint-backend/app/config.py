@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     """應用程式設定，自動從 .env 檔案讀取。"""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", ".env.commerce"),
         env_file_encoding="utf-8",
         extra="ignore",
     )

@@ -69,10 +69,8 @@ services:
       - WEBCAM_SNAPSHOT_URL=${WEBCAM_SNAPSHOT_URL}
       - CF_ACCESS_CLIENT_ID=${CF_ACCESS_CLIENT_ID:-}
       - CF_ACCESS_CLIENT_SECRET=${CF_ACCESS_CLIENT_SECRET:-}
-      - PAYMENT_PROVIDER=${PAYMENT_PROVIDER:-none}
-      - LOGISTICS_PROVIDER=${LOGISTICS_PROVIDER:-mock}
-      - PUBLIC_FRONTEND_URL
-      - PUBLIC_BACKEND_URL
+      # PAYMENT_PROVIDER / LOGISTICS_PROVIDER / PUBLIC_* 由 env_file (.env 與 .env.commerce) 直接帶入，
+      # 不可列於此處以免被只讀 .env / host shell 的 environment 插值蓋回預設或清空
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
