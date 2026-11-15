@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 
 from app.services.core.runtime_config import calculate_order_pricing
-from app.services.slicer_profiles import SlicerError
+from app.services.slicing.profiles import SlicerError
 
 
 class GcodeParseError(SlicerError):

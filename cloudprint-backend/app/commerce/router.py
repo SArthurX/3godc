@@ -26,10 +26,10 @@ from app.commerce.base import PaymentGateway, LogisticsGateway
 from app.commerce.providers.ecpay import ECPayPaymentGateway, ECPayLogisticsGateway
 from app.config import settings
 from app.services.orders.coupons import validate_coupon
-from app.services.gcode_utils import scan_gcode_safety
+from app.services.slicing.gcode_utils import scan_gcode_safety
 from app.services.orders.store import order_store
 from app.services.core.runtime_config import calculate_order_pricing, runtime_config
-from app.services.slicer import (
+from app.services.slicing.slicer import (
     SlicerProfileError,
     load_3mf_profile,
     parse_gcode_metadata,

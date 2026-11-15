@@ -11,7 +11,7 @@ from app.api.v1.printables import router as printables_router
 from app.api.v1.admin import router as admin_router
 from app.commerce.router import router as commerce_router
 from app.services.core.runtime_config import runtime_config
-from app.services.slicer import SlicerProfileError, load_3mf_profile, profile_manager
+from app.services.slicing.slicer import SlicerProfileError, load_3mf_profile, profile_manager
 
 router = APIRouter(prefix="/api/v1")
 

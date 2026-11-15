@@ -29,7 +29,7 @@ from app.services.print_dispatcher import (
     telemetry_to_dict,
 )
 from app.services.core.runtime_config import runtime_config
-from app.services.slicer_profiles import SlicerProfileError, profile_manager
+from app.services.slicing.profiles import SlicerProfileError, profile_manager
 
 logger = logging.getLogger(__name__)
 

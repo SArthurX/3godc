@@ -23,9 +23,9 @@ from app.config import settings
 from app.schemas.slice import SliceEstimateResponse, SliceErrorResponse
 from app.services.core.admin_auth import require_admin
 from app.services.core.runtime_config import runtime_config
-from app.services.stl_utils import StlParseError, scale_stl, stl_dimensions
-from app.services.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
-from app.services.slicer import (
+from app.services.slicing.stl_utils import StlParseError, scale_stl, stl_dimensions
+from app.services.slicing.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
+from app.services.slicing.slicer import (
     slicer_service,
     profile_manager,
     load_3mf_profile,

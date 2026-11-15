@@ -18,7 +18,7 @@ import shutil
 import httpx
 
 from app.config import settings
-from app.services.gcode_metadata import (
+from app.services.slicing.gcode_metadata import (
     TIME_PATTERN,
     WEIGHT_PATTERN,
     GcodeParseError,
@@ -29,7 +29,7 @@ from app.services.gcode_metadata import (
     parse_time_string,
 )
 from app.services.core.runtime_config import runtime_config
-from app.services.slicer_profiles import (
+from app.services.slicing.profiles import (
     ProfileManager,
     SlicerError,
     SlicerProfileError,

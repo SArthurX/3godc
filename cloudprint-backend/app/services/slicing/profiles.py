@@ -232,7 +232,7 @@ class ProfileManager:
         configured = Path(settings.orca_profiles_dir)
         if configured.is_absolute():
             return configured
-        backend_root = Path(__file__).parent.parent.parent
+        backend_root = Path(__file__).resolve().parents[3]
         cand = backend_root / configured
         if cand.exists():
             return cand.resolve()

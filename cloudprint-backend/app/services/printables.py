@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.config import settings
-from app.services.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
+from app.services.slicing.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
 
 logger = logging.getLogger(__name__)
 
