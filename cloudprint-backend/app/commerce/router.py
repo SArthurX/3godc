@@ -35,7 +35,7 @@ from app.services.slicing.slicer import (
     parse_gcode_metadata,
     slicer_service,
 )
-from app.services.print_dispatcher import (
+from app.services.printer.dispatcher import (
     _GCODE_NAME_RE,
     _cleanup_gcode_if_unreferenced,
     _resolve_or_download_gcode,

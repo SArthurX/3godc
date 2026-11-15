@@ -16,16 +16,17 @@ from pydantic import BaseModel, Field
 from app.commerce.providers.ecpay import ecpay_settings
 from app.config import settings
 from app.services.core.admin_auth import require_admin
-from app.services.camera_auth import CAMERA_TICKET_TTL_SEC, issue_camera_ticket
-from app.services.moonraker import PrinterState, moonraker
+from app.services.printer.camera_auth import CAMERA_TICKET_TTL_SEC, issue_camera_ticket
+from app.services.printer.moonraker import PrinterState, moonraker
 from app.services.orders.store import order_store
-from app.services.print_dispatcher import (
+from app.services.printer.dispatcher import (
     DispatchNextRequest,
     EmergencyStopRequest,
     cleanup_gcode_if_unreferenced,
     execute_cancel_print,
     execute_dispatch_next,
     execute_emergency_stop,
+    mark_active_printing_orders,
     telemetry_to_dict,
 )
 from app.services.core.runtime_config import runtime_config

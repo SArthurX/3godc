@@ -27,9 +27,9 @@ from fastapi.testclient import TestClient
 from app.api.v1 import admin as admin_router_mod
 from app.api.v1 import printer as printer_router_mod
 from app.main import app
-from app.services import camera_auth, print_dispatcher
+from app.services.printer import camera_auth, dispatcher as print_dispatcher
+from app.services.printer.moonraker import PrinterState, PrinterTelemetry
 from app.services.slicing import gcode_metadata, profiles as slicer_profiles, slicer
-from app.services.moonraker import PrinterState, PrinterTelemetry
 from app.services.core.runtime_config import RuntimeConfigStore
 
 

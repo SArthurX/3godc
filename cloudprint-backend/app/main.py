@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 async def _order_status_sync():
     """單一背景排程：每 5 秒向 Moonraker 查詢一次狀態，廣播給所有遙測 SSE 並同步 printing 訂單完工狀態。"""
-    from app.services.moonraker import moonraker, PrinterState, telemetry_broadcaster
+    from app.services.printer.moonraker import moonraker, PrinterState, telemetry_broadcaster
     from app.services.orders.store import order_store
 
     while True:
@@ -143,7 +143,7 @@ async def _storage_cleanup_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """應用程式生命週期管理。"""
-    from app.services.moonraker import moonraker
+    from app.services.printer.moonraker import moonraker
 
     # Startup
     settings.upload_path.mkdir(parents=True, exist_ok=True)

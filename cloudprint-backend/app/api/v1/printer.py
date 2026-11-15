@@ -23,8 +23,8 @@ import logging
 from fastapi import APIRouter, Header, HTTPException, Query, Response, WebSocket, status
 from fastapi.responses import StreamingResponse
 
-from app.services.camera import camera_broadcaster
-from app.services.camera_auth import (
+from app.services.printer.camera import camera_broadcaster
+from app.services.printer.camera_auth import (
     CAMERA_TICKET_TTL_SEC,
     _CAMERA_TICKET_TTL_SEC,
     _camera_tickets,
@@ -36,9 +36,9 @@ from app.services.camera_auth import (
     verify_admin_auth,
     verify_camera_access,
 )
-from app.services.moonraker import moonraker, telemetry_broadcaster
+from app.services.printer.moonraker import moonraker, telemetry_broadcaster
 from app.services.orders.store import order_store
-from app.services.print_dispatcher import (
+from app.services.printer.dispatcher import (
     DispatchNextRequest,
     EmergencyStopRequest,
     GCODE_NAME_RE,
