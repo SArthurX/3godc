@@ -19,7 +19,7 @@ import re
 import zipfile
 
 from app.config import settings
-from app.services.runtime_config import runtime_config
+from app.services.core.runtime_config import runtime_config
 
 logger = logging.getLogger(__name__)
 

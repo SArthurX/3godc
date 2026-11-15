@@ -8,7 +8,7 @@ CloudPrint Backend — 優惠碼折扣服務
 from typing import Optional
 from pydantic import BaseModel
 
-from app.services.runtime_config import runtime_config
+from app.services.core.runtime_config import runtime_config
 
 
 class CouponInfo(BaseModel):

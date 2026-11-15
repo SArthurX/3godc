@@ -28,7 +28,7 @@ from app.config import settings
 from app.services.coupons import validate_coupon
 from app.services.gcode_utils import scan_gcode_safety
 from app.services.orders import order_store
-from app.services.runtime_config import calculate_order_pricing, runtime_config
+from app.services.core.runtime_config import calculate_order_pricing, runtime_config
 from app.services.slicer import (
     SlicerProfileError,
     load_3mf_profile,

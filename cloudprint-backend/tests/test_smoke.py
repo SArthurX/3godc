@@ -29,7 +29,7 @@ from app.api.v1 import printer as printer_router_mod
 from app.main import app
 from app.services import camera_auth, gcode_metadata, print_dispatcher, slicer, slicer_profiles
 from app.services.moonraker import PrinterState, PrinterTelemetry
-from app.services.runtime_config import RuntimeConfigStore
+from app.services.core.runtime_config import RuntimeConfigStore
 
 
 def _make_sample_3mf_bytes() -> bytes:

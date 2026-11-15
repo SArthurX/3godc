@@ -28,7 +28,7 @@ from app.services.gcode_metadata import (
     parse_gcode_metadata,
     parse_time_string,
 )
-from app.services.runtime_config import runtime_config
+from app.services.core.runtime_config import runtime_config
 from app.services.slicer_profiles import (
     ProfileManager,
     SlicerError,

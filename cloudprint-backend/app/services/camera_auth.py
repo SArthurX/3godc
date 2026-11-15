@@ -15,7 +15,7 @@ from pathlib import Path
 import secrets
 import time
 
-from app.services.admin_auth import verify_admin_access
+from app.services.core.admin_auth import verify_admin_access
 from app.services.moonraker import PrinterState, moonraker
 from app.services.orders import order_store
 

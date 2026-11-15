@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from app.services.runtime_config import calculate_order_pricing
+from app.services.core.runtime_config import calculate_order_pricing
 from app.services.slicer_profiles import SlicerError
 
 

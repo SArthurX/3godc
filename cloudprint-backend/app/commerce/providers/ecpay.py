@@ -102,7 +102,7 @@ def compute_check_mac_value(params: dict[str, Any], hash_key: str, hash_iv: str,
 def _runtime_ecpay_flags() -> tuple[bool, str]:
     """讀取執行期可變的綠界測試開關與付款方式（避免模組循環匯入）。"""
     try:
-        from app.services.runtime_config import runtime_config
+        from app.services.core.runtime_config import runtime_config
         cfg = runtime_config.get_commerce()
         return bool(cfg["ecpay_test_mode"]), str(cfg["ecpay_payment_methods"] or "Credit").strip()
     except Exception:

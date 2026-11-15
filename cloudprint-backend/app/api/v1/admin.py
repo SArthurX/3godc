@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from app.commerce.providers.ecpay import ecpay_settings
 from app.config import settings
-from app.services.admin_auth import require_admin
+from app.services.core.admin_auth import require_admin
 from app.services.camera_auth import CAMERA_TICKET_TTL_SEC, issue_camera_ticket
 from app.services.moonraker import PrinterState, moonraker
 from app.services.orders import order_store
@@ -28,7 +28,7 @@ from app.services.print_dispatcher import (
     execute_emergency_stop,
     telemetry_to_dict,
 )
-from app.services.runtime_config import runtime_config
+from app.services.core.runtime_config import runtime_config
 from app.services.slicer_profiles import SlicerProfileError, profile_manager
 
 logger = logging.getLogger(__name__)
