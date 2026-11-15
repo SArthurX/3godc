@@ -9,59 +9,62 @@
 
 ### 1.1 完整流程
 
-1. **前端上傳**：
-   * 支援 `.stl` 與 `.3mf`（`.3mf` 由後端萃取幾何 Binary STL）。
-   * 前端提供「模型縮放 (Scale)」（10~200%）與「擺放策略 (Orientation)」兩組拉桿。
-2. **防抖排程請求**：
-   * 使用者滑動拉桿時，前端暫停前次請求，防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（含 `file`、`scale`、`orientation`；不接受前端指定 `profile_id`）。
-3. **Cloudflare Worker 邊緣處理與轉發**：
-   * `worker.js` 先驗證 `Content-Length`（邊緣切片上限 25MB，其餘請求 50MB）並以 D1 記錄單 IP 速率配額；命中 R2/D1 快取時 0ms 直接回應，未命中則呼叫雲端 Orca 微服務 (`REMOTE_SLICER_URL`) 或轉發至 OCI / 樹莓派後端 (`TUNNEL_BACKEND_URL`)。
+1. **前端單檔／多檔同盤上傳与 3D 預覽舞台**：
+   * 支援一次選取或拖放多個 `.stl` 與 `.3mf` 檔案（`.3mf` 由後端純粹萃取幾何 Binary STL），並可在「同盤模型清單」中繼續追加模型或調整單件列印份數（`×1` ~ `×20`，同盤總數上限 20 件），`StlPreview.vue` 會在本地 Three.js 虛擬熱床上自動以網格排列預覽所有模型。
+   * **3D 預覽舞台浮動控制**：
+     * **右上角「模型擺放」下拉選單**（取代原看底面按鈕）：可隨時切換「原始設計」、「面積最大擺放」、「演算法最佳 (`--orient`)」，旁附「重置視角」按鈕；當使用者完成**第一次切片**時，右上角選單下方會自動彈出引導提示：**「擺放不佳嗎？嘗試其他擺放方式」**。
+     * **右下角「模型縮放 (`SCALE`)」浮動卡片**：整合 10%~200% 縮放拉桿與 `原始` / `最大可印` 快速按鈕（不再佔用預覽框下方的獨立方格）。
+2. **防抖排程與本機快取請求**：
+   * 使用者調整縮放、切換擺放或增減同盤模型份數時，若命中前端記憶體快取 (`estimateCache`) 則 **0ms 立即套用**；未命中則重置預覽並防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（單件傳 `file`、多件傳 `files`，連同 `scale` 與 `orientation`）。
+3. **Cloudflare Worker 邊緣處理與轉發 (`worker/slice.js`)**：
+   * `worker.js` 先驗證 `Content-Length`（邊緣切片上限 25MB，其餘請求依後台 `max_upload_size_mb` 設定）並以 D1 記錄單 IP 速率配額。
+   * 逐一計算各模型檔案 SHA-256 前 16 碼 `partHash`（多件時排序後組合雜湊，確保同盤模型不論上傳順序皆產出相同 `contentHash` 與 `jobId`），並向後端 `/api/v1/site-config` 同步最新 `activeProfileId`、`configHash` 與動態計價公式；命中 D1/R2 快取時套用最新費率 0ms 直接回應，未命中則轉發至雲端 Orca 微服務 (`REMOTE_SLICER_URL`) 或主後端 (`TUNNEL_BACKEND_URL`)。
 4. **3MF 設定檔嚴格解析與尺寸檢核**：
-   * 後端由 `ProfileManager` 強制讀取 `orca/profiles/active.json` 或環境變數 `ORCA_ACTIVE_PROFILE` 指定之 `.3mf`（公開端點不接受訪客傳入 `profile_id`）。若未指定或 `.3mf` 檔案不存在，立即回傳 HTTP 422（`PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不盲猜目錄下的設定檔。
-   * 依據 `.3mf` 內建的 `build_volume`（由 `printable_area` 與 `printable_height` 動態推算）檢查縮放後模型外框尺寸，超限則回傳 `MODEL_OVERSIZE`。
-5. **遠端 OrcaSlicer 容器切片（或本地 CLI 切片）**：
-   * `slicer.py` 透過 `REMOTE_SLICER_URL` 將 STL 連同 `profile_id` 與 `orientation` 發送至雲端切片容器（OCI `--profile full` 內網為 `http://orca:8000/slice`；不傳入任意設定檔 JSON，微服務僅讀取映像檔／掛載目錄內受信任的 `.3mf`）。
-   * 容器（或本地 OrcaSlicer CLI）在獨立臨時工作目錄（`cwd=job_temp_dir`）中透過 `--load-settings project_settings.json` 載入完整機台、工藝與線材參數執行切片。
-6. **G-code 回傳與持久化**：
-   * 主後端收到 `job_id` 後下載 G-code 至 `settings.gcode_path`（Worker 邊緣路徑同步寫入 R2 `gcodes/{job_id}.gcode` 與 D1 `slice_cache`）。
-   * 計算報價後回傳 `SliceEstimateResponse`（含克重、時間、價格、`job_id`）。
-7. **前端 3D 工具路徑預覽**：
-   * 前端取得 `job_id` 後呼叫 `/api/v1/gcode/{job_id}`。
-   * `gcodeParser.worker.js` 在 Web Worker 中解析擠出軌跡與層高，渲染彩色分層路徑。
+   * 後端由 `ProfileManager`（`app/services/slicing/profiles.py`）強制讀取當前啟用之 `.3mf`（優先順序：後台動態設定 `runtime_config` → `orca/profiles/active.json` → 環境變數 `ORCA_ACTIVE_PROFILE`）。若未指定或 `.3mf` 檔案不存在，立即回傳 HTTP 422（`PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不盲猜目錄下的設定檔。
+   * 依據 `.3mf` 內建的 `build_volume` 檢查縮放後單件模型外框尺寸，超限則回傳 `MODEL_OVERSIZE`。
+5. **OrcaSlicer 自動排盤 (`--arrange 1`) 切片**：
+   * `slicer.py` 透過 `REMOTE_SLICER_URL`（OCI `--profile full` 內網為 `http://orca:8000/slice`）或本機 OrcaSlicer CLI，在獨立臨時工作目錄中透過 `--load-settings` 載入完整機台、工藝與線材參數，並啟用 `--arrange 1` 自動排盤防止多模型重疊。
+   * 若同盤多件模型排列後超出單一熱床面積導致 OrcaSlicer 切出第 2 盤 (`plate_2.gcode`)，服務立即攔截並回傳 HTTP 422 `MODEL_OVERSIZE` 提示縮小比例或減少件數。
+6. **G-code 同步持久化與回傳**：
+   * 主後端切片完成後將 G-code 存至 `settings.gcode_path`；若走 Worker 邊緣切片路徑，`worker/slice.js` 會**同步 `await` 將 G-code 寫入 R2 (`gcodes/{job_id}.gcode`) 完成後**才回傳 `SliceEstimateResponse`（含總克重、總時間、動態計價金額与 `job_id`），確保前端收到 `job_id` 時 G-code 必定已存在於 R2。
+7. **前端 G-code 3D 工具路徑預覽與自動跳轉**：
+   * 前端「切片預覽」分頁按鈕在 `gcodeReady === false` 期間維持禁用 (`disabled`) 並顯示 `切片中…`。
+   * 當收到 `job_id` 後，`GcodePreview.vue` 於背景啟動 `gcodeParser.worker.js` 下載 `/api/v1/gcode/{job_id}` 並解析擠出線段與層高；待解析完成觸發 `@loaded` (`onGcodeLoaded`) 後，才將 `gcodeReady` 設為 `true` 解鎖按鈕、自動跳轉至「切片預覽」分頁，並於首次切片完成時彈出右上角擺放引導提示。
 
 ### 1.2 切片預覽狀態機
 
-| 狀態 | 主預覽 | 分頁 |
+| 狀態 | 主預覽 | 分頁與浮動提示 |
 |---|---|---|
-| `slicing` | STL + 「切片中…」遮罩 | 切片預覽分頁顯示 loading、不可點 |
-| `sliced` | **自動切到 G-code** | 兩個分頁都可切換 |
-| `failed` | STL + 錯誤訊息 | 切片預覽分頁 disabled |
+| `slicing` | STL 網格預覽 + 右下角「切片掃描中」進度條 | 切片預覽分頁顯示 `切片中…`、維持 disabled |
+| `sliced` (`gcodeReady`) | **自動跳轉至 G-code 切片預覽** | 兩個分頁皆可切換；首次切片完成時右上角彈出「擺放不佳嗎？嘗試其他擺放方式」提示 |
+| `failed` | STL 網格預覽 + 錯誤訊息 | 切片預覽分頁維持 disabled |
 
-- 使用者手動切過分頁後，切片完成時不強制跳轉，以免打斷使用者操作。
+- 使用者若在切片期間已手動點選切換分頁，切片完成時不強制跳轉，以免打斷操作。
+- 當拉動縮放拉桿切回已快取的比例（`jobId` 未變且 `gcodeReady === true`）時，自動切回 G-code 切片預覽。
 
-### 1.3 3MF 切片設定檔管理與嚴格選擇機制
+### 1.3 3MF 切片設定檔管理、材質解析與線上切換
 
 1. **設定檔目錄結構 (`cloudprint-backend/orca/profiles/`)**：
    * 存放多個由 OrcaSlicer 匯出的 `.3mf` 專案設定檔（如 `ke.3mf`），以及記錄預設啟用設定檔的 `active.json`（格式：`{"active_profile_id": "ke"}`）。
-2. **`Metadata/project_settings.config` 單一真相來源**：
-   * OrcaSlicer 儲存 `.3mf` 時會將 Machine、Process、Filament 所有 770+ 項參數攤平寫入 `Metadata/project_settings.config`。
-   * `ThreeMFProfile` 載入時自動將 `"from": "project"` 轉換為 `"from": "User"`、設定 `"type": "process"` 並移除 `"inherits"`，使無頭 `OrcaSlicer --load-settings` 能單檔一次載入所有機台、工藝與線材設定，不再依賴傳統 40+ 個碎裂的 `datadir` JSON 檔案。
+2. **`Metadata/project_settings.config` 單一真相來源与完整材質規格萃取**：
+   * `ThreeMFProfile`（`app/services/slicing/profiles.py`）自動從 `.3mf` 解析機台名稱、工藝名稱、線材名稱、材質種類 (`filament_type`，如 PLA/PETG)、色票 (`filament_color`)、廠商 (`filament_vendor`)、層高 (`layer_height`)、填充率 (`infill_density`)、噴嘴口徑 (`nozzle_diameter`)、噴嘴/熱床目標溫度與成型體積 (`build_volume`)。
+   * 載入時自動將 `"from": "project"` 轉換為 `"from": "User"`、設定 `"type": "process"` 並移除 `"inherits"`，使無頭 `OrcaSlicer --load-settings` 能單檔一次載入完整設定。
 3. **嚴格拒絕盲猜 (Strict No-Guessing)**：
-   * 解析順序：`請求指定 profile_id` → `環境變數 ORCA_ACTIVE_PROFILE` → `orca/profiles/active.json`。
+   * 解析順序：`請求指定 profile_id` → `後台動態設定 runtime_config` → `orca/profiles/active.json` → `環境變數 ORCA_ACTIVE_PROFILE`。
    * 若上述皆未指定，或指定的 `{profile_id}.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422），**絕不隨便抓取目錄下第一個 `.3mf` 頂替**。
-4. **管理員唯讀查詢 API**：
-   * `GET /api/v1/slicer/profiles`（需管理員 `Authorization: Bearer <ADMIN_TOKEN>`）：唯讀列出所有已安裝 `.3mf` 設定檔摘要（機台、工藝、線材、噴嘴/熱床目標溫度、列印範圍、`config_hash`）與當前 `active_profile_id`。
-   * 為確保執行環境安全，不開放外部動態寫入/刪除設定檔或由客戶端注入設定 JSON，設定檔統一由版本庫 `orca/profiles/` 與部署管線維護。
+4. **管理後台線上切換與公開設定同步**：
+   * `GET /api/v1/admin/slicer/profiles`（或 `GET /api/v1/slicer/profiles`）：列出所有已安裝 `.3mf` 設定檔完整材質規格與當前 `active_profile_id`。
+   * `POST /api/v1/admin/slicer/profiles/{profile_id}/activate`：管理員於 `/admin` 後台一鍵切換啟用的 `.3mf` 設定檔，自動寫入 `runtime_config.json` 與 `active.json`；前台首頁、報價卡與 Cloudflare Worker 透過 `GET /api/v1/site-config` 即時同步最新 `profile_id`、`config_hash`、線材材質、色票與成型尺寸。
 
 ---
 
-## 二、擺放策略（三選項拉桿）
+## 二、擺放策略（右上角下拉選單）
 
 | 選項 | 前端傳值 | OrcaSlicer CLI 參數 | 適用場景 |
 | :--- | :--- | :--- | :--- |
-| **原始設計** (預設) | `original` | `--orient 0 --ensure-on-bed` | 保留原創模型朝向，僅確保底部貼齊熱床 |
-| **面積最大擺放** | `ground_largest` | `--ground-largest-face --ensure-on-bed` | 最大平整面貼床，適合手機支架、盒子、外殼 |
-| **演算法最佳** | `algorithm_best` | `--orient 1 --ensure-on-bed` | 最小化懸垂與支撐，適合公仔、藝術雕像 |
+| **原始設計** (預設) | `original` | `--orient 0 --ensure-on-bed --arrange 1` | 保留原創模型朝向，僅確保底部貼齊熱床並自動排盤 |
+| **面積最大擺放** | `ground_largest` | `--ground-largest-face --ensure-on-bed --arrange 1` | 最大平整面貼床，適合手機支架、盒子、外殼 |
+| **演算法最佳** | `algorithm_best` | `--orient 1 --ensure-on-bed --arrange 1` | 最小化懸垂與支撐，適合公仔、藝術雕像 |
 
 ---
 
@@ -96,28 +99,35 @@
 
 ## 四、模型檔案儲存架構
 
-### 4.1 命定性特徵雜湊（含 3MF 設定檔雜湊）
+### 4.1 命定性特徵雜湊（支援單件／多件同盤與 3MF 設定檔雜湊）
 
 ```python
-content_hash = hashlib.sha256(content).hexdigest()[:16]
+# 單件模型直接取 part_hash；多件模型將各件 part_hash 排序後組合，確保與檔案上傳順序無關
+if len(processed_models) == 1:
+    content_hash = processed_models[0][0]
+else:
+    processed_models.sort(key=lambda item: item[0])
+    combined_hashes = "_".join(item[0] for item in processed_models)
+    content_hash = hashlib.sha256(combined_hashes.encode()).hexdigest()[:16]
+
 config_hash = profile.config_hash  # SHA-256(Metadata/project_settings.config)[:8]
 job_id = hashlib.sha256(
     f"{content_hash}_{round(scale, 2)}_{orientation}_{config_hash}".encode()
 ).hexdigest()[:12]
 ```
 
-只要模型幾何、縮放、擺放與 `.3mf` 切片設定檔內容完全一致，`job_id` 永遠恆同；一旦切換 `.3mf` 設定檔或調整切片參數（如層高、填充率、線材），`config_hash` 隨之改變並自動區隔快取。
+只要同盤模型集合、縮放、擺放與 `.3mf` 切片設定檔內容完全一致，`job_id` 永遠恆同；一旦切換 `.3mf` 設定檔或調整切片參數（如層高、填充率、線材），`config_hash` 隨之改變並自動區隔快取。
 
 ### 4.2 G-code 雙軌儲存
 
-- **樹莓派本地**：`gcodes/{job_id}.gcode`，供 Moonraker 列印
+- **主後端本地**：`gcodes/{job_id}.gcode`，供 Moonraker 列印與直連預覽
 - **Cloudflare R2**：`cloudprint-assets/gcodes/{job_id}.gcode`，供前端預覽邊緣直出
 
 ### 4.3 邊緣直出機制
 
-- 切片完成時，`worker.js` 透過 `ctx.waitUntil()` 將 G-code 非同步推送至 R2
-- 前端 `/api/v1/gcode/:jobId` 由 Worker 直連 R2 回傳，**樹莓派頻寬消耗 = 0**
-- 列印時若本地缺少檔案，即時從 R2 CDN 抓取
+- 邊緣切片完成時，`worker/slice.js` **同步 `await` 將 G-code 寫入 R2** 後才回傳 `job_id`，徹底消除非同步上傳造成的預覽 `404` 競爭條件（原始 STL/3MF 模型與 D1 `slice_cache` 則透過 `runBackground` 非同步寫入）。
+- 前端 `/api/v1/gcode/:jobId` 由 Worker 直連 R2 回傳，**主後端頻寬消耗 = 0**。
+- 實體列印時若主後端本地缺少檔案，由 `dispatcher.py` 的 `_ensure_local_gcode` 自動從 `R2_PUBLIC_DOMAIN` 按需串流下載。
 
 ---
 
@@ -147,9 +157,10 @@ job_id = hashlib.sha256(
    * 後端直接以 UTF-8 `urllib.parse.parse_qsl` 解析 `application/x-www-form-urlencoded` 表單（避免 Starlette 預設 `latin-1` 誤解碼綠界未帶 charset 之中文 `RtnMsg` 導致 `CheckMacValue` 驗章失敗）。
    * 嚴格驗證 SHA256 `CheckMacValue`（`secrets.compare_digest`）、核對實付金額 `TradeAmt >= expected_total`，並於正式模式忽略 `SimulatePaid=1`。
    * 付款成功（`RtnCode=1`）後將訂單由 `pending_payment` 升級為 `queued` 並透過 `order_store._notify` 即時推播給前端 SSE；授權失敗則標記 `payment_failed` 與 `payment_error`，絕不排入列印。
-5. **工坊管理後台 (`/admin`) 與調度開印**：
-   * 管理員透過 `ADMIN_TOKEN` 或 Cloudflare Zero Trust Access 進入 `/admin` (`AdminView.vue`)，可依狀態篩選訂單、執行手動放行 (`approve`)、取消 (`cancel`)、刪除 (`delete`)、調度開印 (`POST /api/v1/admin/printer/dispatch`) 或急停 (`emergency-stop`)。
-   * 開印前先在 `_print_lock` 互斥鎖內比對訂單的 `profile_id`/`config_hash` 與機台當前設定檔是否一致、再次掃描 G-code，再經 Moonraker 上傳啟動列印。即使後端重啟，Klipper 列印亦不中斷。
+5. **工坊管理後台 (`/admin`)、溫和列印控制與全時攝影機**：
+   * 管理員透過 `ADMIN_TOKEN` 或 Cloudflare Zero Trust Access 進入 `/admin` (`AdminView.vue`)，可依狀態篩選訂單、執行手動放行 (`approve`)、取消 (`cancel`)、刪除 (`delete`)、切換啟用 `.3mf` 設定檔、調整計價公式／免運門檻／優惠碼／商店公告，以及隨時開啟即時攝影機彈窗 (`AdminCameraModal.vue`) 全時監看。
+   * **調度開印 (`POST /api/v1/admin/printer/dispatch`)**：開印前在 `_print_lock` 互斥鎖內比對訂單的 `profile_id`/`config_hash` 與機台當前設定檔是否一致、再次掃描 G-code 安全性，再經 `MoonrakerClient` 上傳啟動列印。
+   * **分級機台控制 (`/api/v1/admin/printer/*`)**：支援 `/pause`（Klipper `PAUSE` 暫停，不重啟韌體）、`/resume`（`RESUME` 續印）、`/cancel`（`CANCEL_PRINT` 溫和終止並退料降溫，正在列印的訂單標記為 `stopped`）、`/emergency-stop`（`M112` 硬體急停）與 `/firmware-restart`（`FIRMWARE_RESTART` 解除 `M112` 鎖死狀態）。
 6. **即時遙測與狀態同步 (SSE)**：
    * `_order_status_sync()` 每 5 秒向 Moonraker 查詢遙測，廣播至 `/api/v1/printer/telemetry/stream`（上限 50 條並行 SSE），並在偵測到作品完工/失敗後自動更新訂單狀態並清理不再被佇列引用的 G-code。
 
@@ -201,7 +212,13 @@ job_id = hashlib.sha256(
 
 ---
 
-## 七、CI/CD 自動部署流程（Oracle Cloud A1 + 樹莓派雙軌）
+## 七、CI/CD 自動化測試與部署流程（GitHub Actions CI + Oracle Cloud A1 + 樹莓派）
+
+### 7.0 GitHub Actions 自動化測試與建置驗證 (`ci.yml`)
+
+透過 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)，每次 `push` 或 `pull_request` 至 `main` 分支時，GitHub 雲端 Runner 會平行執行兩大檢查：
+1. **Backend Tests (`pytest`)**：於 Python 3.12 環境執行 `uv sync --locked --all-groups` 與 `uv run pytest -v`，驗證所有單元測試、多模型排盤、G-code 掃描、`.3mf` 解析与 `services/` 領域模組匯入。
+2. **Frontend Build (`vite build`)**：於 Node.js 22 環境執行 `npm ci` 與 `npm run build`，確保 Vue 3 元件與 Worker 程式碼零語法錯誤。
 
 ### 7.1 Oracle Cloud A1 自動部署（GitHub Actions Self-Hosted Runner）
 

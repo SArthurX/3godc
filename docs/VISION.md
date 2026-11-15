@@ -44,17 +44,17 @@
 
 | 層次 | 技術 | 說明 |
 |------|------|------|
-| **Frontend** | Vue 3 + Vite + Tailwind CSS v4 + Three.js | SPA，STL 3D 預覽器、切片路徑預覽、待機確認頁、即時遙測看板、管理控制台 (`/admin`) |
-| **Backend API** | Python FastAPI + httpx | 非同步 API、OrcaSlicer 切片整合、Moonraker 控制、可插拔金流/物流、SSE 訂單推播 |
-| **Edge Layer** | Cloudflare Workers + R2 + D1 | 前端託管、API 代理、切片快取、G-code 邊緣儲存、訂單 D1 同步與備援 |
-| **Slicer Engine** | Oracle Cloud A1 (ARM64) / Cloud Run + OrcaSlicer CLI | 雲端容器化無頭切片微服務（支援原生 `aarch64` 與 `x86_64`） |
-| **3D Printer** | Moonraker REST API (Klipper) | Ender 3 V3 KE 控制、溫度/進度遙測、檔案上傳與啟動 |
-| **Video Stream** | WebSocket 二進位 JPEG Broadcaster + 快照代理 | 按需拉流、60 秒單次連線 Ticket 防窺探與 OOM 緩衝保護 |
-| **Payment** | 綠界 ECPay AioCheckOut V5（可插拔 Provider）| 線上刷卡（支援 `PAYMENT_PROVIDER=ecpay` 與免金流 `none` 模式）|
+| **Frontend** | Vue 3 + Vite + Tailwind CSS v4 + Three.js | SPA，多模型同盤 3D 預覽器、切片路徑預覽（浮動擺放選單與縮放控制）、待機確認頁、即時遙測看板、管理控制台 (`/admin`) |
+| **Backend API** | Python FastAPI + httpx (PEP 420 領域分層) | 非同步 API、OrcaSlicer 多模型自動排盤 (`--arrange 1`)、Moonraker 多機台控制、動態計價/設定 (`runtime_config`)、可插拔金流/物流、SSE 訂單推播 |
+| **Edge Layer** | Cloudflare Workers + R2 + D1 | 前端託管、API 代理、多檔切片快取、G-code 邊緣同步儲存、訂單 D1 同步與備援 |
+| **Slicer Engine** | Oracle Cloud A1 (ARM64) / Cloud Run + OrcaSlicer CLI | 雲端容器化無頭切片微服務（支援原生 `aarch64` 與 `x86_64`、多檔 `--arrange 1` 與 `profile_id` 參數切換） |
+| **3D Printer** | Moonraker REST API (Klipper) | Ender 3 V3 KE 控制、溫度/進度遙測、暫停 (`PAUSE`)/恢復 (`RESUME`)/終止 (`CANCEL_PRINT`)/急停 (`M112`)/韌體重啟 (`FIRMWARE_RESTART`) |
+| **Video Stream** | WebSocket 二進位 JPEG Broadcaster + 快照代理 | 按需拉流、後台懸浮小窗全時監看、顧客 60 秒單次連線 Ticket 防窺探與 OOM 緩衝保護 |
+| **Payment** | 綠界 ECPay AioCheckOut V5（可插拔 Provider）| 線上刷卡（支援後台動態切換 `ecpay` 與免金流 `none` 模式）|
 | **Logistics** | 綠界 7-11 C2C 電子地圖選店 + 賣貨便 | 線上選店彈窗與門市資訊回傳（自動開立託運單規劃中）|
 | **Admin Auth** | `ADMIN_TOKEN` + Cloudflare Zero Trust JWT | 雙軌管理員驗證（適用瀏覽器 `/admin` 單一登入與 CLI API 操作）|
 | **Email** | Resend API（規劃中）| 事件觸發式通知信 |
-| **CI/CD** | GitHub Actions (OCI Runner) + GitHub Webhook (RPi) | Push 即自動部署至 Oracle Cloud 與樹莓派 |
+| **CI/CD** | GitHub Actions (`ci.yml` + `deploy-oci.yml`) + Webhook | 自動化單元測試、前端建置驗證，以及 Push 自動部署至 Oracle Cloud 與樹莓派 |
 
 ### 網路拓撲與彈性部署模式
 
@@ -152,46 +152,44 @@ flowchart TD
 
 #### 4.1 切片設定檔管理 (3MF Slicer Profiles)
 - **單一 `.3mf` 專案設定檔架構**：取代過去維護數十個分散的 `machine` / `process` / `filament` JSON 與 `datadir` 目錄，直接讀取 OrcaSlicer 匯出的 `.3mf` 專案檔內建之 `Metadata/project_settings.config`（已將機台、工藝、線材完整攤平合併為單一 JSON）。
-- **多設定檔集中管理 (`orca/profiles/`)**：
-  - 目錄下可存放多個 `.3mf` 設定檔（例如 `ke.3mf`、`petg_020.3mf`），由 `active.json`（或環境變數 `ORCA_ACTIVE_PROFILE`）明確指定當前預設 `active_profile_id`。
-  - 自動從 `.3mf` 解析機台名稱 (`printer_model`)、工藝名稱 (`print_settings_id`)、線材名稱與材質 (`filament_type`)、噴嘴與熱床目標溫度 (`nozzle_temperature` / `hot_plate_temp`)、列印範圍 (`printable_area` + `printable_height` → `build_volume`) 以及 8 碼設定特徵雜湊 (`config_hash`)。
+- **多設定檔集中管理與線上熱切換 (`orca/profiles/`)**：
+  - 目錄下可存放多個 `.3mf` 設定檔（例如 `ke.3mf`、`petg_020.3mf`），由 `active.json`、`runtime_config.json` 或環境變數 `ORCA_ACTIVE_PROFILE` 指定當前預設 `active_profile_id`。
+  - 自動從 `.3mf` 解析機台名稱 (`printer_model`)、工藝名稱 (`print_settings_id`)、線材名稱、材質種類 (`filament_type`)、代表色票 (`filament_color`)、廠商 (`filament_vendor`)、標準層高 (`layer_height`)、填充密度 (`sparse_infill_density`)、噴嘴口徑 (`nozzle_diameter`)、噴嘴與熱床目標溫度 (`nozzle_temperature` / `hot_plate_temp`)、列印範圍 (`build_volume`) 以及 8 碼設定特徵雜湊 (`config_hash`)。
+  - 後台 `/admin` 可直接一鍵切換啟用的 `.3mf` 設定檔（`POST /api/v1/admin/slicer/profiles/{profile_id}/activate`），寫入 `runtime_config.json` 與 `active.json`，並透過 `/api/v1/site-config` 同步給 Worker 帶入切片 `profile_id`。
 - **嚴格指定機制（Fail-Fast）**：若請求未帶 `profile_id` 且系統未設定 `active_profile_id`，或指定的 `{profile_id}.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意抓檔案替補。
 
-#### 4.2 硬體與列印機通訊 (Hardware)
-- Moonraker API 位址（HTTP / WebSocket）
-- Webcam 視訊串流與快照 URL
-- 視訊方向調整（垂直翻轉、水平鏡像、旋轉 90°/180°/270°）
+#### 4.2 硬體控制與全時攝影機監看 (Hardware & Camera)
+- **分級列印控制 (`/api/v1/admin/printer/*`)**：除了硬體緊急停止 (`POST /emergency-stop`，執行 `M112` 並觸發 Klipper MCU Shutdown 鎖死)，提供日常安全的 **暫停列印 (`POST /pause`)**、**恢復列印 (`POST /resume`)**、**溫和終止 (`POST /cancel`，執行 `CANCEL_PRINT` 自動降溫並歸位噴頭)**，以及 `M112` 後免 SSH 救回機台的 **韌體重啟 (`POST /firmware-restart`)**。
+- **全時段即時攝影機小視窗 (`AdminCameraModal.vue` + `POST /api/v1/admin/printer/camera/ticket`)**：管理員在 `/admin` 不論機台是否正在列印，皆可隨時開啟攝影機視窗觀看即時串流或快照，並可即時切換畫面垂直翻轉／水平鏡像。
+- **多機台農場擴充規劃**：未來可依 [5.4 節](#54-多機台農場擴展表規劃中) 擴充 `printers` 註冊表與依機台分流派工。
 
-#### 4.3 計價與營運規則 (Pricing)
-- 基礎每克單價 / 特殊線材獨立單價
-- 最低起印費、物流運費
-- STL/3MF 上傳檔案大小上限
+#### 4.3 計價、金流與營運規則熱更新 (`RuntimeConfigStore`)
+- 後台 `/admin` 可直接修改並持久化至 `data/runtime_config.json`（透過 `GET /api/v1/site-config` 即時同步至前台與 Cloudflare Worker）：
+  - 每克單價 (`price_per_gram`)、最低起印費 (`min_print_fee`)、超商運費 (`cvs_shipping_fee`)、賣貨便運費 (`myship_shipping_fee`)、賣貨便工坊處理費 (`myship_craft_fee`) 與滿額免運門檻 (`free_shipping_threshold`)。
+  - 金流模式 (`none` / `ecpay`)、綠界測試/正式環境切換、物流模式 (`mock` / `ecpay`)。
+  - 首頁頂部商店公告 (`announcement`)、客服信箱/電話/營業時間，以及單次上傳大小上限 (`max_upload_size_mb`) 與切片逾時秒數 (`slice_timeout_sec`)。
 
-#### 4.4 切片運算引擎 (Slicer Engine)
-- 切片模式切換：`local_cli` / `remote_cloud` / `mock`
-- 遠端切片伺服器 URL 與金鑰
-- 切片任務超時時間
+### 動態切片安全原則与多模型自動排盤
 
-### 動態切片安全原則
-
-切片請求指定或讀取 `active.json` / `ORCA_ACTIVE_PROFILE` 的 `{profile_id}.3mf` 後，由 `ProfileManager` 從 `.3mf` 提取 `Metadata/project_settings.config`，將 `"from"` 轉換為 `"User"`、`"type"` 設為 `"process"` 並移除 `"inherits"` 後執行無頭切片：
+切片請求讀取當前啟用的 `{profile_id}.3mf` 後，由 `ProfileManager` 提取 `Metadata/project_settings.config`，並自動附帶 `--arrange 1` 由 OrcaSlicer 執行多模型熱床自動排盤（若同盤模型總面積超出單一熱床導致溢出至 `plate_2.gcode`，後端立即攔截並回傳 HTTP 422 `MODEL_OVERSIZE`）：
 ```bash
 OrcaSlicer \
   --datadir "/tmp/run_{req_id}/datadir" \
-  --load-settings "/tmp/run_{req_id}/project_settings.json" \
-  --orient 0 --ensure-on-bed \
-  --slice 0 \
-  --outputdir "/tmp/run_{req_id}/" input.stl
+  --slice 0 --curr-bed-type "High Temp Plate" --enable-support \
+  --orient 0 --ensure-on-bed --arrange 1 \
+  --load-settings "/tmp/run_{req_id}/profile_settings.json" \
+  --outputdir "/tmp/run_{req_id}/" model_0.stl model_1.stl
 ```
 
 若啟用遠端切片微服務（`REMOTE_SLICER_URL`），主後端僅轉發 `profile_id` 與 `orientation`（不允許呼叫端直接注入設定 JSON），確保所有切片皆使用容器與版本庫內建的受信任 `.3mf` 設定檔。
 
-### 前端管理後台 UI
+### 後端服務領域分層架構 (`app/services/` PEP 420 Namespace Packages)
 
-- **已實作 (`/` + `/admin` -> `AdminView.vue`)**：
-  - 支援 **`ADMIN_TOKEN` 登入** 或 **Cloudflare Zero Trust Access JWT 免密碼驗證**。
-  - 提供全部訂單總覽與狀態篩選（`pending_payment` / `queued` / `printing` / `completed` / `payment_failed` / `cancelled`）、搜尋、手動放行 (`approve`)、取消 (`cancel`)、刪除 (`delete`)、開印調度 (`dispatch`)、機台緊急停止 (`emergency-stop`) 以及非敏感環境與金流/計價配置檢視 (`/api/v1/admin/config`)。
-- **未來規劃擴充**：設定檔瀏覽／線上調價／硬體連線測試獨立分頁（`/admin/profiles`、`/admin/hardware`、`/admin/pricing`）。
+為保持程式碼隨功能擴展依然整潔高內聚，後端 `app/services/` 採用 Python 3.3+ 原生 **PEP 420 隱式命名空間套件**（免維護冗餘 `__init__.py`），依領域拆分為四大子資料夾：
+- `app/services/core/`：`admin_auth.py`（雙軌管理員驗證）、`runtime_config.py`（後台動態設定持久化）
+- `app/services/orders/`：`store.py`（訂單狀態機與 SSE 推播）、`coupons.py`（優惠碼核銷與動態清單）
+- `app/services/slicing/`：`slicer.py`（三層快取與 CLI/遠端調度）、`profiles.py`（`.3mf` 規格解析與切換）、`gcode_metadata.py`（G-code 解析與動態計價）、`gcode_utils.py`（G-code 安全掃描）、`stl_utils.py`、`threemf_utils.py`、`printables.py`
+- `app/services/printer/`：`moonraker.py`（Moonraker 客戶端與控制指令）、`camera.py`（WebSocket 影像廣播）、`camera_auth.py`（攝影機權限與一次性 ticket 簽發）、`dispatcher.py`（派工鎖、溫和終止／急停與 G-code 下載）
 
 ---
 
@@ -341,8 +339,21 @@ erDiagram
 | `POST` | `/api/v1/admin/orders/{order_id}/cancel` | 取消尚未開印訂單並清理未引用 G-code |
 | `DELETE` | `/api/v1/admin/orders/{order_id}` | 刪除測試或已終止訂單紀錄 |
 | `POST` | `/api/v1/admin/printer/dispatch` | 開印指定訂單或 FIFO 佇列下一筆 |
+| `POST` | `/api/v1/admin/printer/pause` | 暫停目前列印任務 (`PAUSE`，不重啟韌體) |
+| `POST` | `/api/v1/admin/printer/resume` | 繼續已暫停的列印任務 (`RESUME`) |
+| `POST` | `/api/v1/admin/printer/cancel` | 溫和終止目前列印任務 (`CANCEL_PRINT`，退料降溫、不重啟韌體) |
+| `POST` | `/api/v1/admin/printer/firmware-restart` | 執行 `FIRMWARE_RESTART`（供 `M112` 急停後遠端復歸） |
 | `POST` | `/api/v1/admin/printer/emergency-stop` | 觸發機台緊急停止 (`M112`) |
-| `GET` | `/api/v1/admin/config` | 檢視非敏感系統計價、金流模式、公開 URL 與 Zero Trust 設定狀態 |
+| `POST` | `/api/v1/admin/printer/camera/ticket` | 管理員不限狀態隨時換取 60 秒即時攝影機 WebSocket 連線票券 |
+| `GET` | `/api/v1/admin/slicer/profiles` | 列出所有已安裝 `.3mf` 設定檔與完整材質規格（線材、色票、溫度、層高、成型尺寸） |
+| `POST` | `/api/v1/admin/slicer/profiles/{profile_id}/activate` | 線上切換目前預設啟用之 `.3mf` 切片設定檔（寫入 `runtime_config.json` 與 `active.json`） |
+| `GET/PUT` | `/api/v1/admin/config` | 讀取或熱更新計價公式、免運門檻、金流/物流開關、優惠碼、網站公告、攝影機翻轉與營運限制 |
+
+### 公開網站動態設定端點 (`/api/v1/site-config`，已實作)
+
+| 方法 | 路徑 | 說明 |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/site-config` | 回傳前台即時費率、免運門檻、當前啟用 `.3mf` 材質與成型範圍、攝影機翻轉設定與商店公告 |
 
 ### 金流與物流端點 (`/api/v1/commerce/*`，已實作)
 
@@ -449,11 +460,12 @@ erDiagram
 - [x] 動態 `config_hash` 與 `build_volume` 從 `.3mf` 計算並納入快取雜湊
 - [ ] 建立獨立資料庫模型（PostgreSQL / SQLite SystemSetting）
 
-### Phase 3：後台管理 API 與 Admin 前端
-- [x] 唯讀 `.3mf` Profile 清單查詢 API（由版控與部署維護設定安全）
+### Phase 3：後台管理 API 與 Admin 前端 ✅
+- [x] `.3mf` Profile 清單查詢與線上熱切換 API（自動解析材質、色票、層高、填充率並同步遠端 `orca`）
 - [x] Vue Router `/admin` 控制台 (`AdminView.vue`) 與雙軌認證（`ADMIN_TOKEN` + Zero Trust JWT）
-- [x] 訂單總覽／手動放行／取消／刪除／開印調度／急停與環境檢視介面
-- [ ] 線上動態調價與硬體連線測試獨立分頁
+- [x] 訂單總覽／手動放行／取消／刪除／指定機台開印調度
+- [x] 溫和列印控制（暫停 `PAUSE`／恢復 `RESUME`／終止 `CANCEL_PRINT`／急停 `M112`／韌體重啟 `FIRMWARE_RESTART`）與全時段懸浮攝影機小窗
+- [x] 線上動態調價（含免運門檻、賣貨便費用）、金流切換與商店公告熱更新 (`RuntimeConfigStore` + `/api/v1/site-config`)
 
 ### Phase 4：綠界金流與物流串接
 - [x] 綠界 AioCheckOut V5 刷卡結帳、`CheckMacValue` + 金額驗章與 UTF-8 Webhook 解析
@@ -463,12 +475,13 @@ erDiagram
 
 ### Phase 5：通知、外網部署與上線營運
 - [x] OCI Ampere A1 (`--profile full`) + Cloudflare Workers/R2/D1 線上雲端架構部署
+- [x] GitHub Actions 自動化測試與前端建置驗證流水線 (`ci.yml`)
 - [ ] Resend Email 通知自動化
 
-### Phase 6：多機台農場調度
-- [ ] 機台註冊與動態派工排程
-- [ ] 材質/色彩管理與線材料捲追蹤
-- [ ] 會員體系與個人作品展示櫃
+### Phase 6：多機台農場與進階排盤
+- [x] 多模型同時上傳、份數調整與 OrcaSlicer `--arrange 1` 自動排盤
+- [ ] 多機台節點註冊與動態派工排程 (`printers` / `print_jobs`)
+- [ ] 線材料捲餘量追蹤與會員作品展示櫃
 
 ---
 
