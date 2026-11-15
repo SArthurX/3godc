@@ -20,6 +20,7 @@ class CheckoutSessionResult:
     tracking_url: str
     status: str
     total_price: int
+    merchant_trade_no: str = ""
     checkout_url: str = ""
     form_fields: dict[str, str] = field(default_factory=dict)
     raw_order: dict[str, Any] = field(default_factory=dict)
@@ -27,11 +28,13 @@ class CheckoutSessionResult:
 
 @dataclass
 class WebhookVerifyResult:
-    """金流背景回呼 (Webhook / ReturnURL) 驗證結果。"""
+    """金流背景回呼 (Webhook / ReturnURL / 主動查單) 驗證結果。"""
     is_valid: bool
     is_paid: bool
+    is_pending: bool = False
     order_id: str = ""
     trade_no: str = ""
+    merchant_trade_no: str = ""
     paid_amount: int = 0
     payment_type: str = ""
     response_body: str = "1|OK"
@@ -57,6 +60,14 @@ class PaymentGateway(ABC):
     @abstractmethod
     def verify_webhook(self, payload: dict[str, Any]) -> WebhookVerifyResult:
         """驗證金流商背景回呼簽章 (如 CheckMacValue) 並解析付款結果。"""
+        raise NotImplementedError
+
+    async def query_trade_info(
+        self,
+        merchant_trade_no: str,
+        order_id: str = "",
+    ) -> WebhookVerifyResult:
+        """向金流商主動查詢單筆交易結果（選填實作，供漏接 Webhook 時補單）。"""
         raise NotImplementedError
 
 

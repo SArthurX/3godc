@@ -6,8 +6,6 @@ export const pricingInfo = reactive({
   minPrintFee: 80, // 最低起印費 (NT$)
   shippingFee: 60, // 店到店標準運費 (NT$)
   cvsShippingFee: 60,
-  myshipShippingFee: 38,
-  myshipCraftFee: 20,
   freeShippingThreshold: 0, // 滿額免運門檻 (0 = 不啟用)
   material: '',
 })
@@ -60,15 +58,14 @@ export const siteMeta = reactive({
   sliceTimeoutSec: 120,
 })
 
-export function calculateOrderShipping(materialCost, shippingMethod = 'cvs') {
-  const isMyship = shippingMethod === 'myship'
-  const baseShip = isMyship ? pricingInfo.myshipShippingFee : pricingInfo.cvsShippingFee
+export function calculateOrderShipping(materialCost) {
+  const baseShip = pricingInfo.cvsShippingFee
   const threshold = Number(pricingInfo.freeShippingThreshold || 0)
   const freeShippingApplied = threshold > 0 && Number(materialCost || 0) >= threshold
   return {
     shippingFee: freeShippingApplied ? 0 : baseShip,
     baseShippingFee: baseShip,
-    craftHandlingFee: isMyship ? pricingInfo.myshipCraftFee : 0,
+    craftHandlingFee: 0,
     freeShippingApplied,
   }
 }
@@ -100,8 +97,6 @@ export function applySiteConfigPayload(data) {
       pricingInfo.cvsShippingFee = Number(cvs)
       pricingInfo.shippingFee = Number(cvs)
     }
-    if (Number.isFinite(Number(p.myship_shipping_fee))) pricingInfo.myshipShippingFee = Number(p.myship_shipping_fee)
-    if (Number.isFinite(Number(p.myship_craft_fee))) pricingInfo.myshipCraftFee = Number(p.myship_craft_fee)
     if (Number.isFinite(Number(p.free_shipping_threshold))) {
       pricingInfo.freeShippingThreshold = Number(p.free_shipping_threshold)
     }

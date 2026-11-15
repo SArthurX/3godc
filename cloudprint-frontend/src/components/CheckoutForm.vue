@@ -1,6 +1,6 @@
 <script setup>
-import { ref, reactive, computed, watch } from 'vue'
-import { pricingInfo } from '../composables/useSiteConfig.js'
+import { ref, reactive, computed } from 'vue'
+import { commerceConfig, contactInfo, pricingInfo } from '../composables/useSiteConfig.js'
 
 const props = defineProps({
   selectedStore: {
@@ -9,123 +9,78 @@ const props = defineProps({
   },
   initialValues: {
     type: Object,
-    default: () => ({ name: '', phone: '', email: '', myshipOrderId: '' }),
+    default: () => ({ name: '', phone: '', email: '' }),
   },
   devMode: {
     type: Boolean,
     default: false,
   },
-  currentShippingMethod: {
-    type: String,
-    default: 'myship', // 'myship' | 'cvs'
-  },
 })
 
-const emit = defineEmits(['submit', 'update:shippingMethod'])
-
-// 運送方式切換：'myship' (賣貨便，運費 $38+處理費 $20) | 'cvs' (店到店，運費 $60)
-const shippingMethod = ref(props.currentShippingMethod)
-
-watch(() => props.currentShippingMethod, (newVal) => {
-  shippingMethod.value = newVal
-})
-
-function setShippingMethod(method) {
-  shippingMethod.value = method
-  emit('update:shippingMethod', method)
-}
+const emit = defineEmits(['submit'])
 
 // 表單輸入值
 const name = ref(props.initialValues.name || '')
 const phone = ref(props.initialValues.phone || '')
 const email = ref(props.initialValues.email || '')
-const myshipOrderId = ref(props.initialValues.myshipOrderId || '')
 const combineNotes = ref('')
+const showTermsModal = ref(false)
 
 const touched = reactive({
   name: false,
   phone: false,
   email: false,
-  myshipOrderId: false,
 })
 
-// ── 欄位驗證邏輯 ──────────────────────────────
+// ── 欄位驗證邏輯 (統一採用 7-11 店到店) ─────────────────
 const errors = computed(() => {
   const errs = {}
 
-  // 模式一：賣貨便
-  if (shippingMethod.value === 'myship') {
-    const cleanMyship = myshipOrderId.value.trim()
-    if (!cleanMyship) {
-      errs.myshipOrderId = '請填寫 7-11 賣貨便訂單編號（便於系統勾稽與核對 Email 通知）'
-    }
-
-    const cleanEmail = email.value.trim()
-    if (!cleanEmail) {
-      errs.email = '請填寫電子郵件（核對賣貨便成立通知）'
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      errs.email = '請填寫正確格式的電子郵件'
-    }
+  if (!name.value.trim()) {
+    errs.name = '請填寫收件人真實姓名'
   }
 
-  // 模式二：店到店
-  if (shippingMethod.value === 'cvs') {
-    if (!name.value.trim()) {
-      errs.name = '請填寫收件人真實姓名'
-    }
+  const cleanPhone = phone.value.trim()
+  if (!cleanPhone) {
+    errs.phone = '請填寫聯絡電話'
+  } else if (!/^09\d{8}$/.test(cleanPhone)) {
+    errs.phone = '電話格式需為 09 開頭之 10 碼數字（例：0912345678）'
+  }
 
-    const cleanPhone = phone.value.trim()
-    if (!cleanPhone) {
-      errs.phone = '請填寫聯絡電話'
-    } else if (!/^09\d{8}$/.test(cleanPhone)) {
-      errs.phone = '電話格式需為 09 開頭之 10 碼數字（例：0912345678）'
-    }
-
-    const cleanEmail = email.value.trim()
-    if (!cleanEmail) {
-      errs.email = '請填寫電子郵件'
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      errs.email = '請填寫正確格式的電子郵件'
-    }
+  const cleanEmail = email.value.trim()
+  if (!cleanEmail) {
+    errs.email = '請填寫電子郵件（接收訂單狀態與付款通知）'
+  } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    errs.email = '請填寫正確格式的電子郵件'
   }
 
   return errs
 })
 
-// 門市是否已選取 (僅店到店模式需要)
-const hasStore = computed(() => {
-  if (shippingMethod.value === 'myship') return true
-  return !!(props.selectedStore && props.selectedStore.storeId)
-})
+const hasStore = computed(() => !!(props.selectedStore && props.selectedStore.storeId))
 
-// 全表單驗證狀態
-const isFormValid = computed(() => {
-  if (shippingMethod.value === 'myship') {
-    return !errors.value.myshipOrderId && !errors.value.email
-  }
+const isFormValid = computed(() => (
+  !errors.value.name &&
+  !errors.value.phone &&
+  !errors.value.email &&
+  hasStore.value
+))
 
-  return (
-    !errors.value.name &&
-    !errors.value.phone &&
-    !errors.value.email &&
-    hasStore.value
-  )
-})
+const isEcpay = computed(() => commerceConfig.paymentProvider === 'ecpay')
+const brandName = computed(() => contactInfo.brandName || 'CloudPrint 雲端列印工坊')
 
 function handleSubmit() {
   touched.name = true
   touched.phone = true
   touched.email = true
-  touched.myshipOrderId = true
 
   if (!isFormValid.value) return
 
   emit('submit', {
-    shippingMethod: shippingMethod.value,
+    shippingMethod: 'cvs',
     name: name.value.trim(),
     phone: phone.value.trim(),
     email: email.value.trim(),
-    myshipOrderId: myshipOrderId.value.trim(),
     combineNotes: combineNotes.value.trim(),
     storeId: props.selectedStore?.storeId || '',
     storeName: props.selectedStore?.storeName || '',
@@ -136,156 +91,29 @@ function handleSubmit() {
 
 <template>
   <form @submit.prevent="handleSubmit" class="space-y-6 font-body" novalidate>
-    <!-- ── 運送模式切換 Tab ────────────────────────── -->
-    <div class="space-y-2">
-      <label class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-1">
-        選擇寄送與取貨管道 <span class="text-terracotta">*</span>
-      </label>
-
-      <div class="grid grid-cols-2 gap-3">
-        <!-- Tab 1: 賣貨便模式 -->
-        <button
-          type="button"
-          @click="setShippingMethod('myship')"
-          class="relative text-left p-3.5 rounded border transition-all duration-300 cursor-pointer flex flex-col justify-between"
-          :class="shippingMethod === 'myship'
-            ? 'border-terracotta bg-cream shadow-xs ring-1 ring-terracotta/30'
-            : 'border-clay bg-linen/60 hover:bg-cream text-warm-gray'"
-        >
-          <div class="flex items-center justify-between w-full mb-1">
-            <span class="text-xs font-medium" :class="shippingMethod === 'myship' ? 'text-charcoal' : 'text-warm-gray'">
-              7-11 賣貨便下單
-            </span>
-            <span class="text-[10px] px-1.5 py-0.5 rounded font-mono" :class="shippingMethod === 'myship' ? 'bg-terracotta text-cream' : 'bg-clay/50 text-stone'">
-              推薦
-            </span>
-          </div>
-          <p class="text-[11px] text-light-gray leading-tight">
-            運費 ${{ pricingInfo.myshipShippingFee }} + 處理費 ${{ pricingInfo.myshipCraftFee }} · 可多件合併
-          </p>
-        </button>
-
-        <!-- Tab 2: 一般店到店模式 -->
-        <button
-          type="button"
-          @click="setShippingMethod('cvs')"
-          class="relative text-left p-3.5 rounded border transition-all duration-300 cursor-pointer flex flex-col justify-between"
-          :class="shippingMethod === 'cvs'
-            ? 'border-terracotta bg-cream shadow-xs ring-1 ring-terracotta/30'
-            : 'border-clay bg-linen/60 hover:bg-cream text-warm-gray'"
-        >
-          <div class="flex items-center justify-between w-full mb-1">
-            <span class="text-xs font-medium" :class="shippingMethod === 'cvs' ? 'text-charcoal' : 'text-warm-gray'">
-              7-11 店到店直寄
-            </span>
-            <span class="text-[10px] px-1.5 py-0.5 rounded font-mono bg-clay/50 text-stone">
-              常溫
-            </span>
-          </div>
-          <p class="text-[11px] text-light-gray leading-tight">
-            直接填寫門市 · 運費 ${{ pricingInfo.cvsShippingFee }}
-          </p>
-        </button>
-      </div>
-    </div>
-
-    <!-- ════════════════════════════════════════════════════ -->
-    <!-- 模式一：7-11 賣貨便表單區塊                        -->
-    <!-- ════════════════════════════════════════════════════ -->
-    <div v-if="shippingMethod === 'myship'" class="space-y-5 animate-fade-in">
-      <!-- 賣貨便下單專屬引導卡片 -->
-      <div class="p-4 rounded-lg bg-cream/90 border border-clay/80 space-y-3">
-        <div class="flex items-start gap-2.5">
-          <span class="w-5 h-5 rounded-full bg-terracotta text-cream text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-            1
+    <!-- ── 單一配送方式說明卡 (7-11 店到店) ──────────────── -->
+    <div class="p-3.5 rounded border border-clay/80 bg-cream/80 flex items-center justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-medium text-charcoal">7-11 店到店純取貨</span>
+          <span class="text-[10px] px-1.5 py-0.5 rounded bg-terracotta/10 text-terracotta font-mono">
+            {{ isEcpay ? '綠界線上信用卡一次付清' : '線上下單' }}
           </span>
-          <div class="text-xs leading-relaxed">
-            <p class="font-medium text-charcoal mb-0.5">點擊前往 7-11 賣貨便專屬賣場建立訂單：</p>
-            <p class="text-warm-gray text-[11px]">
-              賣貨便收取 {{ pricingInfo.myshipShippingFee }} 元運費 + {{ pricingInfo.myshipCraftFee }} 元人工處理費。完成後您將取得一組「賣貨便訂單編號」。
-            </p>
-          </div>
         </div>
-
-        <a
-          href="https://myship.7-11.com.tw/cart/confirm/GM2610248501710"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="inline-flex items-center justify-center gap-2 w-full py-2.5 px-4 rounded bg-charcoal text-cream hover:bg-black transition-colors text-xs font-medium tracking-wider shadow-xs"
-        >
-          <span>開啟 7-11 賣貨便下單連結 (GM2610248501710)</span>
-          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
-          </svg>
-        </a>
-      </div>
-
-      <!-- 回填賣貨便訂單編號 -->
-      <div>
-        <label for="myship-order-id" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2">
-          賣貨便訂單編號 (Order ID) <span class="text-terracotta">*</span>
-        </label>
-        <input
-          id="myship-order-id"
-          v-model="myshipOrderId"
-          type="text"
-          placeholder="例：GM2610248501710 或 12 碼編號"
-          @blur="touched.myshipOrderId = true"
-          class="w-full border rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta focus:ring-1 focus:ring-terracotta/20 transition-all text-sm font-mono tracking-wider"
-          :class="touched.myshipOrderId && errors.myshipOrderId ? 'border-rose' : 'border-clay'"
-        />
-        <p
-          v-if="touched.myshipOrderId && errors.myshipOrderId"
-          class="mt-1.5 text-xs text-rose font-light flex items-center gap-1"
-        >
-          <span>{{ errors.myshipOrderId }}</span>
-        </p>
-        <p class="mt-1 text-[11px] text-light-gray font-light">
-          ✦ 若一次印多件作品，填寫相同編號即可為您裝箱合併寄出。
+        <p class="text-[11px] text-warm-gray font-light mt-1 leading-relaxed">
+          {{ isEcpay
+            ? '付款完成後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市純取貨（請攜帶證件領取）。'
+            : '送出訂單後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市純取貨。' }}
         </p>
       </div>
-
-      <!-- 電子郵件 (核對賣貨便成立通知信) -->
-      <div>
-        <label for="myship-email" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2">
-          通知 Email (核對賣貨便下單信箱) <span class="text-terracotta">*</span>
-        </label>
-        <input
-          id="myship-email"
-          v-model="email"
-          type="email"
-          placeholder="例：yourname@example.com"
-          @blur="touched.email = true"
-          class="w-full border rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta focus:ring-1 focus:ring-terracotta/20 transition-all text-sm font-light"
-          :class="touched.email && errors.email ? 'border-rose' : 'border-clay'"
-        />
-        <p
-          v-if="touched.email && errors.email"
-          class="mt-1.5 text-xs text-rose font-light flex items-center gap-1"
-        >
-          <span>{{ errors.email }}</span>
-        </p>
-      </div>
-
-      <!-- 合併備註 -->
-      <div>
-        <label for="combine-notes" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2">
-          合併寄送備註（可選）
-        </label>
-        <input
-          id="combine-notes"
-          v-model="combineNotes"
-          type="text"
-          placeholder="例：與剛才的 Phone Stand 合併裝箱"
-          class="w-full border border-clay rounded px-4 py-2.5 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta text-xs font-light"
-        />
+      <div class="text-right shrink-0">
+        <span class="text-[10px] uppercase tracking-wider text-stone block">運費</span>
+        <span class="text-sm font-mono font-medium text-charcoal">NT$ {{ pricingInfo.cvsShippingFee }}</span>
       </div>
     </div>
 
-    <!-- ════════════════════════════════════════════════════ -->
-    <!-- 模式二：7-11 店到店直寄表單區塊                     -->
-    <!-- ════════════════════════════════════════════════════ -->
-    <div v-else class="space-y-5 animate-fade-in">
+    <!-- ── 7-11 店到店取貨人與門市表單 ─────────────────── -->
+    <div class="space-y-5">
       <!-- 收件人姓名 -->
       <div>
         <label for="recipient-name" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2">
@@ -295,7 +123,7 @@ function handleSubmit() {
           id="recipient-name"
           v-model="name"
           type="text"
-          placeholder="例：林工藝"
+          placeholder="請填寫與證件相符之中文姓名（門市取貨核對用）"
           autocomplete="name"
           @blur="touched.name = true"
           class="w-full border rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta focus:ring-1 focus:ring-terracotta/20 transition-all text-sm font-light"
@@ -316,7 +144,7 @@ function handleSubmit() {
           v-model="phone"
           type="tel"
           maxlength="10"
-          placeholder="例：0912345678"
+          placeholder="例：0912345678（到店簡訊通知）"
           autocomplete="tel"
           @blur="touched.phone = true"
           class="w-full border rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta focus:ring-1 focus:ring-terracotta/20 transition-all text-sm font-light tracking-wide"
@@ -361,6 +189,21 @@ function handleSubmit() {
           <span>請點選按鈕選擇 7-11 取件門市</span>
         </p>
       </div>
+
+      <!-- 訂單備註 -->
+      <div>
+        <label for="combine-notes" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-1.5">
+          訂單備註（選填）
+        </label>
+        <input
+          id="combine-notes"
+          v-model="combineNotes"
+          type="text"
+          maxlength="120"
+          placeholder="例：需與前單合併寄送／特殊包裝注意事項"
+          class="w-full border border-clay rounded px-4 py-2.5 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta text-xs font-light"
+        />
+      </div>
     </div>
 
     <!-- ── 結帳確認付款按鈕 ────────────────────────── -->
@@ -373,16 +216,87 @@ function handleSubmit() {
           ? 'bg-terracotta text-cream hover:bg-copper cursor-pointer shadow-sm active:scale-[0.99]'
           : 'bg-clay/60 text-light-gray cursor-not-allowed opacity-60'"
       >
-        <span v-if="shippingMethod === 'myship'">送出賣貨便訂單並付款</span>
-        <span v-else>確認付款</span>
+        <span>{{ isEcpay ? '前往綠界信用卡付款' : '確認送出訂單' }}</span>
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
           <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
         </svg>
       </button>
 
       <p class="text-center text-[11px] text-light-gray tracking-wide mt-3 font-light">
-        按下送出即代表您已閱讀並同意 CloudPrint 工藝代印服務條款
+        按下送出即代表您已閱讀並同意
+        <button
+          type="button"
+          @click="showTermsModal = true"
+          class="underline text-warm-gray hover:text-terracotta cursor-pointer transition-colors"
+        >
+          {{ brandName }} 服務條款與退換貨須知
+        </button>
       </p>
+    </div>
+
+    <!-- ── 服務條款與退換貨政策彈窗（金流審查必要揭露） ────────── -->
+    <div
+      v-if="showTermsModal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-charcoal/50 backdrop-blur-[2px] p-4"
+      @click.self="showTermsModal = false"
+    >
+      <div class="bg-linen border border-clay rounded-xl max-w-lg w-full max-h-[82vh] flex flex-col shadow-xl">
+        <div class="px-5 py-4 border-b border-clay flex items-center justify-between">
+          <h3 class="font-heading text-base text-charcoal font-medium">
+            {{ brandName }} 服務條款與退換貨須知
+          </h3>
+          <button
+            type="button"
+            @click="showTermsModal = false"
+            class="text-xs text-warm-gray hover:text-charcoal cursor-pointer px-2 py-1"
+          >
+            關閉 ✕
+          </button>
+        </div>
+
+        <div class="p-5 overflow-y-auto text-xs text-charcoal/90 leading-relaxed space-y-3.5 font-light">
+          <div>
+            <h4 class="font-medium text-charcoal mb-1">1. 客製化製造與七天鑑賞期排除說明</h4>
+            <p>
+              本服務屬依消費者提供之 3D 模型檔案（STL / 3MF）所進行之客製化積層製造給付，依《通訊交易解除權合理例外情事適用準則》第 2 條第 2 款規定，經付款確認排程列印後，除商品本身瑕疵或運送損壞外，不適用七日無條件退貨解除權。
+            </p>
+          </div>
+          <div>
+            <h4 class="font-medium text-charcoal mb-1">2. 線上付款與取消退款規定</h4>
+            <p>
+              信用卡交易委託綠界科技（ECPay）SSL 安全收銀台處理。於機台尚未正式開印前，若因模型檢核失敗或您主動來信取消訂單，我們將辦理免費重新報價或全額刷退；若已開始列印耗材成型，恕無法因個人因素取消退款。
+            </p>
+          </div>
+          <div>
+            <h4 class="font-medium text-charcoal mb-1">3. 瑕疵補印與配送責任</h4>
+            <p>
+              出貨前均經過外觀與尺寸檢查。若您收件時發現列印嚴重斷層、缺件或運輸破損，請於取貨後 48 小時內拍照並聯繫客服，經確認後將免費為您重新列印補寄或辦理退款。
+            </p>
+          </div>
+          <div>
+            <h4 class="font-medium text-charcoal mb-1">4. 7-11 店到店純取貨須知</h4>
+            <p>
+              請務必填寫與身分證件相符之真實姓名及 09 開頭手機門號，貨到門市後需攜帶證件純取貨（不需於門市再付款）。逾期未領遭退回之再次寄送運費需由買方自行負擔。
+            </p>
+          </div>
+          <div>
+            <h4 class="font-medium text-charcoal mb-1">5. 隱私權與模型保密</h4>
+            <p>
+              您上傳之 3D 模型與個人聯絡資訊僅供本次切片計價、列印排程及物流寄送使用，不會對外公開或轉作他用；客服信箱：{{ contactInfo.supportEmail || '請見網站聯絡方式' }}。
+            </p>
+          </div>
+        </div>
+
+        <div class="px-5 py-3 border-t border-clay flex justify-end bg-cream/60 rounded-b-xl">
+          <button
+            type="button"
+            @click="showTermsModal = false"
+            class="px-4 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs cursor-pointer"
+          >
+            我已閱讀並了解
+          </button>
+        </div>
+      </div>
     </div>
   </form>
 </template>

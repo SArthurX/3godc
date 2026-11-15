@@ -1,6 +1,6 @@
 # CloudPrint (3godc)
 
-3D 列印自動化租借與日常美學工藝代印平台。
+3D 列印自動化租借與日常美學雲端列印平台。
 
 以日系溫潤選物工藝風（Japanese Atelier & Ceramic Craft）為美學核心，結合現代雲原生邊緣運算（Cloudflare Workers + R2 + D1）、Oracle Cloud A1 (ARM64) 全棧雲端主後端與無頭 OrcaSlicer 切片微服務，以及 Klipper/Moonraker 跨網安全硬體控制。
 

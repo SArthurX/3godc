@@ -103,7 +103,7 @@ async function routeRequest(request, env, ctx) {
       (request.method === 'GET' || (request.method === 'POST' && url.pathname === '/api/v1/orders/lookup')) &&
       env.DB
     ) {
-      const resp = await handleOrderQuery(request, url, env)
+      const resp = await handleOrderQuery(request, url, env, ctx)
       if (resp) return resp
     }
 

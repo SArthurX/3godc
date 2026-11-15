@@ -11,9 +11,11 @@ from datetime import datetime, timezone, timedelta
 import hashlib
 import logging
 import secrets
+import time
 import urllib.parse
 from typing import Any
 
+import httpx
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.commerce.base import (
@@ -55,6 +57,8 @@ _STAGE_PAYMENT_HASH_KEY = "pwFHCqoQZGmho4w6"
 _STAGE_PAYMENT_HASH_IV = "EkRm7iFT261dpevs"
 _STAGE_PAYMENT_ACTION_URL = "https://payment-stage.ecpay.com.tw/Cashier/AioCheckOut/V5"
 _PROD_PAYMENT_ACTION_URL = "https://payment.ecpay.com.tw/Cashier/AioCheckOut/V5"
+_STAGE_QUERY_TRADE_URL = "https://payment-stage.ecpay.com.tw/Cashier/QueryTradeInfo/V5"
+_PROD_QUERY_TRADE_URL = "https://payment.ecpay.com.tw/Cashier/QueryTradeInfo/V5"
 
 # 綠界物流 C2C 測試特店
 _STAGE_LOGISTICS_MERCHANT_ID = "2000933"
@@ -182,9 +186,104 @@ class ECPayPaymentGateway(PaymentGateway):
             tracking_url=f"/order/{order_id}#token={access_token}",
             status=str(order_record.get("status") or "pending_payment"),
             total_price=total_price,
+            merchant_trade_no=merchant_trade_no,
             checkout_url=action_url,
             form_fields=fields,
             raw_order=order_record,
+        )
+
+    def _query_url(self) -> str:
+        _, _, _, action_url = self._get_credentials()
+        return _STAGE_QUERY_TRADE_URL if action_url == _STAGE_PAYMENT_ACTION_URL else _PROD_QUERY_TRADE_URL
+
+    async def query_trade_info(
+        self,
+        merchant_trade_no: str,
+        order_id: str = "",
+    ) -> WebhookVerifyResult:
+        """向綠界 QueryTradeInfo/V5 主動查詢單筆交易結果並驗證 CheckMacValue。"""
+        merchant_id, hash_key, hash_iv, _ = self._get_credentials()
+        query_params: dict[str, str] = {
+            "MerchantID": merchant_id,
+            "MerchantTradeNo": merchant_trade_no,
+            "TimeStamp": str(int(time.time())),
+            "PlatformID": "",
+        }
+        query_params["CheckMacValue"] = compute_check_mac_value(query_params, hash_key, hash_iv, encrypt_type=1)
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(self._query_url(), data=query_params)
+            resp.raise_for_status()
+
+        parsed = dict(
+            urllib.parse.parse_qsl(
+                resp.text,
+                keep_blank_values=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        )
+        received_mac = str(parsed.get("CheckMacValue") or "").strip().upper()
+        if not received_mac:
+            return WebhookVerifyResult(
+                is_valid=False,
+                is_paid=False,
+                order_id=order_id,
+                merchant_trade_no=merchant_trade_no,
+                error_message=parsed.get("RtnMsg") or "綠界查詢回應缺少 CheckMacValue",
+            )
+
+        expected_mac = compute_check_mac_value(parsed, hash_key, hash_iv, encrypt_type=1)
+        if not secrets.compare_digest(received_mac.encode("utf-8"), expected_mac.encode("utf-8")):
+            return WebhookVerifyResult(
+                is_valid=False,
+                is_paid=False,
+                order_id=order_id,
+                merchant_trade_no=merchant_trade_no,
+                error_message="綠界查詢回應 CheckMacValue 驗證失敗",
+            )
+
+        trade_status = str(parsed.get("TradeStatus") or "").strip()
+        trade_no = str(parsed.get("TradeNo") or merchant_trade_no).strip()
+        payment_type = str(parsed.get("PaymentType") or "").strip()
+        resolved_oid = str(parsed.get("CustomField1") or order_id).strip()
+        try:
+            paid_amount = int(parsed.get("TradeAmt") or 0)
+        except (ValueError, TypeError):
+            paid_amount = 0
+
+        if trade_status == "1":
+            return WebhookVerifyResult(
+                is_valid=True,
+                is_paid=True,
+                order_id=resolved_oid,
+                trade_no=trade_no,
+                merchant_trade_no=merchant_trade_no,
+                paid_amount=paid_amount,
+                payment_type=payment_type,
+            )
+        if trade_status == "0":
+            return WebhookVerifyResult(
+                is_valid=True,
+                is_paid=False,
+                is_pending=True,
+                order_id=resolved_oid,
+                trade_no=trade_no,
+                merchant_trade_no=merchant_trade_no,
+                paid_amount=paid_amount,
+                payment_type=payment_type,
+                error_message="綠界回報此筆交易尚未付款",
+            )
+        return WebhookVerifyResult(
+            is_valid=True,
+            is_paid=False,
+            is_pending=False,
+            order_id=resolved_oid,
+            trade_no=trade_no,
+            merchant_trade_no=merchant_trade_no,
+            paid_amount=paid_amount,
+            payment_type=payment_type,
+            error_message=f"交易未成立或付款失敗 (TradeStatus={trade_status or 'unknown'})",
         )
 
     def verify_webhook(self, payload: dict[str, Any]) -> WebhookVerifyResult:
@@ -226,7 +325,8 @@ class ECPayPaymentGateway(PaymentGateway):
             )
 
         order_id = str(payload.get("CustomField1") or "").strip()
-        trade_no = str(payload.get("TradeNo") or payload.get("MerchantTradeNo") or "").strip()
+        merchant_trade_no = str(payload.get("MerchantTradeNo") or "").strip()
+        trade_no = str(payload.get("TradeNo") or merchant_trade_no).strip()
         rtn_code = str(payload.get("RtnCode") or "").strip()
         payment_type = str(payload.get("PaymentType") or "").strip()
         try:
@@ -241,8 +341,10 @@ class ECPayPaymentGateway(PaymentGateway):
             return WebhookVerifyResult(
                 is_valid=True,
                 is_paid=False,
+                is_pending=True,
                 order_id=order_id,
                 trade_no=trade_no,
+                merchant_trade_no=merchant_trade_no,
                 paid_amount=paid_amount,
                 payment_type=payment_type,
                 response_body="1|OK",
@@ -254,6 +356,7 @@ class ECPayPaymentGateway(PaymentGateway):
             is_paid=is_paid,
             order_id=order_id,
             trade_no=trade_no,
+            merchant_trade_no=merchant_trade_no,
             paid_amount=paid_amount,
             payment_type=payment_type,
             response_body="1|OK",

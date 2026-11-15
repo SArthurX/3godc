@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import urllib.parse
 import zipfile
 
 # 確保直接執行 `python3 tests/test_smoke.py` 時可找到 `app` 套件
@@ -27,9 +28,13 @@ from fastapi.testclient import TestClient
 
 from app.api.v1 import admin as admin_router_mod
 from app.api.v1 import printer as printer_router_mod
+from app.commerce import router as commerce_router_mod
+from app.commerce.providers import ecpay as ecpay_mod
 from app.config import settings
 from app.main import app
 from app.services.core import runtime_config as runtime_config_mod
+from app.services.orders import store as order_store_mod
+from app.services.orders.store import LocalOrderStore
 from app.services.printer import camera_auth, dispatcher as print_dispatcher
 from app.services.printer.moonraker import PrinterState, PrinterTelemetry
 from app.services.slicing import gcode_metadata, profiles as slicer_profiles, slicer
@@ -184,8 +189,6 @@ class TestRuntimeConfigStore(unittest.TestCase):
                         "price_per_gram": 4,
                         "min_print_fee": 100,
                         "cvs_shipping_fee": 60,
-                        "myship_shipping_fee": 38,
-                        "myship_craft_fee": 20,
                         "free_shipping_threshold": 300,
                     },
                     "coupons": [
@@ -198,6 +201,8 @@ class TestRuntimeConfigStore(unittest.TestCase):
             self.assertEqual(reloaded.get_active_profile_id(), "petg_pro")
             self.assertEqual(reloaded.get_pricing()["price_per_gram"], 4)
             self.assertEqual(reloaded.get_pricing()["free_shipping_threshold"], 300)
+            self.assertNotIn("myship_shipping_fee", reloaded.get_pricing())
+            self.assertNotIn("myship_craft_fee", reloaded.get_pricing())
             coupons = reloaded.get_coupons()
             self.assertEqual(len(coupons), 1)
             self.assertEqual(coupons[0]["code"], "TEST50")
@@ -367,6 +372,352 @@ class TestAdminProfileUploadAndDefaults(unittest.TestCase):
                 )
                 self.assertEqual(del_old.status_code, 200)
                 self.assertFalse((custom_dir / "custom_245.3mf").exists())
+
+
+class TestECPayCreditFlow(unittest.TestCase):
+    """驗證綠界 Credit 單一物流（7-11 店到店）完整結帳、重新付款、Webhook 核銷與主動對帳。"""
+
+    def _build_webhook_payload(self, params: dict) -> bytes:
+        signed = dict(params)
+        signed["CheckMacValue"] = ecpay_mod.compute_check_mac_value(
+            signed,
+            ecpay_mod._STAGE_PAYMENT_HASH_KEY,
+            ecpay_mod._STAGE_PAYMENT_HASH_IV,
+            encrypt_type=1,
+        )
+        return urllib.parse.urlencode(signed).encode("utf-8")
+
+    def test_check_mac_value_and_utf8_signature(self) -> None:
+        params = {
+            "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+            "MerchantTradeNo": "CP20261116TEST001",
+            "RtnCode": "1",
+            "RtnMsg": "付款成功",
+            "TradeAmt": "140",
+            "TradeNo": "26111600001234",
+        }
+        mac1 = ecpay_mod.compute_check_mac_value(
+            params,
+            ecpay_mod._STAGE_PAYMENT_HASH_KEY,
+            ecpay_mod._STAGE_PAYMENT_HASH_IV,
+            encrypt_type=1,
+        )
+        mac2 = ecpay_mod.compute_check_mac_value(
+            dict(reversed(list(params.items()))),
+            ecpay_mod._STAGE_PAYMENT_HASH_KEY,
+            ecpay_mod._STAGE_PAYMENT_HASH_IV,
+            encrypt_type=1,
+        )
+        self.assertEqual(mac1, mac2)
+        self.assertEqual(len(mac1), 64)
+
+    def test_checkout_repay_webhook_and_sync_payment(self) -> None:
+        client = TestClient(app)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            out_dir = tmp_path / "output"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            gcode_name = "a1b2c3d4e5f6.gcode"
+            gcode_path = out_dir / gcode_name
+            gcode_path.write_text(
+                "G28\nG1 X10 Y10 F1200\n"
+                "; filament used [g] = 25.0\n"
+                "; estimated printing time (normal mode) = 1h 0m 0s\n",
+                encoding="utf-8",
+            )
+
+            cfg_store = RuntimeConfigStore(file_path=tmp_path / "runtime_config.json")
+            cfg_store.update(
+                {
+                    "pricing": {
+                        "price_per_gram": 3,
+                        "min_print_fee": 80,
+                        "cvs_shipping_fee": 60,
+                        "free_shipping_threshold": 0,
+                    },
+                    "commerce": {
+                        "payment_provider": "ecpay",
+                        "logistics_provider": "mock",
+                        "ecpay_test_mode": True,
+                        "ecpay_payment_methods": "Credit",
+                    },
+                }
+            )
+            with (
+                mock.patch.object(order_store_mod, "DATA_DIR", tmp_path),
+                mock.patch.object(order_store_mod, "ORDERS_FILE", tmp_path / "orders.json"),
+            ):
+                orders_store = LocalOrderStore()
+
+            with (
+                mock.patch.object(order_store_mod, "DATA_DIR", tmp_path),
+                mock.patch.object(order_store_mod, "ORDERS_FILE", tmp_path / "orders.json"),
+                mock.patch.object(settings, "admin_token", "test-admin-secret-token"),
+                mock.patch.object(
+                    commerce_router_mod,
+                    "_resolve_or_download_gcode",
+                    new=mock.AsyncMock(return_value=gcode_path),
+                ),
+                mock.patch.object(runtime_config_mod, "runtime_config", cfg_store),
+                mock.patch.object(commerce_router_mod, "runtime_config", cfg_store),
+                mock.patch.object(admin_router_mod, "runtime_config", cfg_store),
+                mock.patch.object(commerce_router_mod, "order_store", orders_store),
+                mock.patch.object(admin_router_mod, "order_store", orders_store),
+            ):
+                # 1. 建立結帳訂單（單一 7-11 店到店 + 綠界信用卡）
+                checkout_resp = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={
+                        "gcode_filename": gcode_name,
+                        "shipping_method": "cvs",
+                        "customer_name": "林測試",
+                        "customer_phone": "0912345678",
+                        "customer_email": "test@example.com",
+                        "shipping_store_name": "台科門市",
+                        "shipping_store_id": "131386",
+                        "shipping_store_address": "台北市大安區基隆路四段43號",
+                    },
+                )
+                self.assertEqual(checkout_resp.status_code, 200)
+                checkout_body = checkout_resp.json()
+                self.assertEqual(checkout_body["action"], "form_post")
+                self.assertEqual(checkout_body["status"], "pending_payment")
+                self.assertEqual(checkout_body["provider"], "ecpay")
+                self.assertEqual(checkout_body["pricing"]["shipping_cost"], 60)
+                self.assertEqual(checkout_body["pricing"]["total_price"], 140)
+                self.assertEqual(checkout_body["form_fields"]["ChoosePayment"], "Credit")
+
+                order_id = checkout_body["order_id"]
+                access_token = checkout_body["access_token"]
+                trade_no_1 = checkout_body["form_fields"]["MerchantTradeNo"]
+                stored_order = orders_store.get(order_id)
+                self.assertIsNotNone(stored_order)
+                self.assertEqual(stored_order["merchant_trade_no"], trade_no_1)
+                self.assertEqual(stored_order["trade_attempts"], [trade_no_1])
+
+                # 2. 重新發起付款：無 CSRF 標頭應回 403，錯誤 X-Order-Token 應回 404
+                no_csrf_repay = client.post(f"/api/v1/commerce/orders/{order_id}/repay")
+                self.assertEqual(no_csrf_repay.status_code, 403)
+                bad_repay = client.post(
+                    f"/api/v1/commerce/orders/{order_id}/repay",
+                    headers={"X-Order-Token": "wrong-token", "X-CloudPrint-Client": "1"},
+                )
+                self.assertEqual(bad_repay.status_code, 404)
+
+                repay_resp = client.post(
+                    f"/api/v1/commerce/orders/{order_id}/repay",
+                    headers={"X-Order-Token": access_token, "X-CloudPrint-Client": "1"},
+                )
+                self.assertEqual(repay_resp.status_code, 200)
+                repay_body = repay_resp.json()
+                trade_no_2 = repay_body["form_fields"]["MerchantTradeNo"]
+                self.assertNotEqual(trade_no_1, trade_no_2)
+                self.assertEqual(orders_store.get(order_id)["trade_attempts"], [trade_no_1, trade_no_2])
+
+                # 3. Webhook 驗證：CheckMacValue 錯誤 -> 400
+                bad_mac_resp = client.post(
+                    "/api/v1/commerce/webhook/ecpay",
+                    content=b"MerchantID=3002607&MerchantTradeNo=" + trade_no_2.encode() + b"&RtnCode=1&CheckMacValue=INVALID",
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(bad_mac_resp.status_code, 400)
+
+                # 4. 非測試模式收到 SimulatePaid=1 應忽略（維持 pending_payment）
+                cfg_store.update({"commerce": {"ecpay_test_mode": False}})
+                sim_payload = self._build_webhook_payload(
+                    {
+                        "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+                        "MerchantTradeNo": trade_no_2,
+                        "RtnCode": "1",
+                        "RtnMsg": "付款成功",
+                        "TradeAmt": "140",
+                        "TradeNo": "261116SIM0001",
+                        "SimulatePaid": "1",
+                    }
+                )
+                sim_resp = client.post(
+                    "/api/v1/commerce/webhook/ecpay",
+                    content=sim_payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(sim_resp.status_code, 200)
+                self.assertEqual(sim_resp.text, "1|OK")
+                self.assertEqual(orders_store.get(order_id)["status"], "pending_payment")
+                cfg_store.update({"commerce": {"ecpay_test_mode": True}})
+
+                # 5. 舊的嘗試編號 (trade_no_1) 失敗回調不應覆蓋較新的 trade_no_2
+                stale_fail_payload = self._build_webhook_payload(
+                    {
+                        "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+                        "MerchantTradeNo": trade_no_1,
+                        "RtnCode": "10100058",
+                        "RtnMsg": "授權失敗",
+                        "TradeAmt": "140",
+                        "TradeNo": "261116FAIL01",
+                        "SimulatePaid": "0",
+                    }
+                )
+                stale_resp = client.post(
+                    "/api/v1/commerce/webhook/ecpay",
+                    content=stale_fail_payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(stale_resp.status_code, 200)
+                self.assertEqual(orders_store.get(order_id)["status"], "pending_payment")
+
+                # 6. 金額不符竄改保護 (TradeAmt=10 != 140 -> 400 拒絕放行)
+                tamper_payload = self._build_webhook_payload(
+                    {
+                        "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+                        "MerchantTradeNo": trade_no_2,
+                        "RtnCode": "1",
+                        "RtnMsg": "付款成功",
+                        "TradeAmt": "10",
+                        "TradeNo": "261116TAMPER",
+                        "SimulatePaid": "0",
+                    }
+                )
+                tamper_resp = client.post(
+                    "/api/v1/commerce/webhook/ecpay",
+                    content=tamper_payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(tamper_resp.status_code, 400)
+                self.assertEqual(tamper_resp.text, "0|Amount Mismatch")
+                self.assertEqual(orders_store.get(order_id)["status"], "pending_payment")
+
+                # 6b. 當前嘗試 (trade_no_2) 刷卡失敗 -> 轉為 payment_failed，仍可 /repay 重新產生 trade_no_3
+                fail_payload = self._build_webhook_payload(
+                    {
+                        "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+                        "MerchantTradeNo": trade_no_2,
+                        "RtnCode": "10100058",
+                        "RtnMsg": "信用卡授權失敗",
+                        "TradeAmt": "140",
+                        "TradeNo": "261116FAIL02",
+                        "SimulatePaid": "0",
+                    }
+                )
+                fail_resp = client.post(
+                    "/api/v1/commerce/webhook/ecpay",
+                    content=fail_payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(fail_resp.status_code, 200)
+                self.assertEqual(orders_store.get(order_id)["status"], "payment_failed")
+
+                repay_3 = client.post(
+                    f"/api/v1/commerce/orders/{order_id}/repay",
+                    headers={"X-Order-Token": access_token, "X-CloudPrint-Client": "1"},
+                )
+                self.assertEqual(repay_3.status_code, 200)
+                trade_no_3 = repay_3.json()["form_fields"]["MerchantTradeNo"]
+                self.assertEqual(orders_store.get(order_id)["status"], "pending_payment")
+
+                # 7. 正確金額實付通知 -> 升級為 queued，且重複通知保持冪等
+                paid_payload = self._build_webhook_payload(
+                    {
+                        "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+                        "MerchantTradeNo": trade_no_3,
+                        "RtnCode": "1",
+                        "RtnMsg": "付款成功",
+                        "TradeAmt": "140",
+                        "TradeNo": "261116OK9999",
+                        "PaymentDate": "2026/11/16 03:00:00",
+                        "SimulatePaid": "0",
+                    }
+                )
+                paid_resp = client.post(
+                    "/api/v1/commerce/webhook/ecpay",
+                    content=paid_payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(paid_resp.status_code, 200)
+                self.assertEqual(paid_resp.text, "1|OK")
+                paid_order = orders_store.get(order_id)
+                self.assertEqual(paid_order["status"], "queued")
+                self.assertEqual(paid_order["payment_status"], "paid")
+                self.assertEqual(paid_order["trade_no"], "261116OK9999")
+
+                # 重複送出同筆已付款回呼 -> 保持冪等 queued
+                dup_resp = client.post(
+                    "/api/v1/commerce/webhook/ecpay",
+                    content=paid_payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(dup_resp.status_code, 200)
+                self.assertEqual(dup_resp.text, "1|OK")
+                self.assertEqual(orders_store.get(order_id)["status"], "queued")
+
+                # 已付款後不可再呼叫 /repay (409)
+                repay_after_paid = client.post(
+                    f"/api/v1/commerce/orders/{order_id}/repay",
+                    headers={"X-Order-Token": access_token, "X-CloudPrint-Client": "1"},
+                )
+                self.assertEqual(repay_after_paid.status_code, 409)
+
+                # 8. 管理員主動 QueryTradeInfo/V5 對帳 (/sync-payment)
+                checkout_2 = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={
+                        "gcode_filename": gcode_name,
+                        "shipping_method": "cvs",
+                        "customer_name": "王對帳",
+                        "customer_phone": "0987654321",
+                        "customer_email": "sync@example.com",
+                        "shipping_store_name": "公館門市",
+                        "shipping_store_id": "131387",
+                    },
+                ).json()
+                order_2_id = checkout_2["order_id"]
+                order_2_trade_no = checkout_2["form_fields"]["MerchantTradeNo"]
+
+                unauth_sync = client.post(f"/api/v1/admin/orders/{order_2_id}/sync-payment")
+                self.assertIn(unauth_sync.status_code, (401, 403))
+
+                def _make_query_response(trade_status: str) -> mock.MagicMock:
+                    resp = mock.MagicMock()
+                    resp.status_code = 200
+                    resp.text = self._build_webhook_payload(
+                        {
+                            "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+                            "MerchantTradeNo": order_2_trade_no,
+                            "TradeNo": "261116SYNC888",
+                            "TradeAmt": "140",
+                            "PaymentDate": "2026/11/16 03:05:00" if trade_status == "1" else "",
+                            "PaymentType": "Credit_CreditCard",
+                            "TradeStatus": trade_status,
+                        }
+                    ).decode("utf-8")
+                    resp.raise_for_status = mock.MagicMock()
+                    return resp
+
+                auth_headers = {"Authorization": "Bearer test-admin-secret-token"}
+                with mock.patch(
+                    "app.commerce.providers.ecpay.httpx.AsyncClient.post",
+                    new=mock.AsyncMock(return_value=_make_query_response("0")),
+                ):
+                    sync_pending = client.post(
+                        f"/api/v1/admin/orders/{order_2_id}/sync-payment",
+                        headers=auth_headers,
+                    )
+                self.assertEqual(sync_pending.status_code, 200)
+                self.assertEqual(sync_pending.json()["status"], "pending_payment")
+
+                with mock.patch(
+                    "app.commerce.providers.ecpay.httpx.AsyncClient.post",
+                    new=mock.AsyncMock(return_value=_make_query_response("1")),
+                ):
+                    sync_paid = client.post(
+                        f"/api/v1/admin/orders/{order_2_id}/sync-payment",
+                        headers=auth_headers,
+                    )
+                self.assertEqual(sync_paid.status_code, 200)
+                self.assertEqual(sync_paid.json()["status"], "queued")
+                self.assertEqual(orders_store.get(order_2_id)["payment_status"], "paid")
 
 
 if __name__ == "__main__":

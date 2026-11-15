@@ -18,11 +18,11 @@ import re
 import secrets
 import urllib.parse
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
-from app.commerce.base import PaymentGateway, LogisticsGateway
+from app.commerce.base import PaymentGateway, LogisticsGateway, WebhookVerifyResult
 from app.commerce.providers.ecpay import ECPayPaymentGateway, ECPayLogisticsGateway
 from app.config import settings
 from app.services.orders.coupons import validate_coupon
@@ -80,14 +80,13 @@ class UnifiedCheckoutRequest(BaseModel):
         pattern=r"^[0-9a-f]{12}\.gcode$",
         description="要列印的切片產物檔名 `{job_id}.gcode`",
     )
-    shipping_method: str = Field(default="cvs", description="'myship' (賣貨便) | 'cvs' (7-11 店到店)")
+    shipping_method: str = Field(default="cvs", description="'cvs' (7-11 店到店門市取貨)")
     customer_name: str | None = Field(default="工藝訪客", max_length=64)
     customer_phone: str | None = Field(default="", max_length=32)
     customer_email: str | None = Field(default="", max_length=128)
     shipping_store_name: str | None = Field(default="7-ELEVEN 門市", max_length=128)
     shipping_store_id: str | None = Field(default="", max_length=32)
     shipping_store_address: str | None = Field(default="", max_length=256)
-    myship_order_id: str | None = Field(default="", max_length=64)
     combine_notes: str | None = Field(default="", max_length=256)
     coupon_code: str | None = Field(default=None, max_length=32)
 
@@ -162,9 +161,8 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             nozzle_target = cached.nozzle_target
             bed_target = cached.bed_target
 
-    pricing_calc = calculate_order_pricing(weight_g, req.shipping_method)
+    pricing_calc = calculate_order_pricing(weight_g, "cvs")
     raw_mat = pricing_calc["material_cost"]
-    is_myship = req.shipping_method == "myship"
     raw_ship = pricing_calc["shipping_cost"]
     craft_fee = pricing_calc["craft_fee"]
     subtotal = pricing_calc["subtotal"]
@@ -242,9 +240,8 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             "email": req.customer_email or "",
         },
         "shipping": {
-            "method": "7-ELEVEN 賣貨便" if is_myship else "7-ELEVEN 店到店門市取貨",
-            "shippingMethod": req.shipping_method,
-            "myshipOrderId": req.myship_order_id or "",
+            "method": "7-ELEVEN 店到店門市取貨",
+            "shippingMethod": "cvs",
             "combineNotes": req.combine_notes or "",
             "storeName": req.shipping_store_name or "7-ELEVEN 門市",
             "storeId": req.shipping_store_id or "",
@@ -280,11 +277,21 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         }
 
     # 情況 B：啟用外部金流（例如 ECPay AioCheckOut）
+    return _start_gateway_session(order_record, gateway)
+
+
+def _start_gateway_session(order_record: dict, gateway: PaymentGateway) -> dict:
+    """建立或重試外部金流結帳工作階段，並記錄最新的 MerchantTradeNo 供後續查單補單。"""
+    order_id = str(order_record.get("id") or order_record.get("orderId"))
+    access_token = str(order_record.get("access_token") or "")
+    tracking_url = f"/order/{order_id}#token={access_token}"
+    weight_g = float((order_record.get("pricing") or {}).get("weight_g") or 0)
+
     backend_base = settings.public_backend_url.rstrip("/")
     frontend_base = settings.public_frontend_url.rstrip("/")
     return_url = f"{backend_base}/api/v1/commerce/webhook/{gateway.provider_name}"
     client_back_url = f"{frontend_base}{tracking_url}"
-    item_name = f"CloudPrint 3D 工藝代印 ({round(weight_g, 1)}g)"
+    item_name = f"CloudPrint 3D 雲端列印 ({round(weight_g, 1)}g)"
 
     session = gateway.build_checkout_session(
         order_record=order_record,
@@ -293,6 +300,22 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         client_back_url=client_back_url,
     )
 
+    if session.merchant_trade_no:
+        attempts = list(order_record.get("trade_attempts") or [])
+        if session.merchant_trade_no not in attempts:
+            attempts.append(session.merchant_trade_no)
+        order_store.update(
+            order_id,
+            {
+                "status": "pending_payment",
+                "payment_provider": session.provider,
+                "payment_status": "unpaid",
+                "payment_error": "",
+                "merchant_trade_no": session.merchant_trade_no,
+                "trade_attempts": attempts[-10:],
+            },
+        )
+
     return {
         "success": True,
         "action": session.action,
@@ -300,12 +323,122 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         "order_id": order_id,
         "access_token": access_token,
         "tracking_url": tracking_url,
-        "status": session.status,
-        "queue_position": queue_position,
+        "status": "pending_payment",
+        "queue_position": order_record.get("queue_position", 1),
+        "merchant_trade_no": session.merchant_trade_no,
         "checkout_url": session.checkout_url,
         "form_fields": session.form_fields,
-        "pricing": order_record["pricing"],
+        "pricing": order_record.get("pricing") or {},
     }
+
+
+def apply_verified_payment_result(
+    order_id: str,
+    result: WebhookVerifyResult,
+    raw_err_msg: str = "",
+) -> tuple[bool, str]:
+    """
+    將已驗章的金流結果套用至訂單（供 Webhook 與後台主動查單共用）：
+    回傳 (ok, message)。金額不符時回傳 (False, "Amount Mismatch")。
+    """
+    existing = order_store.get(order_id)
+    if not existing:
+        return True, "Order not found locally"
+
+    if result.is_paid:
+        if existing.get("payment_status") == "paid" and existing.get("status") not in ("pending_payment", "payment_failed"):
+            return True, "Already paid"
+
+        expected_total = int((existing.get("pricing") or {}).get("total_price") or 0)
+        if result.paid_amount < expected_total:
+            logger.error(
+                f"🚨 金流金額不符！訂單 {order_id} 應付 {expected_total}，實付 {result.paid_amount}"
+            )
+            return False, "Amount Mismatch"
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updates = {
+            "payment_status": "paid",
+            "paid_at": existing.get("paid_at") or now_iso,
+            "trade_no": result.trade_no or existing.get("trade_no") or "",
+            "payment_type": result.payment_type or existing.get("payment_type") or "",
+            "payment_error": "",
+        }
+        if result.merchant_trade_no:
+            updates["merchant_trade_no"] = result.merchant_trade_no
+        if existing.get("status") in ("pending_payment", "payment_failed"):
+            updates["status"] = "queued"
+        order_store.update(order_id, updates)
+        logger.info(f"💰 訂單 {order_id} 付款成功 (交易號: {result.trade_no})，已排入待印佇列 (queued)！")
+        return True, "Paid and queued"
+
+    if result.is_pending:
+        return True, result.error_message or "Payment still pending"
+
+    latest_mtn = str(existing.get("merchant_trade_no") or "")
+    if result.merchant_trade_no and latest_mtn and result.merchant_trade_no != latest_mtn:
+        return True, "Ignored stale failed attempt"
+
+    if existing.get("status") == "pending_payment":
+        err_msg = (raw_err_msg or result.error_message or "付款未完成或授權失敗").strip()
+        order_store.update(
+            order_id,
+            {
+                "payment_status": "failed",
+                "status": "payment_failed",
+                "trade_no": result.trade_no or existing.get("trade_no") or "",
+                "payment_type": result.payment_type or existing.get("payment_type") or "",
+                "payment_error": err_msg[:200],
+            },
+        )
+        logger.warning(f"❌ 訂單 {order_id} 金流付款失敗 (Msg={err_msg})，已攔截不進入排隊。")
+        return True, err_msg
+
+    return True, "No status transition"
+
+
+@router.post("/orders/{order_id}/repay", summary="為未付款或付款失敗訂單重新建立金流結帳工作階段")
+async def repay_order(
+    order_id: str,
+    x_order_token: str | None = Header(None, alias="X-Order-Token"),
+    authorization: str | None = Header(None),
+):
+    order = order_store.get(order_id)
+    is_authorized = False
+    expected_token = order.get("access_token") if order else None
+
+    if order and x_order_token and expected_token:
+        if secrets.compare_digest(x_order_token.encode("utf-8"), str(expected_token).encode("utf-8")):
+            is_authorized = True
+
+    if order and not is_authorized and authorization and settings.admin_token:
+        parts = authorization.strip().split()
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            if secrets.compare_digest(parts[1].encode("utf-8"), settings.admin_token.encode("utf-8")):
+                is_authorized = True
+
+    if not order or not is_authorized:
+        if x_order_token:
+            secrets.compare_digest(x_order_token.encode("utf-8"), b"dummy_padding_token_for_timing_safety_32b")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="找不到指定的訂單紀錄，或驗證權杖不相符。",
+        )
+
+    if order.get("payment_status") == "paid" or order.get("status") not in ("pending_payment", "payment_failed"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="此訂單已完成付款或目前狀態無法重新付款。",
+        )
+
+    gateway = get_payment_gateway(order.get("payment_provider"))
+    if not gateway:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="目前系統未啟用線上金流付款。",
+        )
+
+    return _start_gateway_session(order, gateway)
 
 
 def _fix_latin1_utf8(val: str) -> str:
@@ -360,44 +493,23 @@ async def payment_webhook(provider: str, request: Request):
         logger.warning(f"🚨 金流 Webhook 簽章驗證失敗 ({provider}): {result.error_message}")
         return PlainTextResponse(result.response_body, status_code=400)
 
-    if result.is_paid and result.order_id:
-        existing = order_store.get(result.order_id)
-        if existing:
-            expected_total = int((existing.get("pricing") or {}).get("total_price") or 0)
-            if result.paid_amount < expected_total:
-                logger.error(
-                    f"🚨 金流金額不符！訂單 {result.order_id} 應付 {expected_total}，實付 {result.paid_amount}"
-                )
-                return PlainTextResponse("0|Amount Mismatch", status_code=400)
+    resolved_order_id = result.order_id
+    if not resolved_order_id and result.merchant_trade_no:
+        for candidate in order_store.list_all(limit=500):
+            if candidate.get("merchant_trade_no") == result.merchant_trade_no or result.merchant_trade_no in (
+                candidate.get("trade_attempts") or []
+            ):
+                resolved_order_id = str(candidate.get("id") or candidate.get("orderId") or "").strip()
+                break
 
-            now_iso = datetime.now(timezone.utc).isoformat()
-            updates = {
-                "payment_status": "paid",
-                "paid_at": now_iso,
-                "trade_no": result.trade_no,
-                "payment_type": result.payment_type,
-            }
-            if existing.get("status") == "pending_payment":
-                updates["status"] = "queued"
-            order_store.update(result.order_id, updates)
-            logger.info(f"💰 訂單 {result.order_id} 付款成功 (交易號: {result.trade_no})，已排入待印佇列 (queued)！")
-    elif result.order_id:
-        existing = order_store.get(result.order_id)
-        if existing and existing.get("status") == "pending_payment":
-            err_msg = str(payload.get("RtnMsg") or result.error_message or "付款未完成或授權失敗").strip()
-            order_store.update(
-                result.order_id,
-                {
-                    "payment_status": "failed",
-                    "status": "payment_failed",
-                    "trade_no": result.trade_no,
-                    "payment_type": result.payment_type,
-                    "payment_error": err_msg[:200],
-                },
-            )
-            logger.warning(
-                f"❌ 訂單 {result.order_id} 金流付款失敗 (RtnCode={payload.get('RtnCode')}, Msg={err_msg})，已攔截不進入排隊。"
-            )
+    if resolved_order_id:
+        ok, msg = apply_verified_payment_result(
+            resolved_order_id,
+            result,
+            raw_err_msg=str(payload.get("RtnMsg") or "").strip(),
+        )
+        if not ok:
+            return PlainTextResponse(f"0|{msg}", status_code=400)
 
     return PlainTextResponse(result.response_body)
 

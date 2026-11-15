@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.commerce.providers.ecpay import ecpay_settings
 from app.config import settings
+from app.commerce.router import apply_verified_payment_result, get_payment_gateway
 from app.services.core.admin_auth import require_admin
 from app.services.printer.camera_auth import CAMERA_TICKET_TTL_SEC, issue_camera_ticket
 from app.services.printer.moonraker import PrinterState, moonraker
@@ -55,8 +56,6 @@ class PricingConfigPatch(BaseModel):
     price_per_gram: int = Field(ge=1, le=500)
     min_print_fee: int = Field(ge=0, le=5000)
     cvs_shipping_fee: int = Field(ge=0, le=1000)
-    myship_shipping_fee: int = Field(ge=0, le=1000)
-    myship_craft_fee: int = Field(ge=0, le=1000)
     free_shipping_threshold: int = Field(ge=0, le=100000)
 
 
@@ -173,6 +172,73 @@ async def admin_approve_order(
     updated = order_store.update(order_id, updates)
     logger.info(f"✅ 管理員 ({identity}) 已放行訂單 {order_id} 進入排隊佇列 (queued)")
     return {"success": True, "order": updated}
+
+
+@router.post("/orders/{order_id}/sync-payment", summary="向金流商主動查詢付款狀態並補單")
+async def admin_sync_order_payment(
+    order_id: str,
+    identity: str = Depends(require_admin),
+):
+    order = order_store.get(order_id)
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到訂單: {order_id}")
+
+    if order.get("payment_status") == "paid":
+        return {
+            "success": True,
+            "synced": False,
+            "status": order.get("status"),
+            "payment_status": order.get("payment_status"),
+            "message": "此訂單已標記為付款完成",
+            "order": order,
+        }
+
+    gateway = get_payment_gateway(order.get("payment_provider"))
+    if not gateway:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="此訂單未綁定線上金流供應商")
+
+    attempts: list[str] = []
+    if order.get("merchant_trade_no"):
+        attempts.append(str(order["merchant_trade_no"]))
+    for mtn in reversed(list(order.get("trade_attempts") or [])):
+        if mtn and mtn not in attempts:
+            attempts.append(str(mtn))
+
+    if not attempts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="此訂單缺少交易編號 (MerchantTradeNo)，無法向金流商查單（可能為舊版訂單）",
+        )
+
+    last_msg = "尚未付款"
+    for mtn in attempts[:3]:
+        try:
+            result = await gateway.query_trade_info(mtn, order_id=order_id)
+        except NotImplementedError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="此金流供應商尚未支援主動查單") from e
+        except Exception as e:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"向金流商查詢失敗: {e}") from e
+
+        if not result.is_valid:
+            last_msg = result.error_message or "查詢回應驗證失敗"
+            continue
+
+        ok, msg = apply_verified_payment_result(order_id, result)
+        if not ok:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"金額檢核異常: {msg}")
+        last_msg = msg
+        if result.is_paid:
+            break
+
+    updated = order_store.get(order_id) or order
+    return {
+        "success": True,
+        "synced": bool(updated.get("payment_status") == "paid"),
+        "status": updated.get("status"),
+        "payment_status": updated.get("payment_status"),
+        "message": last_msg,
+        "order": updated,
+    }
 
 
 @router.post("/orders/{order_id}/cancel", summary="管理員取消訂單")

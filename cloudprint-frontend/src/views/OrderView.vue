@@ -6,6 +6,7 @@ import PrinterStatus from '../components/PrinterStatus.vue'
 import LiveStream from '../components/LiveStream.vue'
 import { usePrinterTelemetry } from '../composables/usePrinterTelemetry.js'
 import { loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
+import { rememberOrderToken, submitGatewayPostForm } from '../utils/paymentForm.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -19,6 +20,8 @@ const orderData = ref(null)
 const orderQueuePos = ref(0)
 const copied = ref(false)
 const refreshingStatus = ref(false)
+const repaying = ref(false)
+const repayError = ref('')
 const verifiedPhone = ref('')
 let copyTimeout = null
 let orderStreamController = null
@@ -171,6 +174,49 @@ async function refreshPendingOrder(showBusy = false) {
   const currentId = route.params.id
   const token = orderToken.value
   await fetchLatestOrderFromApi(currentId, token, showBusy)
+}
+
+async function retryPayment() {
+  const currentId = orderData.value?.id || orderData.value?.orderId || route.params.id
+  const token = orderToken.value
+  repayError.value = ''
+
+  if (!currentId || currentId === 'search') return
+  if (!token) {
+    repayError.value = '缺少訂單存取權杖，請使用下單時開啟的訂單追蹤連結重新前往付款。'
+    return
+  }
+
+  repaying.value = true
+  try {
+    const resp = await fetch(`/api/v1/commerce/orders/${encodeURIComponent(currentId)}/repay`, {
+      method: 'POST',
+      headers: {
+        'X-Order-Token': token,
+        'X-CloudPrint-Client': '1',
+      },
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      repayError.value = data.detail || '無法重新建立付款工作階段，請先重新確認訂單狀態。'
+      if (resp.status === 409) {
+        await refreshPendingOrder(false)
+      }
+      return
+    }
+
+    if (data.action === 'form_post' && data.checkout_url && data.form_fields) {
+      rememberOrderToken(currentId, token)
+      submitGatewayPostForm(data.checkout_url, data.form_fields, '_self')
+      return
+    }
+    repayError.value = '後端未設定線上金流收銀台，無法跳轉付款。'
+  } catch (e) {
+    console.warn('重新發起付款失敗:', e)
+    repayError.value = '無法連線到伺服器，請稍後再試。'
+  } finally {
+    repaying.value = false
+  }
 }
 
 // 檢查訂單資料：優先 sessionStorage，若無則非同步請求後端 API
@@ -586,21 +632,31 @@ onUnmounted(() => {
           <div class="w-11 h-11 mx-auto mb-6 border-2 border-clay border-t-terracotta rounded-full animate-spin"></div>
           <p class="text-[11px] tracking-[0.22em] uppercase text-warm-gray mb-2">Order Confirmation</p>
           <h2 class="font-heading text-2xl sm:text-3xl text-charcoal font-medium mb-3">
-            等待確認訂單是否成立
+            等待確認訂單付款狀態
           </h2>
           <p class="text-xs sm:text-sm text-warm-gray leading-relaxed max-w-md mx-auto font-light mb-6">
-            請於剛才開啟的付款頁面完成交易；收到金流系統入帳確認後，此頁面會自動更新為「訂單已成立」並排入製作佇列。
+            收到綠界金流信用卡入帳通知後，此頁面將自動更新為「訂單已成立」並排入製作佇列；若您尚未完成刷卡或付款頁中斷，可點擊下方重新前往付款。
           </p>
-          <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cream border border-clay text-xs text-charcoal mb-7">
+          <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cream border border-clay text-xs text-charcoal mb-6">
             <span class="w-2 h-2 rounded-full bg-terracotta animate-pulse"></span>
             <span>目前進度：待確認付款（訂單尚未成立）</span>
           </div>
+          <p v-if="repayError" class="text-xs text-rose mb-4">{{ repayError }}</p>
           <div class="flex flex-wrap items-center justify-center gap-3">
+            <button
+              v-if="orderToken"
+              type="button"
+              @click="retryPayment"
+              :disabled="repaying"
+              class="px-5 py-2.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-xs tracking-wider cursor-pointer disabled:opacity-60"
+            >
+              {{ repaying ? '跳轉付款頁中...' : '前往綠界信用卡付款' }}
+            </button>
             <button
               type="button"
               @click="refreshPendingOrder(true)"
               :disabled="refreshingStatus"
-              class="px-5 py-2.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-xs tracking-wider cursor-pointer disabled:opacity-60"
+              class="px-5 py-2.5 rounded border border-clay bg-cream text-charcoal hover:border-stone transition-colors text-xs tracking-wider cursor-pointer disabled:opacity-60"
             >
               {{ refreshingStatus ? '確認中...' : '重新確認訂單狀態' }}
             </button>
@@ -623,15 +679,27 @@ onUnmounted(() => {
           <h2 class="font-heading text-2xl sm:text-3xl text-charcoal font-medium mb-3">
             {{ orderStatus === 'payment_failed' ? '訂單未成立（付款未完成）' : '訂單已取消' }}
           </h2>
-          <p class="text-xs sm:text-sm text-warm-gray leading-relaxed max-w-md mx-auto font-light mb-7">
-            {{ paymentError || '此訂單尚未成立或已取消，不會進入製作排程。如需列印請返回首頁重新下單。' }}
+          <p class="text-xs sm:text-sm text-warm-gray leading-relaxed max-w-md mx-auto font-light mb-6">
+            {{ paymentError || '此訂單尚未成立或已取消，不會進入製作排程。如需列印可重新前往信用卡付款或返回首頁下單。' }}
           </p>
-          <router-link
-            to="/"
-            class="inline-block px-6 py-2.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-xs tracking-wider"
-          >
-            返回首頁重新下單
-          </router-link>
+          <p v-if="repayError" class="text-xs text-rose mb-4">{{ repayError }}</p>
+          <div class="flex flex-wrap items-center justify-center gap-3">
+            <button
+              v-if="orderStatus === 'payment_failed' && orderToken"
+              type="button"
+              @click="retryPayment"
+              :disabled="repaying"
+              class="px-6 py-2.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-xs tracking-wider cursor-pointer disabled:opacity-60"
+            >
+              {{ repaying ? '跳轉付款頁中...' : '重新前往綠界信用卡付款' }}
+            </button>
+            <router-link
+              to="/"
+              class="inline-block px-6 py-2.5 rounded border border-clay bg-cream text-warm-gray hover:text-charcoal hover:border-stone transition-colors text-xs tracking-wider"
+            >
+              返回首頁重新下單
+            </router-link>
+          </div>
         </template>
       </div>
 

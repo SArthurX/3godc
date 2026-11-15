@@ -35,7 +35,7 @@ function onPricingFocusOut(event) {
           </div>
           <div>
             <span class="font-heading text-xl text-charcoal tracking-wide">CloudPrint</span>
-            <span class="hidden sm:inline text-xs text-light-gray ml-2 tracking-[0.15em] uppercase">3D 工藝代印</span>
+            <span class="hidden sm:inline text-xs text-light-gray ml-2 tracking-[0.15em] uppercase">3D 雲端列印</span>
           </div>
         </router-link>
 

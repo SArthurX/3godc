@@ -77,17 +77,20 @@ cloudprint-frontend/src/
 │   ├── StlPreview.vue          ✅ 3D 預覽
 │   ├── GcodePreview.vue        ✅ 切片預覽（job_id 載入；拖入僅限 DEV）
 │   ├── PriceCard.vue           ✅ 報價明細
-│   ├── CheckoutForm.vue        ✅ 收件表單
+│   ├── CheckoutForm.vue        ✅ 收件表單（單一 7-11 店到店、動態按鈕與條款須知彈窗）
 │   ├── StoreSelector.vue       ✅ 7-11 門市選擇（支援綠界 C2C 電子地圖彈窗與 Mock 降級）
 │   ├── OrderTimeline.vue       ✅ 訂單進度時間軸
 │   ├── PrinterStatus.vue       ✅ 溫度儀表
 │   └── LiveStream.vue          ✅ WebSocket 攝影機串流（60s Ticket 驗證）
 │
+├── utils/
+│   └── paymentForm.js          ✅ 共用金流 POST 表單同頁跳轉 (_self) 與訂單權杖保存
+│
 └── views/
     ├── HomeView.vue            ✅ 首頁（預覽分頁 + 切片自動切換）
-    ├── CheckoutView.vue        ✅ 結帳頁（統一 /commerce/checkout + 綠界跳轉 + 優惠碼）
-    ├── OrderView.vue           ✅ 訂單追蹤（待機確認精簡頁 + 訂單 SSE/輪詢 + 攝影機）
-    └── AdminView.vue           ✅ 工坊管理控制台（/admin 雙軌認證、訂單審核與開印急停）
+    ├── CheckoutView.vue        ✅ 結帳頁（統一 /commerce/checkout + 綠界同頁跳轉 + 優惠碼）
+    ├── OrderView.vue           ✅ 訂單追蹤（待機確認、重新付款 /repay + 訂單 SSE/輪詢 + 攝影機）
+    └── AdminView.vue           ✅ 工坊管理控制台（/admin 雙軌認證、訂單審核、綠界對帳與開印急停）
 ```
 
 ### ⏳ 待完成與進階功能
@@ -385,6 +388,29 @@ cloudprint-frontend/src/
 
 ### 3. 前端一次性引導提示持久化 ([`useOnceHint.js`](../cloudprint-frontend/src/composables/useOnceHint.js), [`HomeView.vue`](../cloudprint-frontend/src/views/HomeView.vue))
 - 新增 `useOnceHint` composable 以 `localStorage` 持久化首次切片擺放引導提示狀態，關閉或互動過一次後跨重新整理不再重複跳出。
+
+---
+
+## 十一、綠界 Credit 信用卡流程加固與單一 7-11 店到店簡化（2026-11-16）
+
+### 1. 物流統一為單一「7-11 店到店純取貨」（移除賣貨便雙軌）
+- 移除前後端賣貨便 (`myship`) 切換 Tab、專屬賣場連結、訂單編號驗證、包裝處理費 (`myship_craft_fee`) 與運費欄位 (`myship_shipping_fee`)，統一走 7-11 店到店純取貨 (`cvs`)，專心整合自動化金／物流流程（保留管理後台對歷史舊訂單顯示的向下相容）。
+- 涉及檔案：[`CheckoutForm.vue`](../cloudprint-frontend/src/components/CheckoutForm.vue)、[`CheckoutView.vue`](../cloudprint-frontend/src/views/CheckoutView.vue)、[`useSiteConfig.js`](../cloudprint-frontend/src/composables/useSiteConfig.js)、[`AdminSettingsTab.vue`](../cloudprint-frontend/src/components/admin/AdminSettingsTab.vue)、[`runtime_config.py`](../cloudprint-backend/app/services/core/runtime_config.py)、[`router.py`](../cloudprint-backend/app/commerce/router.py) 與 [`admin.py`](../cloudprint-backend/app/api/v1/admin.py)。
+
+### 2. 綠界 ECPay `Credit` 信用卡完整可靠性機制
+- **同頁跳轉與共⽤表單模組 ([`paymentForm.js`](../cloudprint-frontend/src/utils/paymentForm.js))**：將綠界 AioCheckOut V5 收銀台送出方式從 `_blank` 新分頁改為 `_self` 同頁跳轉，避免瀏覽器彈跳視窗攔截，並透過 `rememberOrderToken()` 先行保存 `order_token_{orderId}` 至 `sessionStorage`。
+- **結帳按鈕與審查必要須知彈窗 ([`CheckoutForm.vue`](../cloudprint-frontend/src/components/CheckoutForm.vue))**：依 `commerceConfig.paymentProvider` 動態顯示按鈕文字（「前往綠界信用卡付款」／「確認送出訂單」），並新增《服務條款與退換貨須知》可點擊檢視彈窗（涵蓋客製化製作七天鑑賞期排除、開印前取消全額刷退、瑕疵補印、7-11 純取貨證件規範與隱私聲明）。
+- **顧客端失敗／未完成重付 (`POST /api/v1/commerce/orders/{order_id}/repay`)**：
+  - 後端透過 `_start_gateway_session()` 持久化 `merchant_trade_no` 與重試歷程 `trade_attempts`；`/repay` 嚴格檢查 `X-Order-Token`（或 `ADMIN_TOKEN`）與尚未入帳（已入帳回 `409 Conflict`），重新產生不重複的 `MerchantTradeNo`。
+  - [`OrderView.vue`](../cloudprint-frontend/src/views/OrderView.vue) 於 `pending_payment` 與 `payment_failed` 畫面提供「前往／重新前往綠界信用卡付款」操作。
+- **Webhook 驗章、舊單號隔離與補查反查 ([`router.py`](../cloudprint-backend/app/commerce/router.py))**：
+  - 抽取共用 `apply_verified_payment_result()`，確保金額不足 (`400 "0|Amount Mismatch"`)、冪等重覆付款、與舊重試單號遲到失敗回調不覆蓋最新重試工作階段；若綠界回調缺少 `CustomField1`，改以 `MerchantTradeNo`／`trade_attempts` 自動反查訂單。
+- **管理後台主動對帳 (`POST /api/v1/admin/orders/{order_id}/sync-payment`)**：
+  - [`base.py`](../cloudprint-backend/app/commerce/base.py)、[`ecpay.py`](../cloudprint-backend/app/commerce/providers/ecpay.py) 與 [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) 實作綠界 `QueryTradeInfo/V5` 主動查單與 SHA256 `CheckMacValue` 驗證；[`AdminView.vue`](../cloudprint-frontend/src/views/AdminView.vue) 提供「↻ 查詢綠界狀態」按鈕（採管理員按需手動觸發，避免自動輪詢引發綠界端 HTTP 403 限流）。
+- **Worker D1 背景狀態同步與 OCI Dev 環境網址傳遞**：
+  - [`worker.js`](../cloudprint-frontend/worker.js) 與 [`orders.js`](../cloudprint-frontend/worker/orders.js) 在查詢訂單獲得主後端最新狀態後透過 `runBackground(ctx, ...)` 背景更新 D1 `orders.status`。
+  - [`docker-compose.yml`](../cloudprint-backend/docker-compose.yml) 與 [`deploy-oci.yml`](../.github/workflows/deploy-oci.yml) 補齊 `PUBLIC_FRONTEND_URL`／`PUBLIC_BACKEND_URL` 傳遞至 `dev` 與正式環境容器。
+- **自動化測試強化 ([`test_smoke.py`](../cloudprint-backend/tests/test_smoke.py))**：新增 `TestECPayCreditFlow` 整合測試，驗證 SHA256 `CheckMacValue` UTF-8 簽章、結帳、`/repay` 權限與重付單號遞增、Webhook 簽章錯誤／`SimulatePaid` 過濾／金額竄改／舊嘗試失敗隔離／失敗重付後入隊冪等，以及 Mock `QueryTradeInfo/V5` 主動對帳流程（全部 15 項測試通過，前端 `npm run build` 63 modules 建置成功）。
 
 ---
 

@@ -50,8 +50,8 @@
 | **Slicer Engine** | Oracle Cloud A1 (ARM64) + OrcaSlicer CLI | 雲端容器化無頭切片微服務（支援原生 `aarch64` 與 `x86_64`、多檔 `--arrange 1` 與 `profile_id` 參數切換；`prod` 與 `dev` 共用此引擎） |
 | **3D Printer** | Moonraker REST API (Klipper) | Ender 3 V3 KE 控制、溫度/進度遙測、暫停 (`PAUSE`)/恢復 (`RESUME`)/終止 (`CANCEL_PRINT`)/急停 (`M112`)/韌體重啟 (`FIRMWARE_RESTART`) |
 | **Video Stream** | WebSocket 二進位 JPEG Broadcaster + 快照代理 | 按需拉流、後台懸浮小窗全時監看、顧客 60 秒單次連線 Ticket 防窺探與 OOM 緩衝保護 |
-| **Payment** | 綠界 ECPay AioCheckOut V5（可插拔 Provider）| 線上刷卡（支援後台動態切換 `ecpay` 與免金流 `none` 模式）|
-| **Logistics** | 綠界 7-11 C2C 電子地圖選店 + 賣貨便 | 線上選店彈窗與門市資訊回傳（自動開立託運單規劃中）|
+| **Payment** | 綠界 ECPay AioCheckOut V5（可插拔 Provider）| 線上刷卡 `Credit` 為主軸（支援 `/repay` 失敗重付、`QueryTradeInfo/V5` 後台對帳與 `ecpay`/`none` 動態切換）|
+| **Logistics** | 綠界 7-11 C2C 電子地圖選店（單一 7-11 店到店純取貨）| 統一由 7-11 店到店純取貨配送，線上選店彈窗與門市資訊回傳（自動開立託運單規劃中）|
 | **Admin Auth** | `ADMIN_TOKEN` + Cloudflare Zero Trust JWT | 雙軌管理員驗證（適用瀏覽器 `/admin` 單一登入與 CLI API 操作）|
 | **Email** | Resend API（規劃中）| 事件觸發式通知信 |
 | **CI/CD** | GitHub Actions (`ci.yml` + `deploy-frontend.yml` + `deploy-oci.yml`) | 自動化測試建置驗證、Wrangler v4 Workers 部署與 OCI A1 Self-Hosted Runner 雙環境 (`main` / `develop`) 自動部署 |
@@ -175,7 +175,7 @@ flowchart TD
 
 #### 4.3 計價、金流與營運規則熱更新 (`RuntimeConfigStore`)
 - 後台 `/admin` 可直接修改並持久化至 `data/runtime_config.json`（透過 `GET /api/v1/site-config` 即時同步至前台與 Cloudflare Worker）：
-  - 每克單價 (`price_per_gram`)、最低起印費 (`min_print_fee`)、超商運費 (`cvs_shipping_fee`)、賣貨便運費 (`myship_shipping_fee`)、賣貨便工坊處理費 (`myship_craft_fee`) 與滿額免運門檻 (`free_shipping_threshold`)。
+  - 每克單價 (`price_per_gram`)、最低起印費 (`min_print_fee`)、7-11 店到店超商運費 (`cvs_shipping_fee`) 與滿額免運門檻 (`free_shipping_threshold`)。
   - 金流模式 (`none` / `ecpay`)、綠界測試/正式環境切換、物流模式 (`mock` / `ecpay`)。
   - 首頁頂部商店公告 (`announcement`)、客服信箱/電話/營業時間，以及單次上傳大小上限 (`max_upload_size_mb`) 與切片逾時秒數 (`slice_timeout_sec`)。
 
@@ -346,6 +346,7 @@ erDiagram
 | :--- | :--- | :--- |
 | `GET` | `/api/v1/admin/orders` | 查詢所有狀態訂單、各狀態統計數與即時機台狀態 |
 | `POST` | `/api/v1/admin/orders/{order_id}/approve` | 手動放行訂單進入 `queued` 排隊佇列 |
+| `POST` | `/api/v1/admin/orders/{order_id}/sync-payment` | 主動呼叫綠界 `QueryTradeInfo/V5` 對帳查詢並驗章補單 |
 | `POST` | `/api/v1/admin/orders/{order_id}/cancel` | 取消尚未開印訂單並清理未引用 G-code |
 | `DELETE` | `/api/v1/admin/orders/{order_id}` | 刪除測試或已終止訂單紀錄 |
 | `POST` | `/api/v1/admin/printer/dispatch` | 開印指定訂單或 FIFO 佇列下一筆 |
@@ -371,6 +372,7 @@ erDiagram
 | :--- | :--- | :--- |
 | `GET` | `/api/v1/commerce/config` | 查詢當前啟用之 `payment_provider` 與 `logistics_provider` |
 | `POST` | `/api/v1/commerce/checkout` | 統一結帳入口（免金流直入 `queued`，或建立 `pending_payment` 回傳收銀台表單） |
+| `POST` | `/api/v1/commerce/orders/{order_id}/repay` | 針對 `pending_payment` / `payment_failed` 訂單重開綠界收銀台並產生新 `MerchantTradeNo` |
 | `POST` | `/api/v1/commerce/webhook/{provider}` | 接收金流背景付款通知（驗證 `CheckMacValue` 與金額後升級為 `queued`） |
 | `POST` | `/api/v1/commerce/logistics/map` | 產生 7-11 C2C 超商電子地圖選店表單 |
 | `POST` | `/api/v1/commerce/logistics/map/callback` | 接收選店結果並透過 `postMessage` 回傳結帳頁 |
@@ -475,13 +477,15 @@ erDiagram
 - [x] Vue Router `/admin` 控制台 (`AdminView.vue`) 與雙軌認證（`ADMIN_TOKEN` + Zero Trust JWT）
 - [x] 訂單總覽／手動放行／取消／刪除／指定機台開印調度
 - [x] 溫和列印控制（暫停 `PAUSE`／恢復 `RESUME`／終止 `CANCEL_PRINT`／急停 `M112`／韌體重啟 `FIRMWARE_RESTART`）與全時段懸浮攝影機小窗
-- [x] 線上動態調價（含免運門檻、賣貨便費用）、金流切換與商店公告熱更新 (`RuntimeConfigStore` + `/api/v1/site-config`)
+- [x] 線上動態調價（含免運門檻、7-11 店到店運費）、金流切換與商店公告熱更新 (`RuntimeConfigStore` + `/api/v1/site-config`)
 
 ### Phase 4：綠界金流與物流串接
-- [x] 綠界 AioCheckOut V5 刷卡結帳、`CheckMacValue` + 金額驗章與 UTF-8 Webhook 解析
-- [x] 7-11 C2C 物流電子地圖彈窗選店回傳整合
-- [x] 未付款訂單待機確認畫面（`OrderView.vue`）與訂單狀態即時 SSE 串流
+- [x] 綠界 AioCheckOut V5 `Credit` 刷卡結帳、同頁跳轉、`CheckMacValue` + 金額驗章與 UTF-8 Webhook 解析
+- [x] 顧客端失敗重付 (`/repay` + `trade_attempts`)、管理後台 `QueryTradeInfo/V5` 主動對帳 (`/sync-payment`) 與結帳條款/退換貨須知揭露
+- [x] 7-11 C2C 物流電子地圖彈窗選店回傳整合（單一純取貨物流）
+- [x] 未付款訂單待機確認畫面（`OrderView.vue`）與訂單狀態即時 SSE 串流 / D1 背景狀態同步
 - [ ] 綠界自動建立 7-11 C2C 物流託運單／寄件代碼 API
+- [ ] 擴充非即時付款方式（ATM 虛擬帳號 / 超商代碼等 `ALL` 選項與 3~7 天未繳逾期追蹤）
 
 ### Phase 5：通知、外網部署與上線營運
 - [x] OCI Ampere A1 (`--profile full`) + Cloudflare Workers/R2/D1 線上雲端架構部署（停用公開 `.workers.dev` 與 Preview URLs）

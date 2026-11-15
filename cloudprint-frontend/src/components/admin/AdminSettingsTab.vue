@@ -28,8 +28,6 @@ const draft = reactive({
     price_per_gram: 3,
     min_print_fee: 80,
     cvs_shipping_fee: 60,
-    myship_shipping_fee: 38,
-    myship_craft_fee: 20,
     free_shipping_threshold: 0,
   },
   commerce: {
@@ -83,11 +81,6 @@ const previewFreeShip = computed(() => {
 const previewCvsTotal = computed(() => {
   const ship = previewFreeShip.value ? 0 : Number(draft.pricing.cvs_shipping_fee || 0)
   return previewMaterialCost.value + ship
-})
-
-const previewMyshipTotal = computed(() => {
-  const ship = previewFreeShip.value ? 0 : Number(draft.pricing.myship_shipping_fee || 0)
-  return previewMaterialCost.value + ship + Number(draft.pricing.myship_craft_fee || 0)
 })
 
 const ecpayProdMissingKeys = computed(
@@ -175,7 +168,7 @@ function handleSubmit() {
       <div class="border-b border-clay/60 pb-3">
         <h4 class="font-heading text-base text-charcoal font-medium">計價與運費公式 (Pricing & Shipping)</h4>
         <p class="text-[11px] text-warm-gray mt-0.5">
-          材料費 = max(最低起印費, ⌈克重 × 每克單價⌉) ；總額依物流方式加上運費與賣貨便包裝處理費
+          材料費 = max(最低起印費, ⌈克重 × 每克單價⌉) ；總額另加 7-11 店到店運費（滿額自動免運）
         </p>
       </div>
 
@@ -223,28 +216,6 @@ function handleSubmit() {
             class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
           />
         </label>
-
-        <label class="block space-y-1.5">
-          <span class="text-warm-gray">7-11 賣貨便運費 (NT$)</span>
-          <input
-            v-model.number="draft.pricing.myship_shipping_fee"
-            type="number"
-            min="0"
-            max="1000"
-            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
-          />
-        </label>
-
-        <label class="block space-y-1.5">
-          <span class="text-warm-gray">賣貨便包裝處理費 (NT$)</span>
-          <input
-            v-model.number="draft.pricing.myship_craft_fee"
-            type="number"
-            min="0"
-            max="1000"
-            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
-          />
-        </label>
       </div>
 
       <!-- 公式試算預覽條 -->
@@ -264,7 +235,6 @@ function handleSubmit() {
         <div class="flex flex-wrap items-center gap-4">
           <span>材料費 <strong class="font-mono text-charcoal">NT$ {{ previewMaterialCost }}</strong></span>
           <span>店到店總計 <strong class="font-mono text-terracotta">NT$ {{ previewCvsTotal }}</strong></span>
-          <span>賣貨便總計 <strong class="font-mono text-terracotta">NT$ {{ previewMyshipTotal }}</strong></span>
           <span v-if="previewFreeShip" class="px-2 py-0.5 rounded bg-sage/15 text-sage border border-sage/30">已達免運門檻</span>
         </div>
       </div>

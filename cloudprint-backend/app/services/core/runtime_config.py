@@ -137,8 +137,6 @@ class RuntimeConfigStore:
                 0,
                 1000,
             ),
-            "myship_shipping_fee": _clamp_int(raw.get("myship_shipping_fee"), 38, 0, 1000),
-            "myship_craft_fee": _clamp_int(raw.get("myship_craft_fee"), 20, 0, 1000),
             "free_shipping_threshold": _clamp_int(raw.get("free_shipping_threshold"), 0, 0, 100000),
         }
 
@@ -239,8 +237,6 @@ class RuntimeConfigStore:
                 cur_p["price_per_gram"] = _clamp_int(in_p.get("price_per_gram"), cur_p["price_per_gram"], 1, 500)
                 cur_p["min_print_fee"] = _clamp_int(in_p.get("min_print_fee"), cur_p["min_print_fee"], 0, 5000)
                 cur_p["cvs_shipping_fee"] = _clamp_int(in_p.get("cvs_shipping_fee"), cur_p["cvs_shipping_fee"], 0, 1000)
-                cur_p["myship_shipping_fee"] = _clamp_int(in_p.get("myship_shipping_fee"), cur_p["myship_shipping_fee"], 0, 1000)
-                cur_p["myship_craft_fee"] = _clamp_int(in_p.get("myship_craft_fee"), cur_p["myship_craft_fee"], 0, 1000)
                 cur_p["free_shipping_threshold"] = _clamp_int(
                     in_p.get("free_shipping_threshold"), cur_p["free_shipping_threshold"], 0, 100000
                 )
@@ -326,23 +322,21 @@ runtime_config = RuntimeConfigStore()
 
 
 def calculate_order_pricing(weight_g: float, shipping_method: str = "cvs") -> dict[str, Any]:
-    """依執行期計價公式計算材料費、免運資格、超商／賣貨便運費與包材費。"""
+    """依執行期計價公式計算材料費、免運資格與 7-11 店到店運費。"""
     p = runtime_config.get_pricing()
     raw_material = max(0.0, float(weight_g)) * p["price_per_gram"]
     material_cost = max(p["min_print_fee"], math.ceil(raw_material))
 
-    is_myship = str(shipping_method or "cvs").strip().lower() == "myship"
-    base_ship = p["myship_shipping_fee"] if is_myship else p["cvs_shipping_fee"]
+    base_ship = p["cvs_shipping_fee"]
     threshold = p["free_shipping_threshold"]
     free_shipping_applied = bool(threshold > 0 and material_cost >= threshold)
     shipping_cost = 0 if free_shipping_applied else base_ship
-    craft_fee = p["myship_craft_fee"] if is_myship else 0
-    subtotal = material_cost + shipping_cost + craft_fee
+    subtotal = material_cost + shipping_cost
 
     return {
         "material_cost": material_cost,
         "shipping_cost": shipping_cost,
-        "craft_fee": craft_fee,
+        "craft_fee": 0,
         "subtotal": subtotal,
         "free_shipping_applied": free_shipping_applied,
         "base_shipping_fee": base_ship,

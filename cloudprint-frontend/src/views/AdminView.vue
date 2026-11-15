@@ -204,6 +204,27 @@ async function approveOrder(order) {
   }
 }
 
+async function syncOrderPayment(order) {
+  const oid = order.id || order.orderId
+  actionBusyId.value = oid
+  try {
+    const resp = await fetch(`/api/v1/admin/orders/${encodeURIComponent(oid)}/sync-payment`, {
+      method: 'POST',
+      headers: buildHeaders(),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '向綠界對帳查詢失敗', true)
+      return
+    }
+    const statusText = data.status ? `（訂單狀態：${data.status}）` : ''
+    showBanner(`${data.message || `訂單 ${oid} 對帳完成`}${statusText}`, data.payment_status === 'failed')
+    await fetchDashboard(true)
+  } finally {
+    actionBusyId.value = ''
+  }
+}
+
 async function cancelOrder(order) {
   const oid = order.id || order.orderId
   if (!window.confirm(`確定要取消訂單 ${oid} 嗎？`)) return
@@ -817,14 +838,25 @@ onUnmounted(() => {
                 <span class="font-mono text-[11px]">{{ o.gcode_filename || o.filename }}</span>
               </div>
 
-              <div v-if="o.trade_no || o.payment_error" class="text-[11px] flex flex-wrap gap-4">
-                <span v-if="o.trade_no" class="text-warm-gray">交易號：{{ o.trade_no }}</span>
+              <div v-if="o.merchant_trade_no || o.trade_no || o.payment_error" class="text-[11px] flex flex-wrap gap-4">
+                <span v-if="o.merchant_trade_no" class="text-warm-gray font-mono">商店單號：{{ o.merchant_trade_no }}</span>
+                <span v-if="o.trade_no" class="text-warm-gray font-mono">綠界交易號：{{ o.trade_no }}</span>
                 <span v-if="o.payment_error" class="text-rose">備註 / 錯誤：{{ o.payment_error }}</span>
               </div>
             </div>
 
             <!-- 訂單操作按鈕 -->
             <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                v-if="o.payment_provider === 'ecpay' && ['pending_payment', 'payment_failed'].includes(o.status)"
+                @click="syncOrderPayment(o)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded border border-terracotta/50 text-terracotta hover:bg-terracotta/10 text-xs cursor-pointer disabled:opacity-50"
+                title="主動呼叫綠界 QueryTradeInfo/V5 對帳"
+              >
+                ↻ 查詢綠界狀態
+              </button>
+
               <button
                 v-if="['pending_payment', 'payment_failed', 'cancelled', 'failed', 'stopped'].includes(o.status)"
                 @click="approveOrder(o)"

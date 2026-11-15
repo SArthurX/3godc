@@ -71,6 +71,8 @@ services:
       - CF_ACCESS_CLIENT_SECRET=${CF_ACCESS_CLIENT_SECRET:-}
       - PAYMENT_PROVIDER=${PAYMENT_PROVIDER:-none}
       - LOGISTICS_PROVIDER=${LOGISTICS_PROVIDER:-mock}
+      - PUBLIC_FRONTEND_URL
+      - PUBLIC_BACKEND_URL
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads

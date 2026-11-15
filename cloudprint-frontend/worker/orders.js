@@ -1,4 +1,4 @@
-import { jsonResponse } from './utils.js'
+import { jsonResponse, runBackground } from './utils.js'
 
 function safeCompare(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false
@@ -28,7 +28,7 @@ function maskEmail(e) {
 /**
  * 4. 訂單查詢與 D1 雲端高可用讀取 (GET /api/v1/orders/:orderId 或 POST /api/v1/orders/lookup)
  */
-export async function handleOrderQuery(request, url, env) {
+export async function handleOrderQuery(request, url, env, ctx) {
   if (!env.DB) return null
 
   let bodyObj = null
@@ -75,6 +75,20 @@ export async function handleOrderQuery(request, url, env) {
         }
         if (rpiResp.ok) {
           const enriched = await rpiResp.json()
+          if (env.DB && enriched?.status) {
+            const targetId = enriched.id || enriched.orderId || orderId
+            runBackground(ctx, async () => {
+              try {
+                await env.DB.prepare(
+                  'UPDATE orders SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND status != ?'
+                )
+                  .bind(enriched.status, targetId, enriched.status)
+                  .run()
+              } catch (syncErr) {
+                console.warn('[D1 Order Status Sync Warning]:', syncErr)
+              }
+            })
+          }
           return jsonResponse(enriched)
         }
       } catch (_) {}

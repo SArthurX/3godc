@@ -3,16 +3,14 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import CheckoutForm from '../components/CheckoutForm.vue'
 import StoreSelector from '../components/StoreSelector.vue'
-import { calculateOrderShipping, loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
+import { calculateOrderShipping, commerceConfig, loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
+import { rememberOrderToken, submitGatewayPostForm } from '../utils/paymentForm.js'
 
 const router = useRouter()
 const route = useRoute()
 
 const pricingData = ref(null)
 const selectedStore = ref(null)
-
-// 運送方式：'myship' (賣貨便) | 'cvs' (7-11 店到店)
-const shippingMethod = ref('myship')
 
 // ── 優惠碼 (Coupon) 折扣機制（統一向後端即時驗證）────────
 const promoCodeInput = ref('')
@@ -71,13 +69,12 @@ function cancelPromoCode() {
 // ── 動態費用試算（與後端 runtime_config 完全同步）─────────
 const materialCost = computed(() => Number(pricingData.value?.material_cost || 0))
 
-const shippingCalc = computed(() => calculateOrderShipping(materialCost.value, shippingMethod.value))
+const shippingCalc = computed(() => calculateOrderShipping(materialCost.value))
 const shippingFee = computed(() => shippingCalc.value.shippingFee)
-const craftHandlingFee = computed(() => shippingCalc.value.craftHandlingFee)
 const freeShippingApplied = computed(() => shippingCalc.value.freeShippingApplied)
 
 const subtotal = computed(() => {
-  return materialCost.value + shippingFee.value + craftHandlingFee.value
+  return materialCost.value + shippingFee.value
 })
 
 const discountAmount = computed(() => {
@@ -172,14 +169,13 @@ async function handleFormSubmit(formData) {
       },
       body: JSON.stringify({
         gcode_filename: gcodeFile,
-        shipping_method: formData.shippingMethod || 'cvs',
+        shipping_method: 'cvs',
         customer_name: formData.name,
         customer_phone: formData.phone,
         customer_email: formData.email,
         shipping_store_name: formData.storeName,
         shipping_store_id: formData.storeId,
         shipping_store_address: formData.storeAddress,
-        myship_order_id: formData.myshipOrderId,
         combine_notes: formData.combineNotes,
         coupon_code: appliedCoupon.value ? appliedCoupon.value.code : null,
       }),
@@ -201,7 +197,6 @@ async function handleFormSubmit(formData) {
   }
 
   // 2. 構建訂單資料（以伺服器端回傳之權威編號、計價與隨機身分代碼為準）
-  const isMyship = formData.shippingMethod === 'myship'
   const finalOrderId = printResult?.order_id || `CP${Date.now()}`
   const accessToken = printResult?.access_token || null
   const trackingUrl = printResult?.tracking_url || `/order/${finalOrderId}${accessToken ? '#token=' + accessToken : ''}`
@@ -234,13 +229,12 @@ async function handleFormSubmit(formData) {
       email: formData.email,
     },
     shipping: {
-      method: isMyship ? '7-ELEVEN 賣貨便 (專屬賣場快速下單)' : '7-ELEVEN 店到店門市取貨',
-      shippingMethod: formData.shippingMethod,
-      myshipOrderId: formData.myshipOrderId || null,
+      method: '7-ELEVEN 店到店門市取貨',
+      shippingMethod: 'cvs',
       combineNotes: formData.combineNotes || null,
-      storeName: isMyship ? '7-11 賣貨便指定門市' : `${formData.storeName} (店號 ${formData.storeId})`,
-      storeAddress: formData.storeAddress || (isMyship ? '依賣貨便填寫之取件門市' : '指定 7-ELEVEN 門市'),
-      estimatedDelivery: isMyship ? '賣貨便確認後 2 - 3 天出貨' : '3 - 5 個工作天配送到店',
+      storeName: `${formData.storeName} (店號 ${formData.storeId})`,
+      storeAddress: formData.storeAddress || '指定 7-ELEVEN 門市',
+      estimatedDelivery: '3 - 5 個工作天配送到店',
     },
     item: {
       filename,
@@ -254,12 +248,11 @@ async function handleFormSubmit(formData) {
     },
     pricing: {
       materialCost: printResult?.pricing?.material_cost ?? materialCost.value,
-      craftServiceCost: craftHandlingFee.value,
       shippingCost: printResult?.pricing?.shipping_cost ?? shippingFee.value,
       discount: printResult?.pricing?.discount ?? discountAmount.value,
       coupon_code: printResult?.pricing?.coupon_code ?? (appliedCoupon.value ? appliedCoupon.value.code : null),
       total: printResult?.pricing?.total_price ?? finalTotal.value,
-      paymentMethod: isExternalPayment ? '線上金流安全付款' : '排隊確認下單',
+      paymentMethod: isExternalPayment ? '綠界線上信用卡一次付清' : '排隊確認下單',
       paymentStatus: isExternalPayment ? '待完成線上付款' : '已確認排入佇列',
       model_weight_g: pricingData.value?.model_weight_g,
       estimated_print_time_human: time,
@@ -285,29 +278,14 @@ async function handleFormSubmit(formData) {
   sessionStorage.setItem(`order_${finalOrderId}`, JSON.stringify(orderData))
   if (accessToken) {
     sessionStorage.setItem(`order_${accessToken}`, JSON.stringify(orderData))
+    rememberOrderToken(finalOrderId, accessToken)
   }
   sessionStorage.setItem('latest_order_id', finalOrderId)
 
   // 3. 若後端回傳需透過 Form POST 跳轉外部金流收銀台（例如綠界 AioCheckOut）
-  // 改以新分頁開啟收銀台，保留原本頁面並導向訂單追蹤頁等待付款完成
+  // 採同頁跳轉 (_self) 避免瀏覽器阻擋彈跳視窗，付款後由 ClientBackURL 導回追蹤頁
   if (isExternalPayment && printResult.form_fields) {
-    const form = document.createElement('form')
-    form.method = 'POST'
-    form.action = printResult.checkout_url
-    form.target = '_blank'
-    form.style.display = 'none'
-    for (const [k, v] of Object.entries(printResult.form_fields)) {
-      const input = document.createElement('input')
-      input.type = 'hidden'
-      input.name = k
-      input.value = String(v ?? '')
-      form.appendChild(input)
-    }
-    document.body.appendChild(form)
-    form.submit()
-    form.remove()
-    isSubmitting.value = false
-    router.push(trackingUrl)
+    submitGatewayPostForm(printResult.checkout_url, printResult.form_fields, '_self')
     return
   }
 
@@ -388,7 +366,7 @@ onMounted(() => {
         <div class="hidden sm:flex items-center gap-3 text-stone/80">
           <span class="w-8 h-px bg-clay"></span>
           <span class="text-[11px] tracking-[0.25em] uppercase text-warm-gray/70 font-light">
-            CloudPrint 工藝代印
+            CloudPrint 雲端列印
           </span>
           <div class="w-1.5 h-1.5 rounded-full bg-terracotta/70"></div>
         </div>
@@ -450,18 +428,11 @@ onMounted(() => {
 
               <div class="flex items-center justify-between text-warm-gray font-light">
                 <span class="tracking-wide">
-                  {{ shippingMethod === 'myship' ? '7-11 賣貨便運費' : '7-11 店到店取貨運費' }}
+                  7-11 店到店取貨運費
                   <span v-if="freeShippingApplied" class="text-[11px] text-sage ml-1">(滿額免運)</span>
                 </span>
                 <span class="text-charcoal font-normal">
                   NT$ {{ formatCurrency(shippingFee) }}
-                </span>
-              </div>
-
-              <div v-if="craftHandlingFee > 0" class="flex items-center justify-between text-warm-gray font-light">
-                <span class="tracking-wide">賣貨便包裝處理費</span>
-                <span class="text-charcoal font-normal">
-                  NT$ {{ formatCurrency(craftHandlingFee) }}
                 </span>
               </div>
 
@@ -541,7 +512,7 @@ onMounted(() => {
                   寄送方式與收件資料
                 </h2>
                 <p class="text-xs text-warm-gray font-light mt-1">
-                  支援 7-11 賣貨便專屬賣場快速結帳，亦可直接填寫門市由工坊安排店到店
+                  統一採用 7-ELEVEN 店到店純取貨寄送，請填寫與證件相符之取件人資訊
                 </p>
               </div>
               <span class="text-[10px] tracking-[0.2em] uppercase text-warm-gray font-light">
@@ -556,7 +527,9 @@ onMounted(() => {
             >
               <div class="w-4 h-4 border-2 border-terracotta border-t-transparent rounded-full animate-spin"></div>
               <p class="text-xs text-charcoal font-medium">
-                正在建立訂單並加入列印佇列…
+                {{ commerceConfig.paymentProvider === 'ecpay'
+                  ? '正在建立訂單並跳轉至綠界安全信用卡付款頁面…'
+                  : '正在建立訂單並加入列印佇列…' }}
               </p>
             </div>
 
@@ -590,8 +563,6 @@ onMounted(() => {
             <!-- CheckoutForm 表單 -->
             <CheckoutForm
               :selected-store="selectedStore"
-              :current-shipping-method="shippingMethod"
-              @update:shipping-method="shippingMethod = $event"
               @submit="handleFormSubmit"
             >
               <StoreSelector

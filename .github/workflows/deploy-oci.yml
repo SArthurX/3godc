@@ -104,6 +104,12 @@ jobs:
             if ! grep -qE '^ENVIRONMENT=' .env 2>/dev/null; then
               export ENVIRONMENT=development
             fi
+            if ! grep -qE '^PUBLIC_FRONTEND_URL=.+' .env .env.commerce 2>/dev/null; then
+              export PUBLIC_FRONTEND_URL="https://dev.cloudprint.quantumiceball.com"
+            fi
+            if ! grep -qE '^PUBLIC_BACKEND_URL=.+' .env .env.commerce 2>/dev/null; then
+              export PUBLIC_BACKEND_URL="https://dev-api.quantumiceball.com"
+            fi
             if ! grep -qE '^REMOTE_SLICER_URL=' .env 2>/dev/null; then
               export REMOTE_SLICER_URL="http://orca-slicer:8000/slice"
             fi

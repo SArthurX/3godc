@@ -34,6 +34,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/v1/admin/orders` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 取得所有狀態（含 `pending_payment`、`queued`、`printing` 等）訂單列表、統計數與即時機台遙測 | 回傳 `401 Unauthorized` |
 | `POST` | `/api/v1/admin/orders/{order_id}/approve` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員手動將待付款／失敗／已取消訂單放行進入 `queued` 排隊佇列（併同步 D1） | 回傳 `401`（若已開印/完工回 `409`） |
+| `POST` | `/api/v1/admin/orders/{order_id}/sync-payment` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員主動呼叫綠界 `QueryTradeInfo/V5` API 查詢最近嘗試單號並驗章補單，避免背景輪詢遭綠界限流 (HTTP 403) | 回傳 `401`（金額異常回 `409`） |
 | `POST` | `/api/v1/admin/orders/{order_id}/cancel` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員取消尚未開印之訂單並清理無其他佇列引用的 G-code（併同步 D1） | 回傳 `401`（若正在列印回 `409`） |
 | `DELETE` | `/api/v1/admin/orders/{order_id}` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 永久刪除測試或已終止訂單紀錄（併同步 D1） | 回傳 `401`（若正在列印回 `409`） |
 | `POST` | `/api/v1/admin/printer/dispatch` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 在互斥鎖保護下開印指定訂單或 FIFO 佇列下一筆（共用 `execute_dispatch_next`） | 回傳 `401` |
@@ -66,6 +67,7 @@
 | `POST` | `/api/v1/orders/lookup` | [`orders.py`](../cloudprint-backend/app/api/v1/orders.py) | 帶 `Authorization` Header 可查詢任意訂單 | 顧客透過 JSON Body `{"order_id": "...", "phone": "...", "token": "..."}` 或 `X-Order-Token` Header 查詢訂單（未通過驗證統一回 `404` 防枚舉） |
 | `GET` | `/api/v1/orders/{identifier}` | [`orders.py`](../cloudprint-backend/app/api/v1/orders.py) | 帶 `Authorization` Header 可直接以 `order_id` 查詢任意訂單 | 顧客需帶 `X-Order-Token` Header（或 `{identifier}` 本身傳入 `access_token`），不接受 URL Query 參數 |
 | `GET` | `/api/v1/orders/{identifier}/stream` | [`orders.py`](../cloudprint-backend/app/api/v1/orders.py) | 帶 `Authorization` Header 可訂閱任意訂單 SSE | 顧客需帶 `X-Order-Token` Header 訂閱單筆訂單狀態即時變更 SSE 串流（例如 `pending_payment` 轉 `queued` 即時更新頁面），資料皆經過脫敏處理 |
+| `POST` | `/api/v1/commerce/orders/{order_id}/repay` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 帶 `Authorization: Bearer <ADMIN_TOKEN>`（與 `X-CloudPrint-Client: 1`）可替待付款/失敗訂單重開收銀台 | 需帶 `X-CloudPrint-Client: 1` 與 `X-Order-Token`（常數時間比對）；僅限 `pending_payment` / `payment_failed` 且尚未付款訂單（已付款回 `409`，無效權杖統一回 `404`），重開時產生新 `MerchantTradeNo` 並保留 `trade_attempts` |
 
 ---
 
@@ -90,7 +92,7 @@
 
 | 方法 | 路徑 | 所在檔案 | 說明與防護機制 |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/api/v1/commerce/webhook/{provider}` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 接收金流商 Server-to-Server 付款通知。直接以 UTF-8 解析表單主體後驗證 SHA256 `CheckMacValue`（`secrets.compare_digest`）、核對 `TradeAmt >= expected_total` 並於正式模式過濾 `SimulatePaid=1`，驗證通過方將訂單由 `pending_payment` 升級為 `queued` |
+| `POST` | `/api/v1/commerce/webhook/{provider}` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 接收金流商 Server-to-Server 付款通知。直接以 UTF-8 解析表單主體後驗證 SHA256 `CheckMacValue`（`secrets.compare_digest`），支援 `CustomField1` 與 `MerchantTradeNo`/`trade_attempts` 反查訂單；核對 `TradeAmt >= expected_total`（不符回 `400 "0|Amount Mismatch"`）、於正式模式過濾 `SimulatePaid=1`，並忽略過期重試單號的失敗回呼，驗證通過方將訂單由 `pending_payment`/`payment_failed` 升級為 `queued` |
 | `POST` | `/api/v1/commerce/logistics/map/callback` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 接收綠界 7-11 電子地圖門市選取回傳，透過 `json.dumps` + `html.escape` 輸出 `window.opener.postMessage` HTML 回傳門市資料至結帳頁 |
 
 ---
