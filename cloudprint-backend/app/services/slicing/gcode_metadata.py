@@ -32,8 +32,8 @@ class SliceResult:
     print_time_human: str  # 人類可讀時間
     gcode_path: Path | None  # 生成的 gcode 路徑
     remote_job_id: str | None = None  # 遠端切片伺服器 job_id（供雲端邊緣同步）
-    nozzle_target: float = 205.0  # 噴嘴準備/目標溫度（°C）
-    bed_target: float = 60.0  # 熱床準備/目標溫度（°C）
+    nozzle_target: float | None = None  # 噴嘴準備/目標溫度（°C）
+    bed_target: float | None = None  # 熱床準備/目標溫度（°C）
 
 
 # OrcaSlicer 在 gcode 尾部寫入的註解格式：

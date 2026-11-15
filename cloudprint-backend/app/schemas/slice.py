@@ -30,14 +30,14 @@ class SliceEstimateResponse(BaseModel):
     )
 
     # ── 預備溫度 ────────────────────────────────
-    nozzle_target: float = Field(
-        default=205.0,
-        description="噴嘴準備/目標溫度（°C）",
-        examples=[205.0],
+    nozzle_target: float | None = Field(
+        default=None,
+        description="噴嘴準備/目標溫度（°C，來自啟用之 3MF 設定檔）",
+        examples=[215.0],
     )
-    bed_target: float = Field(
-        default=60.0,
-        description="熱床準備/目標溫度（°C）",
+    bed_target: float | None = Field(
+        default=None,
+        description="熱床準備/目標溫度（°C，來自啟用之 3MF 設定檔）",
         examples=[60.0],
     )
 

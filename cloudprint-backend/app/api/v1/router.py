@@ -26,24 +26,26 @@ async def get_public_site_config():
 
     active_id = profile_manager.get_active_profile_id()
     slicer_info: dict = {
+        "configured": False,
         "active_profile_id": active_id,
         "config_hash": None,
-        "machine_name": site["printer_display_name"] or "Creality Ender-3 V3 KE",
+        "machine_name": site["printer_display_name"],
         "process_name": "",
-        "filament_name": site["material_display_name"] or "PLA 工藝線材",
-        "filament_type": "PLA",
+        "filament_name": site["material_display_name"],
+        "filament_type": "",
         "filament_color": "",
         "filament_vendor": "",
-        "layer_height": 0.2,
-        "infill_density": "15%",
-        "nozzle_diameter": 0.4,
-        "nozzle_target": 215.0,
-        "bed_target": 60.0,
-        "build_volume": {"x": 220.0, "y": 220.0, "z": 240.0},
+        "layer_height": None,
+        "infill_density": "",
+        "nozzle_diameter": None,
+        "nozzle_target": None,
+        "bed_target": None,
+        "build_volume": None,
     }
     try:
         prof = load_3mf_profile(active_id)
         slicer_info.update({
+            "configured": True,
             "active_profile_id": prof.profile_id,
             "config_hash": prof.config_hash,
             "machine_name": site["printer_display_name"] or prof.machine_name,

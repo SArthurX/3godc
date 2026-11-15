@@ -83,7 +83,8 @@ class SlicerService:
             try:
                 weight_g, time_sec = parse_gcode_metadata(local_gcode)
                 if weight_g > 0 and time_sec > 0:
-                    nozzle_t, bed_t = 205.0, 60.0
+                    nozzle_t: float | None = None
+                    bed_t: float | None = None
                     try:
                         prof = load_3mf_profile(profile_id)
                         nozzle_t, bed_t = prof.nozzle_target, prof.bed_target
@@ -183,8 +184,8 @@ class SlicerService:
         logger.info(f"🔧 Mock Mode: 回傳模擬切片數據 (模型數量: {count}, 總重: {weight_g}g)")
         filename = f"{job_id}.gcode" if job_id else "mock_model.gcode"
         mock_gcode = settings.gcode_path / filename
-        nozzle_t = profile.nozzle_target if profile else 205.0
-        bed_t = profile.bed_target if profile else 60.0
+        nozzle_t = profile.nozzle_target if profile else None
+        bed_t = profile.bed_target if profile else None
         try:
             mock_gcode.parent.mkdir(parents=True, exist_ok=True)
             mock_gcode.write_text(

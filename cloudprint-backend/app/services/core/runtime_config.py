@@ -200,12 +200,8 @@ class RuntimeConfigStore:
             "site_announcement": str(raw.get("site_announcement") or "").strip()[:240],
             "contact_email": str(raw.get("contact_email") or "").strip()[:120],
             "contact_phone": str(raw.get("contact_phone") or "").strip()[:40],
-            "contact_hours": str(
-                raw.get("contact_hours") if raw.get("contact_hours") is not None else "週一至週五 10:00 – 18:00"
-            ).strip()[:80],
-            "contact_location": str(
-                raw.get("contact_location") if raw.get("contact_location") is not None else "台灣・台北市"
-            ).strip()[:80],
+            "contact_hours": str(raw.get("contact_hours") or "").strip()[:80],
+            "contact_location": str(raw.get("contact_location") or "").strip()[:80],
             "camera_flip_vertical": bool(raw.get("camera_flip_vertical", True)),
             "camera_mirror_horizontal": bool(raw.get("camera_mirror_horizontal", False)),
         }

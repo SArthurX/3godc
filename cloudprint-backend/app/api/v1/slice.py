@@ -40,9 +40,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# 預設成型體積 fallback (mm)，實際檢查時優先讀取選用之 3MF 設定檔內嵌尺寸
-BUILD_VOLUME = (220.0, 220.0, 240.0)
-
 # 限制同一時間最多處理 1 個模型的記憶體解析與縮放，防止樹莓派 512MB RAM OOM
 _parse_semaphore = asyncio.Semaphore(1)
 _slice_ip_history: dict[str, list[float]] = {}
@@ -73,7 +70,7 @@ def _check_slice_rate_limit(request: Request) -> None:
 
 def _oversize_error(
     dims: tuple[float, float, float],
-    limits: tuple[float, float, float] = BUILD_VOLUME,
+    limits: tuple[float, float, float],
 ) -> HTTPException:
     """組出可供前端顯示與提供縮放建議的超限錯誤。"""
     ratios = [limit / d for d, limit in zip(dims, limits) if d > 0]

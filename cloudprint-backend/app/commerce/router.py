@@ -151,13 +151,16 @@ async def create_checkout(req: UnifiedCheckoutRequest):
 
     # 2. 伺服器端權威計算價格
     weight_g = 50.0
-    nozzle_target, bed_target = 205.0, 60.0
+    nozzle_target: float | None = None
+    bed_target: float | None = None
     try:
         weight_g, _ = parse_gcode_metadata(target_path)
     except Exception:
         cached = slicer_service.get_cached(Path(safe_name).stem)
         if cached:
             weight_g = cached.weight_g
+            nozzle_target = cached.nozzle_target
+            bed_target = cached.bed_target
 
     pricing_calc = calculate_order_pricing(weight_g, req.shipping_method)
     raw_mat = pricing_calc["material_cost"]
@@ -210,6 +213,10 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         active_prof = load_3mf_profile(None)
         active_profile_id = active_prof.profile_id
         active_config_hash = active_prof.config_hash
+        if nozzle_target is None:
+            nozzle_target = active_prof.nozzle_target
+        if bed_target is None:
+            bed_target = active_prof.bed_target
     except SlicerProfileError:
         pass
 

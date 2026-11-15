@@ -16,10 +16,12 @@ services:
     environment:
       - PORT=8000
       - ORCA_API_KEY=${ORCA_API_KEY}
-      - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-ke}
+      - ORCA_CUSTOM_PROFILES_DIR=/app/data/profiles
+      - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-}
       - MAX_CONCURRENT_SLICES=${MAX_CONCURRENT_SLICES:-2}
     volumes:
       - ./orca/profiles:/app/profiles:ro
+      - ./data/profiles:/app/data/profiles:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
@@ -51,7 +53,8 @@ services:
       - ENVIRONMENT=${ENVIRONMENT:-production}
       - ADMIN_TOKEN=${ADMIN_TOKEN}
       - ORCA_PROFILES_DIR=/app/orca/profiles
-      - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-ke}
+      - CUSTOM_PROFILES_DIR=/app/data/profiles
+      - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-}
       # 同機容器內網直連 orca 切片服務，0 網路延遲
       - REMOTE_SLICER_URL=${REMOTE_SLICER_URL:-http://orca:8000/slice}
       - ORCA_API_KEY=${ORCA_API_KEY}

@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+import httpx
 from pydantic import BaseModel, Field
 
 from app.commerce.providers.ecpay import ecpay_settings
@@ -30,7 +31,11 @@ from app.services.printer.dispatcher import (
     telemetry_to_dict,
 )
 from app.services.core.runtime_config import runtime_config
-from app.services.slicing.profiles import SlicerProfileError, profile_manager
+from app.services.slicing.profiles import (
+    MAX_PROFILE_UPLOAD_BYTES,
+    SlicerProfileError,
+    profile_manager,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +338,56 @@ async def admin_camera_ticket(identity: str = Depends(require_admin)):
     }
 
 
+def _remote_slicer_base_url() -> str:
+    raw = (settings.remote_slicer_url or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    if raw.endswith("/slice"):
+        raw = raw[: -len("/slice")].rstrip("/")
+    return raw
+
+
+def _remote_slicer_headers() -> dict[str, str]:
+    api_key = (settings.orca_api_key or "").strip()
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
+async def _sync_profile_to_remote(profile_id: str, raw_bytes: bytes) -> tuple[bool, str | None]:
+    base_url = _remote_slicer_base_url()
+    if not base_url:
+        return True, None
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{base_url}/profiles",
+                headers=_remote_slicer_headers(),
+                files={"file": (f"{profile_id}.3mf", raw_bytes, "application/octet-stream")},
+                data={"profile_id": profile_id},
+            )
+        if resp.status_code >= 400:
+            return False, f"遠端切片服務同步失敗 (HTTP {resp.status_code}): {resp.text[:200]}"
+        return True, None
+    except Exception as e:
+        return False, f"遠端切片服務同步連線異常: {e}"
+
+
+async def _delete_profile_from_remote(profile_id: str) -> tuple[bool, str | None]:
+    base_url = _remote_slicer_base_url()
+    if not base_url:
+        return True, None
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.delete(
+                f"{base_url}/profiles/{profile_id}",
+                headers=_remote_slicer_headers(),
+            )
+        if resp.status_code >= 400:
+            return False, f"遠端切片服務刪除同步失敗 (HTTP {resp.status_code})"
+        return True, None
+    except Exception as e:
+        return False, f"遠端切片服務刪除同步連線異常: {e}"
+
+
 @router.get("/slicer/profiles", summary="管理員列出所有 3MF 設定檔與完整材質規格")
 async def admin_list_profiles(identity: str = Depends(require_admin)):
     active_id, profiles = profile_manager.list_profiles()
@@ -340,6 +395,93 @@ async def admin_list_profiles(identity: str = Depends(require_admin)):
         "success": True,
         "active_profile_id": active_id,
         "profiles": [p.to_dict(active_id=active_id) for p in profiles],
+    }
+
+
+@router.post("/slicer/profiles", summary="管理員上傳並驗證 OrcaSlicer .3mf 切片設定檔")
+async def admin_upload_profile(
+    file: UploadFile = File(..., description="從 OrcaSlicer 匯出的 .3mf 專案檔（上限 25MB）"),
+    profile_id: str | None = Form(None, description="設定檔代號（選填，預設使用檔名）"),
+    set_active: bool = Form(False, description="上傳後是否立即設為預設啟用設定檔"),
+    identity: str = Depends(require_admin),
+):
+    raw_name = (file.filename or "").strip()
+    if not raw_name.lower().endswith(".3mf"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="僅接受副檔名為 .3mf 的 OrcaSlicer 專案設定檔",
+        )
+
+    candidate_id = (profile_id or "").strip() or Path(raw_name).stem
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > MAX_PROFILE_UPLOAD_BYTES:
+            chunks.clear()
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail="3MF 設定檔大小不可超過 25MB",
+            )
+        chunks.append(chunk)
+
+    raw_bytes = b"".join(chunks)
+    chunks.clear()
+
+    try:
+        prof = profile_manager.save_profile(raw_bytes, candidate_id, set_active=set_active)
+    except SlicerProfileError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
+
+    synced, sync_warning = await _sync_profile_to_remote(prof.profile_id, raw_bytes)
+    active_id, profiles = profile_manager.list_profiles()
+    logger.info(
+        f"🧵 管理員 ({identity}) 上傳 3MF 設定檔 '{prof.profile_id}.3mf' "
+        f"(set_active={set_active}, synced={synced})"
+    )
+    return {
+        "success": True,
+        "active_profile_id": active_id,
+        "profile": prof.to_dict(active_id=active_id),
+        "profiles": [p.to_dict(active_id=active_id) for p in profiles],
+        "orca_synced": synced,
+        "orca_sync_warning": sync_warning,
+        "message": (
+            f"已安全驗證並儲存「{prof.profile_id}.3mf」（{prof.filament_type}・{prof.filament_name}）"
+            + ("，並設為目前預設！" if set_active else "！")
+        ),
+    }
+
+
+@router.delete("/slicer/profiles/{profile_id}", summary="管理員刪除後台上傳的 .3mf 設定檔")
+async def admin_delete_profile(
+    profile_id: str,
+    identity: str = Depends(require_admin),
+):
+    try:
+        clean_id = profile_manager.validate_profile_id(profile_id)
+        profile_manager.delete_profile(clean_id)
+    except SlicerProfileError as e:
+        if e.code == "PROFILE_NOT_FOUND":
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        if e.code in {"PROFILE_IN_USE", "BUILTIN_PROFILE_READONLY"}:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
+
+    synced, sync_warning = await _delete_profile_from_remote(clean_id)
+    active_id, profiles = profile_manager.list_profiles()
+    logger.info(f"🗑️ 管理員 ({identity}) 刪除 3MF 設定檔 '{clean_id}.3mf' (synced={synced})")
+    return {
+        "success": True,
+        "profile_id": clean_id,
+        "active_profile_id": active_id,
+        "profiles": [p.to_dict(active_id=active_id) for p in profiles],
+        "orca_synced": synced,
+        "orca_sync_warning": sync_warning,
+        "message": f"已刪除設定檔「{clean_id}.3mf」。",
     }
 
 
@@ -351,7 +493,8 @@ async def admin_activate_profile(
     try:
         prof = profile_manager.set_active_profile_id(profile_id)
     except SlicerProfileError as e:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+        code = status.HTTP_404_NOT_FOUND if e.code == "PROFILE_NOT_FOUND" else status.HTTP_422_UNPROCESSABLE_CONTENT
+        raise HTTPException(status_code=code, detail=str(e))
 
     active_id, profiles = profile_manager.list_profiles()
     logger.info(f"🧵 管理員 ({identity}) 已切換啟用 3MF 設定檔為 '{prof.profile_id}' ({prof.filament_type} / {prof.filament_name})")

@@ -47,8 +47,9 @@ class Settings(BaseSettings):
     # OrcaSlicer 可執行檔路徑
     orca_slicer_path: str = "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
 
-    # 3MF 專案設定檔目錄與預設啟用代號（未指定且無 active.json 時嚴格報錯，不隨意猜測 3MF）
+    # 3MF 專案設定檔目錄（隨版本庫唯讀基底）與管理後台上傳目錄（持久化於 data/profiles）
     orca_profiles_dir: str = "./orca/profiles"
+    custom_profiles_dir: str = "./data/profiles"
     orca_active_profile: str = ""
 
     # 相容舊版：OrcaSlicer --datadir / --load-settings / --load-filaments（若未提供 3MF 時備用）
@@ -130,6 +131,10 @@ class Settings(BaseSettings):
     @property
     def gcode_path(self) -> Path:
         return Path(self.gcode_dir)
+
+    @property
+    def custom_profiles_path(self) -> Path:
+        return Path(self.custom_profiles_dir)
 
     @property
     def max_upload_bytes(self) -> int:

@@ -2,9 +2,9 @@
 CloudPrint Backend — 3MF 切片設定檔解析與管理 (ProfileManager)
 
 職責：
-1. 從 OrcaSlicer 匯出的 `.3mf` 專案檔 (`Metadata/project_settings.config`) 解析機台、工藝、線材與成型範圍
-2. 計算不可偽造的設定檔指紋 (`config_hash`)
-3. 管理 `profiles/` 目錄下的多個 `.3mf` 設定檔與預設啟用項目（優先持久化於 `data/runtime_config.json`）
+1. 嚴格驗證並從 OrcaSlicer 匯出的 `.3mf` 專案檔 (`Metadata/project_settings.config`) 解析機台、工藝、線材與成型範圍
+2. 防護惡意 3MF 上傳（ZIP 炸彈、路徑穿越、符號連結、post_process 腳本注入、缺少關鍵安全參數）
+3. 統一管理管理員網頁上傳目錄 (`data/profiles/`) 與版本庫基底目錄 (`orca/profiles/`)，上傳檔持久化且優先覆蓋
 """
 
 from __future__ import annotations
@@ -14,8 +14,11 @@ import hashlib
 import io
 import json
 import logging
+import math
+import os
 from pathlib import Path
 import re
+import stat
 import zipfile
 
 from app.config import settings
@@ -24,6 +27,10 @@ from app.services.core.runtime_config import runtime_config
 logger = logging.getLogger(__name__)
 
 _PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+MAX_PROFILE_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_PROFILE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+MAX_PROJECT_CONFIG_BYTES = 2 * 1024 * 1024
+MAX_ZIP_ENTRIES = 500
 
 
 class SlicerError(Exception):
@@ -33,7 +40,7 @@ class SlicerError(Exception):
 
 
 class SlicerProfileError(SlicerError):
-    """3MF 設定檔未指定、不存在或解析失敗。"""
+    """3MF 設定檔未指定、不存在或解析/安全驗證失敗。"""
 
     def __init__(self, message: str, code: str = "PROFILE_ERROR"):
         super().__init__(message)
@@ -62,12 +69,16 @@ class ThreeMFProfile:
     bed_target: float
     build_volume: tuple[float, float, float]
     cli_settings_json: bytes
+    source: str = "builtin"
+    deletable: bool = False
 
     def to_dict(self, active_id: str | None = None) -> dict:
         return {
             "profile_id": self.profile_id,
             "filename": self.path.name,
             "is_active": self.profile_id == active_id if active_id is not None else False,
+            "source": self.source,
+            "deletable": self.deletable,
             "config_hash": self.config_hash,
             "machine_name": self.machine_name,
             "process_name": self.process_name,
@@ -90,103 +101,254 @@ class ThreeMFProfile:
         }
 
 
-def _first_str(val: object, default: str = "") -> str:
+def _first_str(val: object) -> str:
     if isinstance(val, list):
         for item in val:
             s = str(item or "").strip()
             if s:
                 return s
-        return default
+        return ""
     if val is not None:
-        s = str(val).strip()
-        if s:
-            return s
-    return default
+        return str(val).strip()
+    return ""
 
 
-def _first_float(val: object, default: float) -> float:
+def _require_str(val: object, field_name: str, filename: str) -> str:
+    parsed = _first_str(val)
+    if not parsed:
+        raise SlicerProfileError(
+            f"3MF 設定檔 '{filename}' 缺少必要欄位 '{field_name}'",
+            code="INVALID_3MF_PROFILE",
+        )
+    return parsed
+
+
+def _require_float(
+    val: object,
+    field_name: str,
+    filename: str,
+    *,
+    min_val: float,
+    max_val: float,
+) -> float:
+    raw = val[0] if isinstance(val, list) and val else val
+    if raw is None or raw == "":
+        raise SlicerProfileError(
+            f"3MF 設定檔 '{filename}' 缺少必要數值欄位 '{field_name}'",
+            code="INVALID_3MF_PROFILE",
+        )
     try:
-        if isinstance(val, list) and val:
-            return float(val[0])
-        if val is not None:
-            return float(val)  # type: ignore[arg-type]
+        num = float(raw)  # type: ignore[arg-type]
     except (ValueError, TypeError):
-        pass
-    return default
+        raise SlicerProfileError(
+            f"3MF 設定檔 '{filename}' 的 '{field_name}' 數值格式錯誤: {raw!r}",
+            code="INVALID_3MF_PROFILE",
+        )
+    if not math.isfinite(num) or num < min_val or num > max_val:
+        raise SlicerProfileError(
+            f"3MF 設定檔 '{filename}' 的 '{field_name}' 超出合理安全範圍 ({min_val} ~ {max_val}): {num}",
+            code="INVALID_3MF_PROFILE",
+        )
+    return num
 
 
-def _parse_build_volume(proj: dict) -> tuple[float, float, float]:
-    """從 3MF project_settings.config 的 printable_area 與 printable_height 解析成型範圍 (X, Y, Z)。"""
-    x_span, y_span, z_height = 220.0, 220.0, 240.0
-    try:
-        area = proj.get("printable_area")
-        if isinstance(area, list) and area:
-            xs, ys = [], []
-            for pt in area:
-                if isinstance(pt, str) and "x" in pt.lower():
-                    parts = pt.lower().split("x")
-                    if len(parts) == 2:
-                        xs.append(float(parts[0]))
-                        ys.append(float(parts[1]))
-            if xs and ys:
-                x_span = max(xs) - min(xs)
-                y_span = max(ys) - min(ys)
-        h_val = proj.get("printable_height")
-        if h_val is not None:
-            z_height = float(h_val)
-    except Exception:
-        pass
-    return (
-        x_span if x_span > 0 else 220.0,
-        y_span if y_span > 0 else 220.0,
-        z_height if z_height > 0 else 240.0,
-    )
+def _parse_build_volume(proj: dict, filename: str = "profile.3mf") -> tuple[float, float, float]:
+    """從 3MF project_settings.config 的 printable_area 與 printable_height 嚴格解析成型範圍 (X, Y, Z)。"""
+    area = proj.get("printable_area")
+    if not isinstance(area, list) or len(area) < 2:
+        raise SlicerProfileError(
+            f"3MF 設定檔 '{filename}' 缺少有效的 printable_area 熱床尺寸定義",
+            code="INVALID_3MF_PROFILE",
+        )
+
+    xs: list[float] = []
+    ys: list[float] = []
+    for pt in area:
+        if isinstance(pt, str) and "x" in pt.lower():
+            parts = pt.lower().split("x")
+            if len(parts) == 2:
+                try:
+                    x = float(parts[0])
+                    y = float(parts[1])
+                    if math.isfinite(x) and math.isfinite(y):
+                        xs.append(x)
+                        ys.append(y)
+                except ValueError:
+                    continue
+
+    if not xs or not ys:
+        raise SlicerProfileError(
+            f"3MF 設定檔 '{filename}' 的 printable_area 座標無法解析",
+            code="INVALID_3MF_PROFILE",
+        )
+
+    x_span = max(xs) - min(xs)
+    y_span = max(ys) - min(ys)
+    z_height = _require_float(proj.get("printable_height"), "printable_height", filename, min_val=10.0, max_val=2000.0)
+
+    if x_span <= 0 or x_span > 2000 or y_span <= 0 or y_span > 2000:
+        raise SlicerProfileError(
+            f"3MF 設定檔 '{filename}' 的熱床面積尺寸不合法 ({x_span}×{y_span}mm)",
+            code="INVALID_3MF_PROFILE",
+        )
+
+    return (x_span, y_span, z_height)
 
 
-def _parse_3mf_bytes(raw_3mf: bytes, profile_id: str, path: Path) -> ThreeMFProfile:
-    """驗證並解析 .3mf 二進位內容中的 Metadata/project_settings.config。"""
+def _validate_zip_archive(raw_3mf: bytes, filename: str) -> dict:
+    """驗證 .3mf ZIP 結構安全性（Magic Header、防 Zip Bomb、防 Path Traversal、防 Symlink）並讀取 project_settings.config。"""
+    if not raw_3mf:
+        raise SlicerProfileError("上傳的 3MF 檔案為空", code="EMPTY_PROFILE_FILE")
+    if len(raw_3mf) > MAX_PROFILE_UPLOAD_BYTES:
+        raise SlicerProfileError(
+            f"3MF 設定檔超過大小上限 ({MAX_PROFILE_UPLOAD_BYTES // 1024 // 1024} MB)",
+            code="PROFILE_TOO_LARGE",
+        )
+    if not raw_3mf.startswith(b"PK\x03\x04"):
+        raise SlicerProfileError(
+            f"檔案 '{filename}' 不是有效的 ZIP / 3MF 格式（檔頭不符）",
+            code="INVALID_3MF_PROFILE",
+        )
+
     try:
         with zipfile.ZipFile(io.BytesIO(raw_3mf), "r") as z:
-            if "Metadata/project_settings.config" not in z.namelist():
+            infos = z.infolist()
+            if len(infos) > MAX_ZIP_ENTRIES:
                 raise SlicerProfileError(
-                    f"3MF 檔案 '{path.name}' 缺少 Metadata/project_settings.config（請由 OrcaSlicer 另存專案產生）",
+                    f"3MF 壓縮包內含過多條目 ({len(infos)} > {MAX_ZIP_ENTRIES})",
+                    code="UNSAFE_3MF_PROFILE",
+                )
+
+            total_uncompressed = 0
+            cfg_info: zipfile.ZipInfo | None = None
+            for info in infos:
+                name = info.filename
+                if name.startswith(("/", "\\")) or ".." in Path(name).parts:
+                    raise SlicerProfileError(
+                        f"3MF 壓縮包內含不安全的路徑穿越條目: '{name}'",
+                        code="UNSAFE_3MF_PROFILE",
+                    )
+                mode = info.external_attr >> 16
+                if stat.S_ISLNK(mode):
+                    raise SlicerProfileError(
+                        f"3MF 壓縮包內含不允許的符號連結 (Symlink): '{name}'",
+                        code="UNSAFE_3MF_PROFILE",
+                    )
+                if info.file_size < 0:
+                    raise SlicerProfileError("3MF 條目大小異常", code="UNSAFE_3MF_PROFILE")
+                total_uncompressed += info.file_size
+                if total_uncompressed > MAX_PROFILE_UNCOMPRESSED_BYTES:
+                    raise SlicerProfileError(
+                        f"3MF 解壓縮容量超過安全上限 ({MAX_PROFILE_UNCOMPRESSED_BYTES // 1024 // 1024} MB)",
+                        code="UNSAFE_3MF_PROFILE",
+                    )
+                if name == "Metadata/project_settings.config":
+                    cfg_info = info
+
+            if cfg_info is None:
+                raise SlicerProfileError(
+                    f"3MF 檔案 '{filename}' 缺少 Metadata/project_settings.config（請由 OrcaSlicer 匯出專案檔產生）",
                     code="INVALID_3MF_PROFILE",
                 )
-            raw_cfg = z.read("Metadata/project_settings.config")
-            proj: dict = json.loads(raw_cfg)
+            if cfg_info.file_size > MAX_PROJECT_CONFIG_BYTES:
+                raise SlicerProfileError(
+                    f"Metadata/project_settings.config 超過 {MAX_PROJECT_CONFIG_BYTES // 1024 // 1024} MB 安全上限",
+                    code="UNSAFE_3MF_PROFILE",
+                )
+
+            raw_cfg = z.read(cfg_info)
+            if len(raw_cfg) > MAX_PROJECT_CONFIG_BYTES:
+                raise SlicerProfileError(
+                    "Metadata/project_settings.config 實際解壓後超過安全上限",
+                    code="UNSAFE_3MF_PROFILE",
+                )
     except SlicerProfileError:
         raise
     except Exception as e:
-        logger.warning(f"解析 3MF 設定檔 '{path.name}' 失敗: {e}")
+        logger.warning(f"驗證 3MF 壓縮包 '{filename}' 失敗: {e}")
         raise SlicerProfileError(
-            f"無法解析 3MF 設定檔 '{path.name}'",
+            f"無法讀取 3MF 設定檔 '{filename}'（檔案損毀或格式錯誤）",
             code="INVALID_3MF_PROFILE",
+        )
+
+    try:
+        proj = json.loads(raw_cfg.decode("utf-8"))
+    except Exception as e:
+        raise SlicerProfileError(
+            f"3MF 內的 Metadata/project_settings.config 不是合法 JSON ({e})",
+            code="INVALID_3MF_PROFILE",
+        )
+
+    if not isinstance(proj, dict):
+        raise SlicerProfileError(
+            "3MF Metadata/project_settings.config 必須為 JSON 物件",
+            code="INVALID_3MF_PROFILE",
+        )
+
+    return proj
+
+
+def _parse_3mf_bytes(
+    raw_3mf: bytes,
+    profile_id: str,
+    path: Path,
+    *,
+    source: str = "builtin",
+    deletable: bool = False,
+) -> ThreeMFProfile:
+    """驗證並解析 .3mf 二進位內容中的 Metadata/project_settings.config。"""
+    filename = path.name
+    proj = _validate_zip_archive(raw_3mf, filename)
+
+    # 安全阻斷：拒絕內含 post_process 外部執行腳本指令的 3MF（防範 OrcaSlicer 執行系統指令 RCE）
+    post_proc = proj.get("post_process")
+    has_post_proc = (
+        any(str(item).strip() for item in post_proc)
+        if isinstance(post_proc, list)
+        else bool(str(post_proc or "").strip())
+    )
+    if has_post_proc:
+        raise SlicerProfileError(
+            f"3MF 設定檔 '{filename}' 包含 post_process 外部腳本指令，基於安全考量拒絕載入。",
+            code="UNSAFE_3MF_PROFILE",
         )
 
     canonical = json.dumps(proj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     config_hash = hashlib.sha256(canonical).hexdigest()[:8]
 
-    machine_name = str(proj.get("printer_settings_id") or proj.get("printer_model") or "Unknown Machine")
-    process_name = str(proj.get("print_settings_id") or "Unknown Process")
-    filament_name = _first_str(proj.get("filament_settings_id"), "Unknown Filament")
-    filament_type = _first_str(proj.get("filament_type"), "PLA")
-    filament_color = _first_str(proj.get("filament_colour") or proj.get("filament_color"), "")
-    filament_vendor = _first_str(proj.get("filament_vendor"), "")
-    filament_density = _first_float(proj.get("filament_density"), 1.24)
-    layer_height = _first_float(proj.get("layer_height"), 0.2)
-    infill_raw = _first_str(proj.get("sparse_infill_density"), "15%")
+    machine_name = _first_str(proj.get("printer_settings_id")) or _require_str(
+        proj.get("printer_model"), "printer_settings_id / printer_model", filename
+    )
+    process_name = _require_str(proj.get("print_settings_id"), "print_settings_id", filename)
+    filament_name = _require_str(proj.get("filament_settings_id"), "filament_settings_id", filename)
+    filament_type = _require_str(proj.get("filament_type"), "filament_type", filename)
+    filament_color = _first_str(proj.get("filament_colour") or proj.get("filament_color"))
+    filament_vendor = _first_str(proj.get("filament_vendor"))
+    filament_density = _require_float(proj.get("filament_density"), "filament_density", filename, min_val=0.3, max_val=10.0)
+    layer_height = _require_float(proj.get("layer_height"), "layer_height", filename, min_val=0.04, max_val=1.5)
+
+    infill_raw = _first_str(proj.get("sparse_infill_density"))
+    if not infill_raw:
+        raise SlicerProfileError(f"3MF 設定檔 '{filename}' 缺少 sparse_infill_density", code="INVALID_3MF_PROFILE")
     infill_density = infill_raw if infill_raw.endswith("%") else f"{infill_raw}%"
-    nozzle_diameter = _first_float(proj.get("nozzle_diameter"), 0.4)
-    curr_bed_type = str(proj.get("curr_bed_type") or "High Temp Plate")
-    nozzle_target = _first_float(
+
+    nozzle_diameter = _require_float(proj.get("nozzle_diameter"), "nozzle_diameter", filename, min_val=0.1, max_val=2.0)
+    curr_bed_type = _require_str(proj.get("curr_bed_type"), "curr_bed_type", filename)
+    nozzle_target = _require_float(
         proj.get("nozzle_temperature_initial_layer") or proj.get("nozzle_temperature"),
-        215.0,
+        "nozzle_temperature",
+        filename,
+        min_val=0.0,
+        max_val=450.0,
     )
-    bed_target = _first_float(
+    bed_target = _require_float(
         proj.get("hot_plate_temp_initial_layer") or proj.get("hot_plate_temp"),
-        60.0,
+        "hot_plate_temp",
+        filename,
+        min_val=0.0,
+        max_val=160.0,
     )
-    build_volume = _parse_build_volume(proj)
+    build_volume = _parse_build_volume(proj, filename=filename)
 
     cli_cfg = dict(proj)
     cli_cfg["from"] = "User"
@@ -216,16 +378,26 @@ def _parse_3mf_bytes(raw_3mf: bytes, profile_id: str, path: Path) -> ThreeMFProf
         bed_target=bed_target,
         build_volume=build_volume,
         cli_settings_json=cli_settings_json,
+        source=source,
+        deletable=deletable,
     )
 
 
 class ProfileManager:
-    """管理多個 .3mf 切片設定檔（支援後台動態切換、上傳、刪除）。
-    嚴格遵守不猜測原則：若呼叫端未指定 profile_id 且系統未設定 active profile，直接拋出 SlicerProfileError。
+    """管理多個 .3mf 切片設定檔（支援網頁上傳至持久化目錄、切換與刪除）。
+    嚴格遵守不猜測原則：若未指定 profile_id 且系統未設定 active profile，直接拋出 SlicerProfileError。
     """
 
     def __init__(self) -> None:
-        self._cache: dict[str, tuple[tuple[int, int], ThreeMFProfile]] = {}
+        self._cache: dict[str, tuple[tuple[str, int, int], ThreeMFProfile]] = {}
+
+    @property
+    def custom_profiles_dir(self) -> Path:
+        configured = Path(settings.custom_profiles_dir)
+        if configured.is_absolute():
+            return configured
+        backend_root = Path(__file__).resolve().parents[3]
+        return (backend_root / configured).resolve()
 
     @property
     def profiles_dir(self) -> Path:
@@ -246,12 +418,23 @@ class ProfileManager:
         clean = (profile_id or "").strip()
         if clean.lower().endswith(".3mf"):
             clean = clean[:-4]
-        if not _PROFILE_ID_RE.fullmatch(clean):
+        if clean.lower() == "active" or not _PROFILE_ID_RE.fullmatch(clean):
             raise SlicerProfileError(
-                f"無效的 3MF 設定檔代號 '{profile_id}'（僅允許英數字、底線與連字號）",
+                f"無效的 3MF 設定檔代號 '{profile_id}'（僅允許 1~64 碼英數字、底線與連字號）",
                 code="INVALID_PROFILE_ID",
             )
         return clean
+
+    def _find_profile_file(self, profile_id: str) -> tuple[Path, str, bool] | None:
+        custom_path = self.custom_profiles_dir / f"{profile_id}.3mf"
+        if custom_path.is_file():
+            return custom_path, "uploaded", True
+
+        builtin_path = self.profiles_dir / f"{profile_id}.3mf"
+        if builtin_path.is_file():
+            return builtin_path, "builtin", False
+
+        return None
 
     def get_active_profile_id(self) -> str | None:
         """讀取當前明確指定的預設 profile_id（優先讀 data/runtime_config.json，次讀 active.json，再讀 ORCA_ACTIVE_PROFILE）。
@@ -261,45 +444,47 @@ class ProfileManager:
         if runtime_active:
             try:
                 clean = self.validate_profile_id(runtime_active)
-                if (self.profiles_dir / f"{clean}.3mf").is_file():
+                if self._find_profile_file(clean):
                     return clean
             except SlicerProfileError:
                 pass
 
-        if self.active_config_path.is_file():
-            try:
-                data = json.loads(self.active_config_path.read_text(encoding="utf-8"))
-                active_id = str(data.get("active_profile_id") or "").strip()
-                if active_id:
-                    return self.validate_profile_id(active_id)
-            except Exception as e:
-                logger.warning(f"讀取 {self.active_config_path} 失敗: {e}")
+        for folder in (self.custom_profiles_dir, self.profiles_dir):
+            active_file = folder / "active.json"
+            if active_file.is_file():
+                try:
+                    data = json.loads(active_file.read_text(encoding="utf-8"))
+                    active_id = str(data.get("active_profile_id") or "").strip()
+                    if active_id:
+                        clean = self.validate_profile_id(active_id)
+                        if self._find_profile_file(clean):
+                            return clean
+                except Exception as e:
+                    logger.warning(f"讀取 {active_file} 失敗: {e}")
 
         env_active = (settings.orca_active_profile or "").strip()
         if env_active:
-            return self.validate_profile_id(env_active)
+            clean = self.validate_profile_id(env_active)
+            if self._find_profile_file(clean):
+                return clean
 
         return None
 
     def set_active_profile_id(self, profile_id: str) -> ThreeMFProfile:
-        """設定預設啟用的 3MF 設定檔（先確認檔案存在且合法，寫入 runtime_config.json 並嘗試同步 active.json）。"""
+        """設定預設啟用的 3MF 設定檔（先確認檔案存在且合法，寫入 runtime_config.json 與 active.json）。"""
         prof = self.get_profile(profile_id)
         runtime_config.set_active_profile_id(prof.profile_id)
-        try:
-            self.profiles_dir.mkdir(parents=True, exist_ok=True)
-            self.active_config_path.write_text(
-                json.dumps({"active_profile_id": prof.profile_id}, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as e:
-            # 容器部署常將 ./orca/profiles 唯讀掛載 (:ro)，已持久化於 data/runtime_config.json 不影響運行
-            logger.debug(f"無法寫入 {self.active_config_path}（唯讀掛載屬正常現象）: {e}")
+        payload = json.dumps({"active_profile_id": prof.profile_id}, indent=2, ensure_ascii=False) + "\n"
+        for folder in (self.custom_profiles_dir, self.profiles_dir):
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / "active.json").write_text(payload, encoding="utf-8")
+            except OSError as e:
+                logger.debug(f"無法寫入 {folder / 'active.json'}（唯讀掛載屬正常現象）: {e}")
         return prof
 
     def get_profile(self, profile_id: str | None = None) -> ThreeMFProfile:
-        """取得指定的 3MF 設定檔；若未傳入則讀取明確設定的 active profile。
-        若未設定任何 profile 或找不到該 .3mf 檔案，立即拋出 SlicerProfileError（絕不盲猜）。
-        """
+        """取得指定的 3MF 設定檔；若未傳入則讀取明確設定的 active profile。"""
         target_id = (profile_id or "").strip()
         if target_id:
             target_id = self.validate_profile_id(target_id)
@@ -312,54 +497,93 @@ class ProfileManager:
                 )
             target_id = active_id
 
-        path = self.profiles_dir / f"{target_id}.3mf"
-        if not path.is_file():
+        found = self._find_profile_file(target_id)
+        if not found:
             raise SlicerProfileError(
                 f"找不到指定的 3MF 切片設定檔: '{target_id}.3mf'",
                 code="PROFILE_NOT_FOUND",
             )
+        path, source, deletable = found
 
         st = path.stat()
-        mtime_key = (st.st_mtime_ns, st.st_size)
+        cache_key = (str(path.resolve()), st.st_mtime_ns, st.st_size)
         cached = self._cache.get(target_id)
-        if cached and cached[0] == mtime_key:
+        if cached and cached[0] == cache_key:
             return cached[1]
 
-        prof = _parse_3mf_bytes(path.read_bytes(), target_id, path.resolve())
-        self._cache[target_id] = (mtime_key, prof)
+        prof = _parse_3mf_bytes(
+            path.read_bytes(),
+            target_id,
+            path.resolve(),
+            source=source,
+            deletable=deletable,
+        )
+        self._cache[target_id] = (cache_key, prof)
         return prof
 
-    def list_profiles(self) -> tuple[str | None, list[ThreeMFProfile]]:
-        """列出 profiles/ 目錄下所有合法的 .3mf 設定檔與當前啟用之 profile_id。"""
-        active_id = self.get_active_profile_id()
-        result: list[ThreeMFProfile] = []
-        if not self.profiles_dir.is_dir():
-            return active_id, result
+    def get_profile_raw_bytes(self, profile_id: str) -> bytes:
+        prof = self.get_profile(profile_id)
+        return prof.path.read_bytes()
 
-        for p in sorted(self.profiles_dir.glob("*.3mf")):
+    def list_profiles(self) -> tuple[str | None, list[ThreeMFProfile]]:
+        """列出上傳目錄與內建目錄所有合法的 .3mf 設定檔（同 ID 以上傳版本優先）。"""
+        active_id = self.get_active_profile_id()
+        seen_ids: set[str] = set()
+
+        for folder in (self.custom_profiles_dir, self.profiles_dir):
+            if not folder.is_dir():
+                continue
+            for p in sorted(folder.glob("*.3mf")):
+                try:
+                    pid = self.validate_profile_id(p.stem)
+                    seen_ids.add(pid)
+                except SlicerProfileError:
+                    continue
+
+        result: list[ThreeMFProfile] = []
+        for pid in sorted(seen_ids):
             try:
-                pid = self.validate_profile_id(p.stem)
                 result.append(self.get_profile(pid))
             except Exception as e:
-                logger.warning(f"略過無效的 3MF 設定檔 {p.name}: {e}")
+                logger.warning(f"略過無效的 3MF 設定檔 {pid}.3mf: {e}")
+
         return active_id, result
 
     def save_profile(self, raw_bytes: bytes, profile_id: str, set_active: bool = False) -> ThreeMFProfile:
-        """驗證並儲存上傳的 .3mf 設定檔至 profiles/ 目錄。"""
+        """嚴格驗證並原子寫入上傳的 .3mf 設定檔至持久化目錄 (data/profiles/)。"""
         clean_id = self.validate_profile_id(profile_id)
-        self.profiles_dir.mkdir(parents=True, exist_ok=True)
-        target_path = (self.profiles_dir / f"{clean_id}.3mf").resolve()
-        # 先在記憶體中驗證 3MF 包含合法的 Metadata/project_settings.config
-        prof = _parse_3mf_bytes(raw_bytes, clean_id, target_path)
-        target_path.write_bytes(raw_bytes)
+        dest_dir = self.custom_profiles_dir.resolve()
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        target_path = (dest_dir / f"{clean_id}.3mf").resolve()
+        if target_path.parent != dest_dir:
+            raise SlicerProfileError("非法的目標檔案路徑", code="INVALID_PROFILE_ID")
+
+        # 先於記憶體中完成全套安全檢查與欄位驗證，未通過絕不寫入磁碟
+        prof = _parse_3mf_bytes(
+            raw_bytes,
+            clean_id,
+            target_path,
+            source="uploaded",
+            deletable=True,
+        )
+
+        tmp_path = dest_dir / f".{clean_id}.{os.getpid()}.tmp"
+        try:
+            tmp_path.write_bytes(raw_bytes)
+            os.replace(tmp_path, target_path)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
         st = target_path.stat()
-        self._cache[clean_id] = ((st.st_mtime_ns, st.st_size), prof)
+        self._cache[clean_id] = ((str(target_path), st.st_mtime_ns, st.st_size), prof)
         if set_active:
             self.set_active_profile_id(clean_id)
         return prof
 
     def delete_profile(self, profile_id: str) -> None:
-        """刪除指定的 .3mf 設定檔（禁止刪除當前正在啟用中的預設設定檔）。"""
+        """刪除後台上傳的 .3mf 設定檔（禁止刪除當前啟用中的預設設定檔或唯讀內建檔）。"""
         clean_id = self.validate_profile_id(profile_id)
         active_id = self.get_active_profile_id()
         if clean_id == active_id:
@@ -367,11 +591,21 @@ class ProfileManager:
                 f"設定檔 '{clean_id}' 目前為啟用中的預設設定檔，請先切換至其他設定檔後再刪除。",
                 code="PROFILE_IN_USE",
             )
-        target_path = self.profiles_dir / f"{clean_id}.3mf"
-        if not target_path.is_file():
-            raise SlicerProfileError(f"找不到要刪除的 3MF 設定檔: '{clean_id}.3mf'", code="PROFILE_NOT_FOUND")
-        target_path.unlink()
-        self._cache.pop(clean_id, None)
+
+        custom_path = self.custom_profiles_dir / f"{clean_id}.3mf"
+        if custom_path.is_file():
+            custom_path.unlink()
+            self._cache.pop(clean_id, None)
+            return
+
+        builtin_path = self.profiles_dir / f"{clean_id}.3mf"
+        if builtin_path.is_file():
+            raise SlicerProfileError(
+                f"'{clean_id}.3mf' 為系統唯讀內建設定檔，無法從網頁刪除（可透過上傳同名檔案覆寫）。",
+                code="BUILTIN_PROFILE_READONLY",
+            )
+
+        raise SlicerProfileError(f"找不到要刪除的 3MF 設定檔: '{clean_id}.3mf'", code="PROFILE_NOT_FOUND")
 
 
 profile_manager = ProfileManager()
@@ -383,8 +617,5 @@ def load_3mf_profile(profile_id: str | None = None) -> ThreeMFProfile:
 
 
 def compute_slicer_config_hash(profile_id: str | None = None) -> str:
-    """計算指定（或當前啟用）的 3MF 設定檔指紋 (8 碼)。
-    若未指定且未設定 active profile，直接拋出 SlicerProfileError，絕不回傳假雜湊。
-    """
+    """計算指定（或當前啟用）的 3MF 設定檔指紋 (8 碼)。"""
     return profile_manager.get_profile(profile_id).config_hash
-
