@@ -7,6 +7,10 @@ const props = defineProps({
     type: Object,
     default: null,
   },
+  files: {
+    type: Array,
+    default: () => [],
+  },
   // 縮放百分比，預覽即時跟著改變
   scale: {
     type: Number,
@@ -30,9 +34,17 @@ const isLoading = ref(false)
 const sliceProgress = ref(0)
 let progressTimer = null
 
+const effectiveFiles = computed(() => {
+  if (Array.isArray(props.files) && props.files.length > 0) {
+    return props.files.filter(Boolean)
+  }
+  return props.file ? [props.file] : []
+})
+
 const sliceStageLabel = computed(() => {
   const p = sliceProgress.value
-  if (p < 25) return '解析 3D 網格與切片分層…'
+  const multi = effectiveFiles.value.length > 1
+  if (p < 25) return multi ? `解析 ${effectiveFiles.value.length} 件模型網格與自動排盤…` : '解析 3D 網格與切片分層…'
   if (p < 55) return '計算外牆輪廓與內部填充…'
   if (p < 82) return '生成支撐與最佳化噴頭路徑…'
   return '匯出 G-code 並估算耗材工時…'
@@ -40,7 +52,7 @@ const sliceStageLabel = computed(() => {
 
 const {
   initViewer,
-  loadStl,
+  loadStls,
   setScale,
   setSlicing,
   handleResize,
@@ -56,9 +68,11 @@ function startProgressSimulation() {
   clearInterval(progressTimer)
   sliceProgress.value = 6
   const startTime = performance.now()
-  // 依模型體積與檔案大小動態估算基準切片時間（約 3.5s ~ 10s）
-  const fileSizeMb = (props.file?.size || 1024 * 1024) / (1024 * 1024)
-  const tauMs = Math.min(9000, Math.max(2800, 2600 + fileSizeMb * 450))
+  // 依模型總檔案大小與件數動態估算基準切片時間（約 3.5s ~ 12s）
+  const totalBytes = effectiveFiles.value.reduce((acc, f) => acc + (f?.size || 0), 0) || 1024 * 1024
+  const fileSizeMb = totalBytes / (1024 * 1024)
+  const countBonus = Math.max(0, effectiveFiles.value.length - 1) * 400
+  const tauMs = Math.min(11000, Math.max(2800, 2600 + fileSizeMb * 450 + countBonus))
 
   progressTimer = setInterval(() => {
     const elapsed = performance.now() - startTime
@@ -74,16 +88,17 @@ function stopProgressSimulation() {
   sliceProgress.value = 100
 }
 
-async function loadFileContent(file) {
-  if (!file) return
+async function loadFilesContent(fileList) {
+  const list = Array.isArray(fileList) ? fileList.filter(Boolean) : []
+  if (list.length === 0) return
 
   isLoading.value = true
   try {
-    const buffer = await file.arrayBuffer()
-    loadStl(buffer)
+    const buffers = await Promise.all(list.map((f) => f.arrayBuffer()))
+    loadStls(buffers)
     emit('dimensions', { ...baseDimensions.value })
   } catch (error) {
-    console.error('Failed to load STL file into viewer:', error)
+    console.error('Failed to load STL files into viewer:', error)
   } finally {
     isLoading.value = false
   }
@@ -92,8 +107,8 @@ async function loadFileContent(file) {
 onMounted(() => {
   if (canvasContainer.value) {
     initViewer(canvasContainer.value)
-    if (props.file) {
-      loadFileContent(props.file)
+    if (effectiveFiles.value.length > 0) {
+      loadFilesContent(effectiveFiles.value)
     }
   }
 })
@@ -130,12 +145,13 @@ watch(
 )
 
 watch(
-  () => props.file,
-  (newFile) => {
-    if (newFile) {
-      loadFileContent(newFile)
+  effectiveFiles,
+  (newFiles) => {
+    if (newFiles && newFiles.length > 0) {
+      loadFilesContent(newFiles)
     }
-  }
+  },
+  { deep: true }
 )
 
 onUnmounted(() => {

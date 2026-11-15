@@ -1,14 +1,24 @@
 import { ref } from 'vue'
 import { pricingInfo, siteMeta, slicerConfig } from './useSiteConfig.js'
 
+function normalizeFilesInput(fileOrFiles) {
+  if (!fileOrFiles) return []
+  if (Array.isArray(fileOrFiles)) return fileOrFiles.filter(Boolean)
+  return [fileOrFiles]
+}
+
 /**
- * 快取鍵產生器：結合檔案指紋、縮放、擺放策略與目前啟用設定檔／費率雜湊
+ * 快取鍵產生器：結合單檔或多檔指紋、縮放、擺放策略與目前啟用設定檔／費率雜湊
  */
-export function getSliceCacheKey(file, scale = 100, orientation = 'original') {
-  if (!file) return ''
-  const fileId = `${file.name}_${file.size}_${file.lastModified || ''}`
+export function getSliceCacheKey(fileOrFiles, scale = 100, orientation = 'original') {
+  const files = normalizeFilesInput(fileOrFiles)
+  if (files.length === 0) return ''
+  const fileTags = files
+    .map((f) => `${f.name}_${f.size}_${f.lastModified || ''}`)
+    .sort()
+    .join('|')
   const cfgTag = `${slicerConfig.activeProfileId || 'def'}_${slicerConfig.configHash || 'h'}_${pricingInfo.pricePerGram}_${pricingInfo.minPrintFee}_${pricingInfo.cvsShippingFee}_${pricingInfo.freeShippingThreshold}`
-  return `${fileId}_${Math.round(scale)}_${orientation}_${cfgTag}`
+  return `${fileTags}_${Math.round(scale)}_${orientation}_${cfgTag}`
 }
 
 // 模組級記憶體快取：同一 Session 內切換擺放或縮放時秒開 (0ms)
@@ -62,19 +72,20 @@ export function useSliceEstimate() {
   }
 
   /**
-   * Sends the STL file to the slice estimate API endpoint.
-   * @param {File} file - STL file to estimate
+   * Sends one or more STL/3MF files to the slice estimate API endpoint.
+   * @param {File|File[]} fileOrFiles - STL/3MF file(s) to estimate
    * @param {number} [scale=100] - 等比例縮放百分比
    * @param {string} [orientation='original'] - 擺放策略: original | ground_largest | algorithm_best
    * @returns {Promise<Object|null>} Slice estimate result or null on failure
    */
-  const estimate = async (file, scale = 100, orientation = 'original') => {
-    if (!file) {
-      error.value = '請選擇有效的 STL 檔案'
+  const estimate = async (fileOrFiles, scale = 100, orientation = 'original') => {
+    const files = normalizeFilesInput(fileOrFiles)
+    if (files.length === 0) {
+      error.value = '請選擇有效的 STL 或 3MF 檔案'
       return null
     }
 
-    const key = getSliceCacheKey(file, scale, orientation)
+    const key = getSliceCacheKey(files, scale, orientation)
 
     // 1. 命中快取：直接秒回，中止先前可能正在發送的請求
     if (key && estimateCache.has(key)) {
@@ -100,7 +111,13 @@ export function useSliceEstimate() {
 
     try {
       const formData = new FormData()
-      formData.append('file', file)
+      if (files.length === 1) {
+        formData.append('file', files[0])
+      } else {
+        for (const f of files) {
+          formData.append('files', f)
+        }
+      }
       formData.append('scale', String(scale))
       formData.append('orientation', orientation)
 

@@ -12,9 +12,30 @@ onMounted(() => {
   loadSiteConfig()
 })
 
-const selectedFile = ref(null)
+const plateItems = ref([]) // [{ id, file, qty }]
+let nextItemId = 1
+const addMoreInput = ref(null)
+const addError = ref('')
+
+const expandedFiles = computed(() => {
+  const list = []
+  for (const item of plateItems.value) {
+    const count = Math.max(1, Math.min(20, Number(item.qty) || 1))
+    for (let i = 0; i < count; i++) {
+      list.push(item.file)
+    }
+  }
+  return list
+})
+
+const selectedFile = computed(() => expandedFiles.value[0] || null)
+const totalModelCount = computed(() => expandedFiles.value.length)
+const totalSizeMb = computed(() => {
+  const bytes = expandedFiles.value.reduce((acc, f) => acc + (f?.size || 0), 0)
+  return (bytes / 1024 / 1024).toFixed(2)
+})
 const sourceInfo = ref(null) // Printables 匯入時的模型來源資訊
-const hasFile = computed(() => !!selectedFile.value)
+const hasFile = computed(() => plateItems.value.length > 0)
 const previewTab = ref('model') // 'model' | 'gcode'
 const userPickedTab = ref(false)
 const gcodeReady = ref(false)
@@ -83,11 +104,11 @@ function onBaseDimensions(dims) {
 // 排程切片試算：若已有快取則秒切 (0ms)，未快取則防抖送出
 function triggerSliceEstimate() {
   clearTimeout(sliceTimer)
-  if (scaledOversize.value) return // 前端已知超限，不浪費一次切片
+  if (scaledOversize.value || expandedFiles.value.length === 0) return
 
-  // 1. 若前端已有此 (file, scale, orientation) 組合的快取，立即套用，不跳轉分頁也不等待防抖
-  if (hasCache(selectedFile.value, scalePercent.value, orientation.value)) {
-    estimate(selectedFile.value, scalePercent.value, orientation.value)
+  // 1. 若前端已有此 (files, scale, orientation) 組合的快取，立即套用，不跳轉分頁也不等待防抖
+  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value)) {
+    estimate(expandedFiles.value, scalePercent.value, orientation.value)
     return
   }
 
@@ -95,7 +116,7 @@ function triggerSliceEstimate() {
   resetPreview()
   reset()
   sliceTimer = setTimeout(() => {
-    estimate(selectedFile.value, scalePercent.value, orientation.value)
+    estimate(expandedFiles.value, scalePercent.value, orientation.value)
   }, SLICE_DEBOUNCE_MS)
 }
 
@@ -109,9 +130,9 @@ watch(jobId, (newId, oldId) => {
 // 拉動縮放拉桿時：3D 模型預覽即時縮放，若命中本機快取則即時更新報價，未命中則等放開滑鼠 (@change) 才送出切片
 function onScaleDrag() {
   clearTimeout(sliceTimer)
-  if (scaledOversize.value) return
-  if (hasCache(selectedFile.value, scalePercent.value, orientation.value)) {
-    estimate(selectedFile.value, scalePercent.value, orientation.value)
+  if (scaledOversize.value || expandedFiles.value.length === 0) return
+  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value)) {
+    estimate(expandedFiles.value, scalePercent.value, orientation.value)
     return
   }
   if (previewTab.value === 'gcode') {
@@ -165,31 +186,114 @@ function resetPreview() {
   gcodeError.value = ''
 }
 
-function onDropzoneSelected(file) {
+function onDropzoneFilesSelected(files) {
   sourceInfo.value = null
-  onFileSelected(file)
+  onFilesSelected(files)
 }
 
 function onPrintablesImported(file, info) {
   sourceInfo.value = info
-  onFileSelected(file)
+  onFilesSelected([file])
 }
 
-function onFileSelected(file) {
+function onFilesSelected(files) {
+  const list = Array.isArray(files) ? files.filter(Boolean) : [files].filter(Boolean)
+  if (list.length === 0) return
   clearTimeout(sliceTimer)
-  selectedFile.value = file
+  addError.value = ''
+  plateItems.value = list.slice(0, 20).map((f) => ({
+    id: nextItemId++,
+    file: f,
+    qty: 1,
+  }))
   baseDims.value = null
   scalePercent.value = 100
   orientationIndex.value = 0 // 預設使用原始設計朝向
   resetPreview()
   reset()
-  estimate(file, 100, 'original')
+  estimate(expandedFiles.value, 100, 'original')
+}
+
+function triggerAddMoreFiles() {
+  addError.value = ''
+  if (addMoreInput.value) {
+    addMoreInput.value.value = ''
+    addMoreInput.value.click()
+  }
+}
+
+function onAddMoreFilesChange(event) {
+  const rawList = Array.from(event.target.files || []).filter(Boolean)
+  if (rawList.length === 0) return
+  addError.value = ''
+
+  const maxMb = Number(siteMeta.maxUploadSizeMb || 50)
+  const maxBytes = maxMb * 1024 * 1024
+
+  if (totalModelCount.value + rawList.length > 20) {
+    addError.value = '同盤模型總數最多支援 20 件'
+    return
+  }
+
+  let currentBytes = expandedFiles.value.reduce((acc, f) => acc + (f?.size || 0), 0)
+  for (const f of rawList) {
+    const lower = (f.name || '').toLowerCase()
+    if (!lower.endsWith('.stl') && !lower.endsWith('.3mf')) {
+      addError.value = `不支援的格式: ${f.name}（僅支援 .stl / .3mf）`
+      return
+    }
+    currentBytes += f.size || 0
+  }
+
+  if (currentBytes > maxBytes) {
+    addError.value = `同盤模型總大小超過 ${maxMb}MB 上限`
+    return
+  }
+
+  for (const f of rawList) {
+    plateItems.value.push({
+      id: nextItemId++,
+      file: f,
+      qty: 1,
+    })
+  }
+  triggerSliceEstimate()
+}
+
+function adjustItemQty(item, delta) {
+  addError.value = ''
+  const nextQty = (Number(item.qty) || 1) + delta
+  if (nextQty < 1) return
+  if (delta > 0 && totalModelCount.value >= 20) {
+    addError.value = '同盤模型總數最多支援 20 件'
+    return
+  }
+  const maxMb = Number(siteMeta.maxUploadSizeMb || 50)
+  const maxBytes = maxMb * 1024 * 1024
+  const currentBytes = expandedFiles.value.reduce((acc, f) => acc + (f?.size || 0), 0)
+  if (delta > 0 && currentBytes + (item.file?.size || 0) > maxBytes) {
+    addError.value = `同盤模型總大小超過 ${maxMb}MB 上限`
+    return
+  }
+  item.qty = nextQty
+  triggerSliceEstimate()
+}
+
+function removePlateItem(itemId) {
+  addError.value = ''
+  plateItems.value = plateItems.value.filter((it) => it.id !== itemId)
+  if (plateItems.value.length === 0) {
+    onReset()
+    return
+  }
+  triggerSliceEstimate()
 }
 
 function onReset() {
   clearTimeout(sliceTimer)
   sourceInfo.value = null
-  selectedFile.value = null
+  plateItems.value = []
+  addError.value = ''
   baseDims.value = null
   scalePercent.value = 100
   orientationIndex.value = 0
@@ -237,7 +341,7 @@ function onReset() {
 
         <!-- Right: Dropzone & Printables Input (middle on mobile, right column on desktop) -->
         <div class="lg:col-span-7 lg:col-start-6 lg:row-start-1 lg:row-span-2 w-full max-w-xl mx-auto lg:max-w-none">
-          <StlDropzone @file-selected="onDropzoneSelected" />
+          <StlDropzone @files-selected="onDropzoneFilesSelected" />
           <div class="mt-8">
             <PrintablesImport @imported="onPrintablesImported" />
           </div>
@@ -310,6 +414,7 @@ function onReset() {
             v-show="previewTab === 'model'"
             :active="previewTab === 'model'"
             :file="selectedFile"
+            :files="expandedFiles"
             :scale="scalePercent"
             :slicing="loading"
             @dimensions="onBaseDimensions"
@@ -396,11 +501,86 @@ function onReset() {
             </div>
           </div>
 
-          <!-- File info -->
-          <div class="mt-4 flex items-center gap-3 text-xs text-light-gray">
-            <span>{{ selectedFile?.name }}</span>
-            <span class="text-clay">·</span>
-            <span>{{ (selectedFile?.size / 1024 / 1024).toFixed(2) }} MB</span>
+          <!-- 同盤列印模型清單（支援追加其他 STL/3MF 與調整單件列印份數） -->
+          <div class="mt-4 rounded-lg border border-clay bg-cream/60 px-4 py-3.5">
+            <input
+              ref="addMoreInput"
+              type="file"
+              accept=".stl,.3mf"
+              multiple
+              class="hidden"
+              @change="onAddMoreFilesChange"
+            />
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div class="flex items-center gap-2">
+                <span class="text-[11px] tracking-[0.15em] uppercase text-warm-gray font-medium">同盤模型清單</span>
+                <span class="text-[11px] px-2 py-0.5 rounded-full bg-linen border border-clay/80 text-charcoal font-medium">
+                  共 {{ totalModelCount }} 件 · {{ totalSizeMb }} MB
+                </span>
+                <span
+                  v-if="totalModelCount > 1"
+                  class="text-[11px] px-2 py-0.5 rounded-full bg-terracotta/10 text-terracotta font-medium"
+                >
+                  OrcaSlicer 自動排盤
+                </span>
+              </div>
+              <button
+                type="button"
+                @click="triggerAddMoreFiles"
+                class="inline-flex items-center gap-1 text-xs text-terracotta hover:text-copper font-medium cursor-pointer transition-colors"
+              >
+                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                </svg>
+                <span>加入其他模型同盤列印</span>
+              </button>
+            </div>
+
+            <div class="space-y-2 max-h-48 overflow-y-auto pr-1">
+              <div
+                v-for="item in plateItems"
+                :key="item.id"
+                class="flex items-center justify-between gap-3 rounded border border-clay/70 bg-linen/60 px-3 py-2 text-xs"
+              >
+                <div class="min-w-0 flex-1 flex items-center gap-2">
+                  <span class="truncate text-charcoal font-medium" :title="item.file.name">{{ item.file.name }}</span>
+                  <span class="text-light-gray shrink-0">{{ (item.file.size / 1024 / 1024).toFixed(2) }} MB</span>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    @click="adjustItemQty(item, -1)"
+                    :disabled="item.qty <= 1"
+                    class="w-6 h-6 rounded border border-clay bg-cream text-charcoal hover:border-terracotta disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
+                    aria-label="減少數量"
+                  >
+                    −
+                  </button>
+                  <span class="w-8 text-center font-mono text-charcoal font-medium tabular-nums">×{{ item.qty }}</span>
+                  <button
+                    type="button"
+                    @click="adjustItemQty(item, 1)"
+                    :disabled="totalModelCount >= 20"
+                    class="w-6 h-6 rounded border border-clay bg-cream text-charcoal hover:border-terracotta disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
+                    aria-label="增加數量"
+                  >
+                    +
+                  </button>
+                  <button
+                    v-if="plateItems.length > 1"
+                    type="button"
+                    @click="removePlateItem(item.id)"
+                    class="ml-1 text-light-gray hover:text-rose transition-colors cursor-pointer px-1"
+                    title="移除此模型"
+                    aria-label="移除此模型"
+                  >
+                    &times;
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <p v-if="addError" class="mt-2 text-xs text-rose">{{ addError }}</p>
           </div>
 
           <!-- Printables 來源與授權提醒 -->
@@ -434,7 +614,7 @@ function onReset() {
             <button
               v-if="!scaledOversize"
               type="button"
-              @click="estimate(selectedFile, scalePercent, orientation)"
+              @click="estimate(expandedFiles, scalePercent, orientation)"
               class="mt-3 text-xs text-warm-gray hover:text-charcoal underline underline-offset-4 transition-colors cursor-pointer"
             >
               重新嘗試

@@ -177,44 +177,64 @@ export function useStlViewer() {
     animate()
   }
 
-  /**
-   * Loads and displays an STL model from an ArrayBuffer.
-   * @param {ArrayBuffer} arrayBuffer - STL file binary content
-   */
-  const loadStl = (arrayBuffer) => {
-    if (!scene) return
+  const disposeCurrentGroup = () => {
+    if (!currentMesh) return
+    if (scene) scene.remove(currentMesh)
+    currentMesh.traverse((child) => {
+      if (child.geometry) child.geometry.dispose()
+      if (child.material) {
+        if (Array.isArray(child.material)) {
+          child.material.forEach((m) => m.dispose())
+        } else {
+          child.material.dispose()
+        }
+      }
+    })
+    currentMesh = null
+  }
 
-    // Clean up previous mesh
-    if (currentMesh) {
-      scene.remove(currentMesh)
-      if (currentMesh.geometry) currentMesh.geometry.dispose()
-      if (currentMesh.material) currentMesh.material.dispose()
-      currentMesh = null
-    }
+  /**
+   * Loads and displays one or multiple STL models from ArrayBuffers,
+   * automatically arranging multiple models on the build plate grid.
+   * @param {ArrayBuffer[]} arrayBuffers - List of STL binary buffers
+   */
+  const loadStls = (arrayBuffers) => {
+    if (!scene) return
+    const buffers = Array.isArray(arrayBuffers) ? arrayBuffers.filter(Boolean) : [arrayBuffers].filter(Boolean)
+    if (buffers.length === 0) return
+
+    disposeCurrentGroup()
 
     const loader = new STLLoader()
-    const geometry = loader.parse(arrayBuffer)
-    geometry.computeVertexNormals()
-    geometry.computeBoundingBox()
+    const parsedItems = []
 
-    // Dimensions in printer coordinates (STL is Z-up, same as the slicer)
-    const printerSize = new THREE.Vector3()
-    geometry.boundingBox.getSize(printerSize)
+    for (const buf of buffers) {
+      try {
+        const geometry = loader.parse(buf)
+        geometry.computeVertexNormals()
+        // Convert STL Z-up to Three.js Y-up so the model stands as it will be printed
+        geometry.rotateX(-Math.PI / 2)
+        geometry.computeBoundingBox()
 
-    // Update dimensions ref (rounded to 1 decimal place in mm)
-    baseDimensions.value = { x: printerSize.x, y: printerSize.y, z: printerSize.z }
+        const bbox = geometry.boundingBox
+        const size = new THREE.Vector3()
+        const center = new THREE.Vector3()
+        bbox.getSize(size)
+        bbox.getCenter(center)
 
-    // Convert STL Z-up to Three.js Y-up so the model stands as it will be printed
-    geometry.rotateX(-Math.PI / 2)
-    geometry.computeBoundingBox()
-    const size = new THREE.Vector3()
-    geometry.boundingBox.getSize(size)
+        // 將每個模型水平置中於 (0, 0)，底部貼齊 y = 0（方便整個 Group 直接自 y = 0 等比例縮放）
+        geometry.translate(-center.x, -bbox.min.y, -center.z)
+        geometry.computeBoundingBox()
 
-    // Center model at its origin
-    geometry.center()
+        parsedItems.push({ geometry, size })
+      } catch (err) {
+        console.warn('Skipped non-STL or invalid buffer in 3D preview:', err)
+      }
+    }
+
+    if (parsedItems.length === 0) return
 
     // Warm clay-like material (#D4C4B0, roughness 0.65, metalness 0.05)
-    // 設定 side: THREE.DoubleSide 確保挖洞內部、倒凹與底面內側網格皆完整著色不被隱藏剔除
     const material = new THREE.MeshPhysicalMaterial({
       color: 0xD4C4B0,
       roughness: 0.65,
@@ -224,28 +244,79 @@ export function useStlViewer() {
       side: THREE.DoubleSide,
     })
 
-    currentMesh = new THREE.Mesh(geometry, material)
-    currentMesh.castShadow = true
-    currentMesh.receiveShadow = true
+    const group = new THREE.Group()
+    const count = parsedItems.length
+    const cols = Math.ceil(Math.sqrt(count))
+    const rows = Math.ceil(count / cols)
+    const gap = count > 1 ? 8 : 0
 
-    // Place the bottom of the model flush on the build plate grid (y = 0)
-    baseHeight = size.y
-    baseFootprint = { x: Math.max(size.x, 30), z: Math.max(size.z, 30) }
-    currentMesh.scale.setScalar(scalePercent.value / 100)
-    currentMesh.position.y = (size.y * scalePercent.value) / 200
+    const colWidths = new Array(cols).fill(0)
+    const rowDepths = new Array(rows).fill(0)
+
+    parsedItems.forEach((item, idx) => {
+      const r = Math.floor(idx / cols)
+      const c = idx % cols
+      colWidths[c] = Math.max(colWidths[c], item.size.x)
+      rowDepths[r] = Math.max(rowDepths[r], item.size.z)
+    })
+
+    const totalGridW = colWidths.reduce((a, b) => a + b, 0) + Math.max(0, cols - 1) * gap
+    const totalGridD = rowDepths.reduce((a, b) => a + b, 0) + Math.max(0, rows - 1) * gap
+
+    const colCenters = []
+    let curX = -totalGridW / 2
+    for (let c = 0; c < cols; c++) {
+      colCenters.push(curX + colWidths[c] / 2)
+      curX += colWidths[c] + gap
+    }
+
+    const rowCenters = []
+    let curZ = -totalGridD / 2
+    for (let r = 0; r < rows; r++) {
+      rowCenters.push(curZ + rowDepths[r] / 2)
+      curZ += rowDepths[r] + gap
+    }
+
+    let maxH = 0
+    parsedItems.forEach((item, idx) => {
+      const r = Math.floor(idx / cols)
+      const c = idx % cols
+      const mesh = new THREE.Mesh(item.geometry, material)
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      mesh.position.set(colCenters[c], 0, rowCenters[r])
+      group.add(mesh)
+      maxH = Math.max(maxH, item.size.y)
+    })
+
+    // Printer coordinates (X = width, Y = depth, Z = height)
+    baseDimensions.value = {
+      x: totalGridW,
+      y: totalGridD,
+      z: maxH,
+    }
+    baseHeight = maxH
+    baseFootprint = {
+      x: Math.max(totalGridW, 30),
+      z: Math.max(totalGridD, 30),
+    }
+
+    group.scale.setScalar(scalePercent.value / 100)
+    group.position.set(0, 0, 0)
+    currentMesh = group
     scene.add(currentMesh)
 
     // 建立或更新 3D 雷射切片掃描平面
     buildScanPlane()
 
-    // Auto-fit camera to model
+    // Auto-fit camera to arranged models
     if (camera && controls) {
-      const maxDim = Math.max(size.x, size.y, size.z, 40)
+      const maxDim = Math.max(totalGridW, maxH, totalGridD, 40)
       const fov = camera.fov * (Math.PI / 180)
-      let distance = (maxDim / 2) / Math.tan(fov / 2) * 1.8
+      let distance = ((maxDim / 2) / Math.tan(fov / 2)) * 1.85
       distance = Math.max(distance, 80)
 
-      const targetY = size.y / 2
+      const targetY = maxH / 2
       controls.target.set(0, targetY, 0)
 
       camera.position.set(distance * 0.95, targetY + distance * 0.7, distance * 1.1)
@@ -254,6 +325,14 @@ export function useStlViewer() {
       camera.updateProjectionMatrix()
       controls.update()
     }
+  }
+
+  /**
+   * Loads and displays a single STL model from an ArrayBuffer.
+   * @param {ArrayBuffer} arrayBuffer - STL file binary content
+   */
+  const loadStl = (arrayBuffer) => {
+    loadStls([arrayBuffer])
   }
 
   /**
@@ -364,7 +443,7 @@ export function useStlViewer() {
     if (!currentMesh) return
     const k = percent / 100
     currentMesh.scale.setScalar(k)
-    currentMesh.position.y = (baseHeight * k) / 2
+    currentMesh.position.y = 0
     buildScanPlane()
   }
 
@@ -384,12 +463,7 @@ export function useStlViewer() {
 
     window.removeEventListener('resize', handleResize)
 
-    if (currentMesh) {
-      if (scene) scene.remove(currentMesh)
-      if (currentMesh.geometry) currentMesh.geometry.dispose()
-      if (currentMesh.material) currentMesh.material.dispose()
-      currentMesh = null
-    }
+    disposeCurrentGroup()
 
     if (gridHelper) {
       if (scene) scene.remove(gridHelper)
@@ -436,6 +510,7 @@ export function useStlViewer() {
   return {
     initViewer,
     loadStl,
+    loadStls,
     dimensions,
     baseDimensions,
     handleResize,

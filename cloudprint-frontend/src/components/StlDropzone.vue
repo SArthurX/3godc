@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { siteMeta } from '../composables/useSiteConfig.js'
 
-const emit = defineEmits(['file-selected', 'error'])
+const emit = defineEmits(['file-selected', 'files-selected', 'error'])
 
 const isDragging = ref(false)
 const dragCounter = ref(0)
@@ -11,6 +11,7 @@ const fileInput = ref(null)
 
 const maxFileSizeMb = computed(() => Number(siteMeta.maxUploadSizeMb || 50))
 const maxFileSizeBytes = computed(() => maxFileSizeMb.value * 1024 * 1024)
+const MAX_FILES_COUNT = 20
 
 function triggerFileInput() {
   if (fileInput.value) {
@@ -19,34 +20,46 @@ function triggerFileInput() {
   }
 }
 
-function validateAndEmit(file) {
+function validateAndEmitList(fileList) {
   validationError.value = null
 
-  if (!file) {
+  const files = Array.from(fileList || []).filter(Boolean)
+  if (files.length === 0) {
     return
   }
 
-  const fileName = file.name || ''
-  const lowerName = fileName.toLowerCase()
-  if (!lowerName.endsWith('.stl') && !lowerName.endsWith('.3mf')) {
-    validationError.value = '檔案格式不正確，僅支援 .stl 與 .3mf 格式'
+  if (files.length > MAX_FILES_COUNT) {
+    validationError.value = `單次同盤列印最多支援 ${MAX_FILES_COUNT} 件模型檔案`
     emit('error', validationError.value)
     return
   }
 
-  if (file.size > maxFileSizeBytes.value) {
-    validationError.value = `檔案大小超過 ${maxFileSizeMb.value}MB 限制`
+  let totalBytes = 0
+  for (const file of files) {
+    const fileName = file.name || ''
+    const lowerName = fileName.toLowerCase()
+    if (!lowerName.endsWith('.stl') && !lowerName.endsWith('.3mf')) {
+      validationError.value = `檔案格式不正確 (${fileName})，僅支援 .stl 與 .3mf 格式`
+      emit('error', validationError.value)
+      return
+    }
+    totalBytes += file.size || 0
+  }
+
+  if (totalBytes > maxFileSizeBytes.value) {
+    validationError.value = `檔案總大小超過 ${maxFileSizeMb.value}MB 限制`
     emit('error', validationError.value)
     return
   }
 
-  emit('file-selected', file)
+  emit('files-selected', files)
+  emit('file-selected', files[0])
 }
 
 function onFileChange(event) {
   const files = event.target.files
   if (files && files.length > 0) {
-    validateAndEmit(files[0])
+    validateAndEmitList(files)
   }
 }
 
@@ -76,7 +89,7 @@ function onDrop(event) {
 
   const files = event.dataTransfer?.files
   if (files && files.length > 0) {
-    validateAndEmit(files[0])
+    validateAndEmitList(files)
   }
 }
 </script>
@@ -104,6 +117,7 @@ function onDrop(event) {
         ref="fileInput"
         type="file"
         accept=".stl,.3mf"
+        multiple
         class="hidden"
         @change="onFileChange"
       />
@@ -143,16 +157,16 @@ function onDrop(event) {
       <p
         class="text-xs text-light-gray tracking-[0.15em] uppercase font-body"
       >
-        或點擊選擇檔案 · 限 {{ maxFileSizeMb }}MB 以內
+        支援多檔同時上傳 · OrcaSlicer 自動排盤 · 總計 {{ maxFileSizeMb }}MB 以內
       </p>
 
       <!-- Atelier Specs Badges -->
-      <div class="mt-6 flex items-center justify-center gap-2 text-[11px] text-warm-gray tracking-wider uppercase">
-        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">.STL / .3MF</span>
+      <div class="mt-6 flex flex-wrap items-center justify-center gap-2 text-[11px] text-warm-gray tracking-wider uppercase">
+        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">.STL / .3MF 多檔同盤</span>
         <span class="text-stone">·</span>
         <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">上限 {{ maxFileSizeMb }}MB</span>
         <span class="text-stone">·</span>
-        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">即時切片報價</span>
+        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">自動排列報價</span>
       </div>
     </div>
 
