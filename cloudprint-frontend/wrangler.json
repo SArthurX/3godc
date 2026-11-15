@@ -3,6 +3,8 @@
 	"main": "worker.js",
 	"compatibility_date": "2024-09-23",
 	"keep_vars": true,
+	"workers_dev": false,
+	"preview_urls": false,
 	"compatibility_flags": [
 		"nodejs_compat"
 	],
@@ -34,6 +36,8 @@
 	"env": {
 		"develop": {
 			"name": "cloudprint-develop",
+			"workers_dev": false,
+			"preview_urls": false,
 			"routes": [
 				{
 					"pattern": "dev.cloudprint.quantumiceball.com",
