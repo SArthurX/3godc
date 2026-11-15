@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { cameraConfig, slicerConfig, loadSiteConfig } from '../composables/useSiteConfig.js'
 
 const props = defineProps({
   streamUrl: {
@@ -14,13 +15,49 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  adminMode: {
+    type: Boolean,
+    default: false,
+  },
+  adminToken: {
+    type: String,
+    default: '',
+  },
+  flipVertical: {
+    type: Boolean,
+    default: undefined,
+  },
+  mirrorHorizontal: {
+    type: Boolean,
+    default: undefined,
+  },
+  machineLabel: {
+    type: String,
+    default: '',
+  },
 })
 
 // 狀態：'connecting' (連線中) | 'live' (即時串流正常) | 'offline' (鏡頭離線/無訊號)
 const streamStatus = ref('connecting')
 const statusMessage = ref('正在連線機台即時影像…')
+const containerEl = ref(null)
 const imgEl = ref(null)
 const isFullscreen = ref(false)
+
+const effectiveFlipVertical = computed(() =>
+  typeof props.flipVertical === 'boolean' ? props.flipVertical : cameraConfig.flipVertical
+)
+const effectiveMirrorHorizontal = computed(() =>
+  typeof props.mirrorHorizontal === 'boolean' ? props.mirrorHorizontal : cameraConfig.mirrorHorizontal
+)
+const effectiveMachineLabel = computed(
+  () => props.machineLabel || slicerConfig.machineName || 'Ender-3 V3 KE'
+)
+const videoTransformClass = computed(() => [
+  streamStatus.value === 'live' ? 'opacity-100' : 'opacity-0',
+  effectiveFlipVertical.value ? 'scale-y-[-1]' : '',
+  effectiveMirrorHorizontal.value ? 'scale-x-[-1]' : '',
+])
 
 let ws = null
 let reconnectTimer = null
@@ -51,9 +88,9 @@ function buildWsUrl(ticket) {
 }
 
 watch(
-  () => props.token,
-  (newTok) => {
-    if (newTok) {
+  () => [props.token, props.adminMode, props.adminToken],
+  ([newTok, isAdmin]) => {
+    if (isAdmin || newTok) {
       connectWebSocket()
     }
   }
@@ -62,7 +99,10 @@ watch(
 watch(
   () => props.status,
   (newStatus) => {
-    if ((newStatus === 'printing' || newStatus === 'completed') && streamStatus.value !== 'live') {
+    if (
+      (props.adminMode || newStatus === 'printing' || newStatus === 'completed') &&
+      streamStatus.value !== 'live'
+    ) {
       connectWebSocket()
     }
   }
@@ -72,7 +112,7 @@ async function connectWebSocket() {
   if (isDestroyed) return
   cleanupWebSocket()
 
-  if (!props.token) {
+  if (!props.adminMode && !props.token) {
     streamStatus.value = 'offline'
     statusMessage.value = '僅供列印中訂單持有者觀看即時畫面'
     return
@@ -80,16 +120,29 @@ async function connectWebSocket() {
 
   let ticket = ''
   try {
-    const ticketResp = await fetch('/api/v1/printer/camera/ticket', {
-      method: 'POST',
-      headers: {
-        'X-CloudPrint-Client': '1',
-        'X-Order-Token': props.token,
-      },
-    })
+    const endpoint = props.adminMode
+      ? '/api/v1/admin/printer/camera/ticket'
+      : '/api/v1/printer/camera/ticket'
+    const headers = { 'X-CloudPrint-Client': '1' }
+    if (props.adminMode) {
+      if (props.adminToken) {
+        headers['Authorization'] = `Bearer ${props.adminToken}`
+      }
+    } else {
+      headers['X-Order-Token'] = props.token
+    }
+
+    const ticketResp = await fetch(endpoint, { method: 'POST', headers })
     if (!ticketResp.ok) {
       streamStatus.value = 'offline'
-      statusMessage.value = ticketResp.status === 403 ? '訂單開印時將自動開啟即時監控畫面' : '攝影機連線失敗'
+      if (props.adminMode) {
+        statusMessage.value =
+          ticketResp.status === 401 || ticketResp.status === 403
+            ? '請先登入管理員驗證憑證再開啟即時監控'
+            : `管理後台視訊授權失敗 (HTTP ${ticketResp.status})`
+      } else {
+        statusMessage.value = ticketResp.status === 403 ? '訂單開印時將自動開啟即時監控畫面' : '攝影機連線失敗'
+      }
       return
     }
     const ticketData = await ticketResp.json()
@@ -194,7 +247,7 @@ function cleanupWebSocket() {
 }
 
 function toggleFullscreen() {
-  const container = document.getElementById('camera-stream-container')
+  const container = containerEl.value
   if (!container) return
 
   if (!document.fullscreenElement) {
@@ -210,14 +263,22 @@ function toggleFullscreen() {
   }
 }
 
+function handleFullscreenChange() {
+  isFullscreen.value = document.fullscreenElement === containerEl.value
+}
+
+defineExpose({
+  reconnect: connectWebSocket,
+})
+
 onMounted(() => {
-  document.addEventListener('fullscreenchange', () => {
-    isFullscreen.value = !!document.fullscreenElement
-  })
+  loadSiteConfig()
+  document.addEventListener('fullscreenchange', handleFullscreenChange)
   connectWebSocket()
 })
 
 onUnmounted(() => {
+  document.removeEventListener('fullscreenchange', handleFullscreenChange)
   isDestroyed = true
   cleanupWebSocket()
   if (currentBlobUrl) {
@@ -232,7 +293,7 @@ onUnmounted(() => {
 
 <template>
   <div
-    id="camera-stream-container"
+    ref="containerEl"
     class="relative w-full aspect-video bg-charcoal border border-clay rounded-lg overflow-hidden group shadow-xs select-none"
   >
     <!-- ── 日式工房角標裝飾 ──────────────────────── -->
@@ -241,11 +302,11 @@ onUnmounted(() => {
     <div class="absolute bottom-3 left-3 w-3 h-3 border-b border-l border-stone/40 pointer-events-none z-20"></div>
     <div class="absolute bottom-3 right-3 w-3 h-3 border-b border-r border-stone/40 pointer-events-none z-20"></div>
 
-    <!-- ── 即時串流影像 (原生 <img>，鏡頭倒放上下翻轉 scale-y-[-1]) ── -->
+    <!-- ── 即時串流影像（支援後台設定鏡頭上下/水平翻轉）── -->
     <img
       ref="imgEl"
-      class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300 scale-y-[-1]"
-      :class="streamStatus === 'live' ? 'opacity-100' : 'opacity-0'"
+      class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
+      :class="videoTransformClass"
       alt="列印機即時視訊影像"
       draggable="false"
     />
@@ -315,7 +376,7 @@ onUnmounted(() => {
     <!-- ── 底部機台資訊與浮水印 ────────────────────────── -->
     <div class="absolute bottom-3 left-4 z-30 flex items-center gap-3 pointer-events-none">
       <span class="text-[10px] tracking-wider text-cream/60 uppercase font-mono hidden sm:inline">
-        Ender-3 V3 KE · Live Feed
+        {{ effectiveMachineLabel }} · Live Feed
       </span>
       <span class="text-cream/30 text-[10px]">·</span>
       <span class="text-[10px] tracking-widest text-cream/40 uppercase">

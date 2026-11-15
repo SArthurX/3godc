@@ -1,0 +1,584 @@
+<script setup>
+import { reactive, ref, watch, computed } from 'vue'
+
+const props = defineProps({
+  config: {
+    type: Object,
+    default: null,
+  },
+  saving: {
+    type: Boolean,
+    default: false,
+  },
+})
+
+const emit = defineEmits(['save'])
+
+const previewWeightG = ref(25)
+const newCoupon = reactive({
+  code: '',
+  discount: 20,
+  description: '',
+  enabled: true,
+})
+const couponAddError = ref('')
+
+const draft = reactive({
+  pricing: {
+    price_per_gram: 3,
+    min_print_fee: 80,
+    cvs_shipping_fee: 60,
+    myship_shipping_fee: 38,
+    myship_craft_fee: 20,
+    free_shipping_threshold: 0,
+  },
+  commerce: {
+    payment_provider: 'none',
+    logistics_provider: 'mock',
+    ecpay_test_mode: true,
+    ecpay_payment_methods: 'Credit',
+  },
+  coupons: [],
+  site: {
+    printer_display_name: '',
+    material_display_name: '',
+    site_announcement: '',
+    contact_email: '',
+    contact_phone: '',
+    contact_hours: '週一至週五 10:00 – 18:00',
+    contact_location: '台灣・台北市',
+    camera_flip_vertical: true,
+    camera_mirror_horizontal: false,
+  },
+  operations: {
+    max_upload_size_mb: 50,
+    slice_timeout_sec: 120,
+  },
+})
+
+function syncDraftFromConfig(cfg) {
+  if (!cfg) return
+  if (cfg.pricing) Object.assign(draft.pricing, cfg.pricing)
+  if (cfg.commerce) Object.assign(draft.commerce, cfg.commerce)
+  if (Array.isArray(cfg.coupons)) {
+    draft.coupons = cfg.coupons.map((c) => ({ ...c }))
+  }
+  if (cfg.site) Object.assign(draft.site, cfg.site)
+  if (cfg.operations) Object.assign(draft.operations, cfg.operations)
+}
+
+watch(() => props.config, (val) => syncDraftFromConfig(val), { immediate: true, deep: true })
+
+// 即時試算預覽
+const previewMaterialCost = computed(() => {
+  const w = Math.max(0, Number(previewWeightG.value) || 0)
+  return Math.max(Number(draft.pricing.min_print_fee || 0), Math.ceil(w * Number(draft.pricing.price_per_gram || 0)))
+})
+
+const previewFreeShip = computed(() => {
+  const th = Number(draft.pricing.free_shipping_threshold || 0)
+  return th > 0 && previewMaterialCost.value >= th
+})
+
+const previewCvsTotal = computed(() => {
+  const ship = previewFreeShip.value ? 0 : Number(draft.pricing.cvs_shipping_fee || 0)
+  return previewMaterialCost.value + ship
+})
+
+const previewMyshipTotal = computed(() => {
+  const ship = previewFreeShip.value ? 0 : Number(draft.pricing.myship_shipping_fee || 0)
+  return previewMaterialCost.value + ship + Number(draft.pricing.myship_craft_fee || 0)
+})
+
+const ecpayProdMissingKeys = computed(
+  () =>
+    draft.commerce.payment_provider === 'ecpay' &&
+    !draft.commerce.ecpay_test_mode &&
+    !props.config?.security?.ecpay_merchant_keys_configured
+)
+
+function addCoupon() {
+  couponAddError.value = ''
+  const code = newCoupon.code.trim().toUpperCase()
+  if (!/^[A-Z0-9_-]{2,32}$/.test(code)) {
+    couponAddError.value = '優惠碼僅允許 2~32 碼大寫英數字、底線或連字號'
+    return
+  }
+  if (draft.coupons.some((c) => c.code === code)) {
+    couponAddError.value = `優惠碼 ${code} 已存在`
+    return
+  }
+  const discount = Math.max(1, Math.min(10000, Math.round(Number(newCoupon.discount) || 0)))
+  draft.coupons.push({
+    code,
+    discount,
+    description: newCoupon.description.trim() || `折抵 NT$ ${discount}`,
+    enabled: true,
+  })
+  newCoupon.code = ''
+  newCoupon.discount = 20
+  newCoupon.description = ''
+}
+
+function removeCoupon(idx) {
+  draft.coupons.splice(idx, 1)
+}
+
+function handleSubmit() {
+  emit('save', {
+    pricing: { ...draft.pricing },
+    commerce: { ...draft.commerce },
+    coupons: draft.coupons.map((c) => ({
+      code: String(c.code || '').trim().toUpperCase(),
+      discount: Number(c.discount || 0),
+      description: String(c.description || '').trim(),
+      enabled: Boolean(c.enabled),
+    })),
+    site: { ...draft.site },
+    operations: { ...draft.operations },
+  })
+}
+</script>
+
+<template>
+  <form @submit.prevent="handleSubmit" class="space-y-6">
+    <!-- Top Save Bar -->
+    <div class="bg-linen border border-clay rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h3 class="font-heading text-lg text-charcoal font-medium">
+          動態計價、金流與系統設定
+        </h3>
+        <p class="text-xs text-warm-gray">
+          儲存後寫入後端 <code class="px-1 py-0.5 bg-cream rounded">data/runtime_config.json</code>，即時套用於切片試算、Worker 快取重算、結帳與前後端頁面。
+        </p>
+      </div>
+      <div class="flex items-center gap-2.5">
+        <button
+          type="button"
+          @click="syncDraftFromConfig(config)"
+          class="px-3.5 py-2 rounded border border-clay bg-cream hover:border-stone text-xs text-warm-gray hover:text-charcoal cursor-pointer"
+        >
+          還原修改
+        </button>
+        <button
+          type="submit"
+          :disabled="saving"
+          class="px-4 py-2 rounded bg-terracotta text-cream hover:bg-copper text-xs font-medium cursor-pointer disabled:opacity-50"
+        >
+          {{ saving ? '儲存套用中…' : '✓ 儲存設定並立即生效' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- 1. 計價與運費公式 + 試算預覽 -->
+    <section class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-5">
+      <div class="border-b border-clay/60 pb-3">
+        <h4 class="font-heading text-base text-charcoal font-medium">計價與運費公式 (Pricing & Shipping)</h4>
+        <p class="text-[11px] text-warm-gray mt-0.5">
+          材料費 = max(最低起印費, ⌈克重 × 每克單價⌉) ；總額依物流方式加上運費與賣貨便包裝處理費
+        </p>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">每克耗材單價 (NT$/g)</span>
+          <input
+            v-model.number="draft.pricing.price_per_gram"
+            type="number"
+            min="1"
+            max="500"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">最低起印費 (NT$)</span>
+          <input
+            v-model.number="draft.pricing.min_print_fee"
+            type="number"
+            min="0"
+            max="5000"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">滿額免運門檻 (NT$，0 = 停用)</span>
+          <input
+            v-model.number="draft.pricing.free_shipping_threshold"
+            type="number"
+            min="0"
+            max="100000"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">7-11 店到店運費 (NT$)</span>
+          <input
+            v-model.number="draft.pricing.cvs_shipping_fee"
+            type="number"
+            min="0"
+            max="1000"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">7-11 賣貨便運費 (NT$)</span>
+          <input
+            v-model.number="draft.pricing.myship_shipping_fee"
+            type="number"
+            min="0"
+            max="1000"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">賣貨便包裝處理費 (NT$)</span>
+          <input
+            v-model.number="draft.pricing.myship_craft_fee"
+            type="number"
+            min="0"
+            max="1000"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+        </label>
+      </div>
+
+      <!-- 公式試算預覽條 -->
+      <div class="rounded-lg border border-clay/70 bg-cream/85 p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div class="flex items-center gap-2.5">
+          <span class="text-warm-gray">即時公式試算（假設模型重量</span>
+          <input
+            v-model.number="previewWeightG"
+            type="number"
+            min="1"
+            max="2000"
+            class="w-20 border border-clay rounded px-2 py-1 bg-linen text-charcoal font-mono text-center"
+          />
+          <span class="text-warm-gray">g）：</span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-4">
+          <span>材料費 <strong class="font-mono text-charcoal">NT$ {{ previewMaterialCost }}</strong></span>
+          <span>店到店總計 <strong class="font-mono text-terracotta">NT$ {{ previewCvsTotal }}</strong></span>
+          <span>賣貨便總計 <strong class="font-mono text-terracotta">NT$ {{ previewMyshipTotal }}</strong></span>
+          <span v-if="previewFreeShip" class="px-2 py-0.5 rounded bg-sage/15 text-sage border border-sage/30">已達免運門檻</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 金流與物流設定 -->
+    <section class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-5">
+      <div class="border-b border-clay/60 pb-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="font-heading text-base text-charcoal font-medium">金流與物流供應商 (Payment & Logistics)</h4>
+          <p class="text-[11px] text-warm-gray mt-0.5">
+            切換是否跳轉綠界收銀台與測試／正式模式；特店 HashKey/HashIV 機密仍只存於後端環境檔案 <code class="px-1 bg-cream rounded">.env.commerce</code>
+          </p>
+        </div>
+        <div class="flex items-center gap-2 text-[11px]">
+          <span
+            class="px-2 py-0.5 rounded border"
+            :class="config?.security?.ecpay_merchant_keys_configured ? 'bg-sage/15 text-sage border-sage/30' : 'bg-cream text-warm-gray border-clay'"
+          >
+            綠界金流正式金鑰：{{ config?.security?.ecpay_merchant_keys_configured ? '已載入' : '未填寫 (僅 Stage)' }}
+          </span>
+        </div>
+      </div>
+
+      <div
+        v-if="ecpayProdMissingKeys"
+        class="p-3 rounded-lg border border-rose/40 bg-rose/10 text-xs text-rose"
+      >
+        ⚠ 已關閉測試模式但偵測到尚未設定正式綠界金鑰 (ECPAY_MERCHANT_ID/HASH_KEY/HASH_IV)，系統仍會自動回退 Stage 測試特店以免結帳失敗。
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">金流供應商 (Payment Provider)</span>
+          <select
+            v-model="draft.commerce.payment_provider"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          >
+            <option value="none">none · 免線上付款直入排隊</option>
+            <option value="mock">mock · 模擬測試付款</option>
+            <option value="ecpay">ecpay · 綠界 AioCheckOut V5</option>
+          </select>
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">物流地圖供應商 (Logistics Provider)</span>
+          <select
+            v-model="draft.commerce.logistics_provider"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          >
+            <option value="mock">mock · 手動輸入門市 / 賣貨便</option>
+            <option value="ecpay">ecpay · 綠界 7-11 C2C 電子地圖</option>
+          </select>
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">綠界支援付款方式 (ChoosePayment)</span>
+          <select
+            v-model="draft.commerce.ecpay_payment_methods"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          >
+            <option value="Credit">Credit · 僅信用卡</option>
+            <option value="ALL">ALL · 全支付 (信用卡/ATM/超商)</option>
+            <option value="ATM">ATM · 虛擬帳號匯款</option>
+            <option value="CVS">CVS · 超商代碼</option>
+            <option value="WebATM">WebATM · 網路 ATM</option>
+          </select>
+        </label>
+
+        <div class="flex flex-col justify-end">
+          <label class="flex items-center gap-2.5 p-2.5 rounded border border-clay bg-cream cursor-pointer">
+            <input
+              v-model="draft.commerce.ecpay_test_mode"
+              type="checkbox"
+              class="accent-terracotta w-4 h-4"
+            />
+            <span class="text-charcoal font-medium">啟用綠界 Stage 測試環境</span>
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 優惠碼管理 -->
+    <section class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-4">
+      <div class="border-b border-clay/60 pb-3">
+        <h4 class="font-heading text-base text-charcoal font-medium">優惠折扣碼管理 (Coupons)</h4>
+        <p class="text-[11px] text-warm-gray mt-0.5">
+          結帳頁會即時向後端驗證這些啟用中的優惠碼，同支手機門號限兌換同一組優惠碼一次
+        </p>
+      </div>
+
+      <div class="space-y-2.5">
+        <div
+          v-for="(c, idx) in draft.coupons"
+          :key="c.code"
+          class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center bg-cream/80 border border-clay/70 rounded-lg p-3 text-xs"
+        >
+          <div class="md:col-span-3 font-mono font-semibold text-charcoal">{{ c.code }}</div>
+          <div class="md:col-span-2 flex items-center gap-1.5">
+            <span class="text-warm-gray">-NT$</span>
+            <input
+              v-model.number="c.discount"
+              type="number"
+              min="1"
+              max="10000"
+              class="w-full border border-clay rounded px-2 py-1 bg-linen font-mono text-charcoal"
+            />
+          </div>
+          <div class="md:col-span-5">
+            <input
+              v-model="c.description"
+              type="text"
+              maxlength="120"
+              class="w-full border border-clay rounded px-2.5 py-1 bg-linen text-charcoal"
+              placeholder="優惠說明"
+            />
+          </div>
+          <div class="md:col-span-2 flex items-center justify-end gap-2.5">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input v-model="c.enabled" type="checkbox" class="accent-sage" />
+              <span :class="c.enabled ? 'text-sage font-medium' : 'text-warm-gray'">
+                {{ c.enabled ? '啟用' : '停用' }}
+              </span>
+            </label>
+            <button
+              type="button"
+              @click="removeCoupon(idx)"
+              class="text-rose hover:underline cursor-pointer"
+            >
+              移除
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Add New Coupon -->
+      <div class="pt-3 border-t border-clay/60 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center text-xs">
+        <div class="md:col-span-3">
+          <input
+            v-model="newCoupon.code"
+            type="text"
+            placeholder="新優惠碼 (例: SPRING50)"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream font-mono uppercase text-charcoal"
+          />
+        </div>
+        <div class="md:col-span-2">
+          <input
+            v-model.number="newCoupon.discount"
+            type="number"
+            min="1"
+            max="10000"
+            placeholder="折抵金額"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream font-mono text-charcoal"
+          />
+        </div>
+        <div class="md:col-span-5">
+          <input
+            v-model="newCoupon.description"
+            type="text"
+            placeholder="優惠顯示說明"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          />
+        </div>
+        <div class="md:col-span-2 flex justify-end">
+          <button
+            type="button"
+            @click="addCoupon"
+            class="w-full md:w-auto px-3.5 py-2 rounded border border-clay bg-cream hover:border-terracotta text-charcoal font-medium cursor-pointer"
+          >
+            + 新增優惠碼
+          </button>
+        </div>
+      </div>
+      <p v-if="couponAddError" class="text-xs text-rose">{{ couponAddError }}</p>
+    </section>
+
+    <!-- 4. 前後端共用商店資訊、鏡頭方向與運行限制 -->
+    <section class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-5">
+      <div class="border-b border-clay/60 pb-3">
+        <h4 class="font-heading text-base text-charcoal font-medium">商店資訊、公告、鏡頭方向與安全限制</h4>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+        <label class="block space-y-1.5 sm:col-span-2">
+          <span class="text-warm-gray">首頁公告橫幅（留空則隱藏）</span>
+          <input
+            v-model="draft.site.site_announcement"
+            type="text"
+            maxlength="240"
+            placeholder="例：農曆年期間照常接單，預計 48 小時內安排出貨"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">對外顯示機台名稱（留空自動讀取 3MF）</span>
+          <input
+            v-model="draft.site.printer_display_name"
+            type="text"
+            placeholder="自動帶入 .3mf 設定檔機型"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">對外顯示線材名稱（留空自動讀取 3MF）</span>
+          <input
+            v-model="draft.site.material_display_name"
+            type="text"
+            placeholder="自動帶入 .3mf 線材名稱"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">客服 Email（留空將沿用 Worker Secret 設定）</span>
+          <input
+            v-model="draft.site.contact_email"
+            type="email"
+            placeholder="atelier@quantumiceball.com"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">客服電話（留空將沿用 Worker Secret 設定）</span>
+          <input
+            v-model="draft.site.contact_phone"
+            type="text"
+            placeholder="09xx-xxx-xxx"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">服務時間</span>
+          <input
+            v-model="draft.site.contact_hours"
+            type="text"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">工作室地點</span>
+          <input
+            v-model="draft.site.contact_location"
+            type="text"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">單檔上傳大小上限 (MB，邊緣快取直切上限 25MB，超額走後端)</span>
+          <input
+            v-model.number="draft.operations.max_upload_size_mb"
+            type="number"
+            min="1"
+            max="200"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">切片超時上限 (秒，15~600)</span>
+          <input
+            v-model.number="draft.operations.slice_timeout_sec"
+            type="number"
+            min="15"
+            max="600"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+        </label>
+      </div>
+
+      <!-- Camera orientation checkboxes -->
+      <div class="pt-2 flex flex-wrap gap-4 text-xs">
+        <label class="inline-flex items-center gap-2 px-3 py-2 rounded border border-clay bg-cream cursor-pointer">
+          <input v-model="draft.site.camera_flip_vertical" type="checkbox" class="accent-terracotta w-4 h-4" />
+          <span class="text-charcoal">攝影機畫面垂直翻轉 180°（倒吊支架適用）</span>
+        </label>
+        <label class="inline-flex items-center gap-2 px-3 py-2 rounded border border-clay bg-cream cursor-pointer">
+          <input v-model="draft.site.camera_mirror_horizontal" type="checkbox" class="accent-terracotta w-4 h-4" />
+          <span class="text-charcoal">攝影機畫面左右鏡像翻轉</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- 5. 基礎建設與機密狀態 (唯讀診斷) -->
+    <section v-if="config" class="bg-linen border border-clay rounded-xl p-5 text-xs text-warm-gray space-y-3">
+      <p class="font-medium text-charcoal">基礎建設與驗證狀態（唯讀 · 機密金鑰僅存於伺服器 .env / .env.commerce）</p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
+          <p class="text-charcoal font-medium">後台安全驗證</p>
+          <p>ADMIN_TOKEN：{{ config.security?.admin_token_configured ? '✓ 已設定' : '✗ 未設定' }}</p>
+          <p>Zero Trust JWT：{{ config.security?.zero_trust_jwt_configured ? '✓ 已啟用' : '未啟用' }}</p>
+        </div>
+        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
+          <p class="text-charcoal font-medium">切片節點</p>
+          <p>模式：{{ config.slicer?.mock_slicer ? 'Mock 模擬' : 'OrcaSlicer 實切' }}</p>
+          <p>遠端切片：{{ config.slicer?.remote_slicer_configured ? '✓ 已連結 Cloud Orca' : '本機切片' }}</p>
+        </div>
+        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
+          <p class="text-charcoal font-medium">硬體與資產</p>
+          <p>Moonraker：{{ config.endpoints?.moonraker_configured ? '✓ 已設定' : '✗ 未設定' }}</p>
+          <p>R2 公開網域：{{ config.endpoints?.r2_public_domain ? '✓ 已設定' : '未設定' }}</p>
+        </div>
+        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
+          <p class="text-charcoal font-medium">公開網域</p>
+          <p class="truncate" :title="config.endpoints?.public_frontend_url">前端：{{ config.endpoints?.public_frontend_url }}</p>
+          <p class="truncate" :title="config.endpoints?.public_backend_url">後端：{{ config.endpoints?.public_backend_url }}</p>
+        </div>
+      </div>
+    </section>
+  </form>
+</template>
+

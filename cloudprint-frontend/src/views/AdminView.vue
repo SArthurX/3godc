@@ -1,5 +1,9 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import AdminCameraModal from '../components/admin/AdminCameraModal.vue'
+import AdminProfilesTab from '../components/admin/AdminProfilesTab.vue'
+import AdminSettingsTab from '../components/admin/AdminSettingsTab.vue'
+import { loadSiteConfig } from '../composables/useSiteConfig.js'
 
 const STORAGE_KEY = 'cloudprint_admin_token'
 
@@ -15,13 +19,21 @@ const actionBusyId = ref('')
 const bannerMessage = ref('')
 const bannerIsError = ref(false)
 
+const activeTab = ref('orders') // 'orders' | 'profiles' | 'settings'
+const cameraModalOpen = ref(false)
+
 const statusFilter = ref('all')
 const searchText = ref('')
 const orders = ref([])
 const counts = ref({})
 const printer = ref(null)
 const systemConfig = ref(null)
-const showConfig = ref(false)
+
+const profiles = ref([])
+const activeProfileId = ref('')
+const profilesLoading = ref(false)
+const switchingProfileId = ref('')
+const savingConfig = ref(false)
 
 let refreshTimer = null
 
@@ -46,6 +58,20 @@ const FILTER_TABS = [
   { key: 'payment_failed', label: '付款失敗' },
   { key: 'cancelled', label: '已取消' },
 ]
+
+const displayMachineName = computed(
+  () =>
+    systemConfig.value?.site?.printer_display_name ||
+    systemConfig.value?.active_profile?.machine_name ||
+    'Ender 3 V3 KE'
+)
+
+const activeProfile = computed(
+  () =>
+    profiles.value.find((p) => p.profile_id === activeProfileId.value || p.is_active) ||
+    systemConfig.value?.active_profile ||
+    null
+)
 
 function buildHeaders(extra = {}) {
   const headers = {
@@ -112,6 +138,21 @@ async function fetchConfig() {
   } catch (_) {}
 }
 
+async function fetchProfiles() {
+  profilesLoading.value = true
+  try {
+    const resp = await fetch('/api/v1/admin/slicer/profiles', { headers: buildHeaders() })
+    if (resp.ok) {
+      const data = await resp.json()
+      profiles.value = data.profiles || []
+      activeProfileId.value = data.active_profile_id || ''
+    }
+  } catch (_) {
+  } finally {
+    profilesLoading.value = false
+  }
+}
+
 async function submitLogin() {
   authError.value = ''
   adminToken.value = tokenInput.value.trim()
@@ -123,7 +164,7 @@ async function submitLogin() {
   authChecking.value = true
   const ok = await fetchDashboard(false)
   if (ok) {
-    await fetchConfig()
+    await Promise.all([fetchConfig(), fetchProfiles()])
     startAutoRefresh()
   } else if (!authError.value) {
     authError.value = '驗證失敗，請輸入正確的 ADMIN_TOKEN 或透過 Zero Trust 登入。'
@@ -225,24 +266,105 @@ async function dispatchPrint(orderId = null) {
   }
 }
 
-async function triggerEmergencyStop() {
-  if (!window.confirm('確定要立即觸發機台緊急停止 (M112) 嗎？目前加熱與列印將立即中斷。')) return
-  actionBusyId.value = '__estop__'
+async function postPrinterAction(endpoint, busyKey, body = null, confirmMsg = '', fallbackMsg = '操作已發送') {
+  if (confirmMsg && !window.confirm(confirmMsg)) return
+  actionBusyId.value = busyKey
   try {
-    const resp = await fetch('/api/v1/admin/printer/emergency-stop', {
+    const opts = {
       method: 'POST',
-      headers: buildHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ confirm: true }),
-    })
+      headers: buildHeaders(body ? { 'Content-Type': 'application/json' } : {}),
+    }
+    if (body) opts.body = JSON.stringify(body)
+    const resp = await fetch(endpoint, opts)
     const data = await resp.json().catch(() => ({}))
-    if (!resp.ok || !data.success) {
-      showBanner(data.detail || data.message || '緊急停止發送失敗', true)
+    if (!resp.ok || data.success === false) {
+      showBanner(data.detail || data.message || '機台控制指令失敗', true)
       return
     }
-    showBanner(data.message || '已觸發緊急停止')
+    showBanner(data.message || fallbackMsg)
     await fetchDashboard(true)
   } finally {
     actionBusyId.value = ''
+  }
+}
+
+function pausePrint() {
+  return postPrinterAction('/api/v1/admin/printer/pause', '__pause__', null, '', '已暫停列印')
+}
+
+function resumePrint() {
+  return postPrinterAction('/api/v1/admin/printer/resume', '__resume__', null, '', '已繼續列印')
+}
+
+function cancelActivePrint() {
+  return postPrinterAction(
+    '/api/v1/admin/printer/cancel',
+    '__cancel_print__',
+    { confirm: true, reason: '管理員手動溫和終止列印' },
+    '確定要發送 CANCEL_PRINT 終止目前列印嗎？此操作只取消任務並停止加熱，不會重啟 Klipper 韌體。',
+    '已終止目前列印任務'
+  )
+}
+
+function firmwareRestart() {
+  return postPrinterAction(
+    '/api/v1/admin/printer/firmware-restart',
+    '__fw_restart__',
+    { confirm: true },
+    '確定要執行 FIRMWARE_RESTART 重啟 Klipper 韌體嗎？',
+    '已發送韌體重啟指令'
+  )
+}
+
+function triggerEmergencyStop() {
+  return postPrinterAction(
+    '/api/v1/admin/printer/emergency-stop',
+    '__estop__',
+    { confirm: true },
+    '⚠️ 確定要觸發 M112 緊急停止嗎？這會立即切斷馬達與加熱並使 MCU 進入 shutdown 狀態（需執行韌體重啟才能恢復；若只需停止任務請改按「溫和終止」）。',
+    '已觸發緊急停止 (M112)'
+  )
+}
+
+async function activateProfile(profileId) {
+  switchingProfileId.value = profileId
+  try {
+    const resp = await fetch(`/api/v1/admin/slicer/profiles/${encodeURIComponent(profileId)}/activate`, {
+      method: 'POST',
+      headers: buildHeaders(),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '切換 3MF 設定檔失敗', true)
+      return
+    }
+    profiles.value = data.profiles || profiles.value
+    activeProfileId.value = data.active_profile_id || profileId
+    showBanner(data.message || `已切換啟用 ${profileId}.3mf`)
+    await Promise.all([fetchConfig(), loadSiteConfig(true)])
+  } finally {
+    switchingProfileId.value = ''
+  }
+}
+
+async function saveRuntimeConfig(payload) {
+  savingConfig.value = true
+  try {
+    const resp = await fetch('/api/v1/admin/config', {
+      method: 'PUT',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '儲存設定失敗', true)
+      return
+    }
+    systemConfig.value = data
+    await loadSiteConfig(true)
+    showBanner('✓ 已儲存系統設定並即時同步至前後端！')
+  } finally {
+    savingConfig.value = false
   }
 }
 
@@ -259,6 +381,17 @@ const filteredOrders = computed(() => {
     return oid.includes(q) || name.includes(q) || phone.includes(q) || email.includes(q) || trade.includes(q)
   })
 })
+
+function isProfileMismatch(order) {
+  const activeHash = activeProfile.value?.config_hash
+  const activeId = activeProfile.value?.profile_id
+  if (!activeHash && !activeId) return false
+  return Boolean(
+    order.status === 'queued' &&
+      ((order.profile_id && activeId && order.profile_id !== activeId) ||
+        (order.config_hash && activeHash && order.config_hash !== activeHash))
+  )
+}
 
 function formatTime(iso) {
   if (!iso) return '—'
@@ -294,9 +427,10 @@ function stopAutoRefresh() {
 }
 
 onMounted(async () => {
+  loadSiteConfig()
   const ok = await fetchDashboard(false)
   if (ok) {
-    await fetchConfig()
+    await Promise.all([fetchConfig(), fetchProfiles()])
     startAutoRefresh()
   }
 })
@@ -383,40 +517,110 @@ onUnmounted(() => {
         <button @click="bannerMessage = ''" class="underline cursor-pointer shrink-0">關閉</button>
       </div>
 
-      <!-- 機台即時狀態與快速操作 -->
-      <div class="bg-linen border border-clay rounded-xl p-5 sm:p-6">
-        <div class="flex flex-wrap items-center justify-between gap-4">
-          <div class="space-y-1.5">
-            <div class="flex items-center gap-2.5">
+      <!-- 機台即時狀態與控制列 -->
+      <div class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <div class="space-y-2">
+            <div class="flex flex-wrap items-center gap-2.5">
               <span
                 class="w-2.5 h-2.5 rounded-full"
                 :class="printer?.is_connected ? 'bg-sage' : 'bg-rose'"
               ></span>
               <h2 class="font-heading text-lg text-charcoal font-medium">
-                Ender 3 V3 KE 機台狀態：{{ printer?.is_connected ? (printer.state || '已連線') : '離線 / 未連線' }}
+                {{ displayMachineName }}：{{ printer?.is_connected ? (printer.state || '已連線') : '離線 / 未連線' }}
               </h2>
+              <span
+                v-if="activeProfile"
+                class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] bg-cream border border-clay text-charcoal"
+              >
+                <span
+                  v-if="activeProfile.filament_color"
+                  class="w-2 h-2 rounded-full border border-charcoal/20"
+                  :style="{ backgroundColor: activeProfile.filament_color }"
+                ></span>
+                {{ activeProfile.profile_id }}.3mf · {{ activeProfile.filament_type }} ({{ activeProfile.filament_name }})
+              </span>
             </div>
+
             <div class="flex flex-wrap items-center gap-4 text-xs text-warm-gray">
               <span>噴嘴：{{ printer?.nozzle_temp ?? 0 }}°C / {{ printer?.nozzle_target ?? 0 }}°C</span>
               <span>熱床：{{ printer?.bed_temp ?? 0 }}°C / {{ printer?.bed_target ?? 0 }}°C</span>
               <span v-if="printer?.state === 'printing' || printer?.state === 'paused'">
                 進度：{{ printer?.progress ?? 0 }}%（{{ printer?.raw_filename || printer?.filename || '列印中' }}）
               </span>
+              <span v-if="printer?.state === 'error'" class="text-rose font-medium">
+                機台目前處於 Error／MCU Shutdown 狀態，請檢查平台後按「韌體重啟」復歸
+              </span>
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2.5">
+          <!-- 控制按鈕群：鏡頭、開印、暫停/繼續、溫和終止、韌體重啟 vs M112 急停 -->
+          <div class="flex flex-wrap items-center gap-2">
             <button
+              type="button"
+              @click="cameraModalOpen = true"
+              class="px-3.5 py-2 rounded border border-clay bg-cream hover:border-terracotta text-xs text-charcoal cursor-pointer transition-colors"
+            >
+              📷 即時鏡頭
+            </button>
+
+            <button
+              type="button"
               @click="dispatchPrint(null)"
               :disabled="actionBusyId === '__dispatch__'"
               class="px-4 py-2 rounded bg-terracotta text-cream hover:bg-copper text-xs tracking-wide cursor-pointer transition-colors disabled:opacity-50"
             >
               ▶ 開印下一筆 (FIFO)
             </button>
+
             <button
+              v-if="printer?.state === 'printing'"
+              type="button"
+              @click="pausePrint"
+              :disabled="!!actionBusyId"
+              class="px-3.5 py-2 rounded border border-amber-600/40 bg-amber-500/10 text-amber-900 hover:bg-amber-500/20 text-xs cursor-pointer transition-colors disabled:opacity-50"
+            >
+              ⏸ 暫停列印
+            </button>
+
+            <button
+              v-if="printer?.state === 'paused'"
+              type="button"
+              @click="resumePrint"
+              :disabled="!!actionBusyId"
+              class="px-3.5 py-2 rounded bg-sage text-cream hover:opacity-90 text-xs cursor-pointer transition-opacity disabled:opacity-50"
+            >
+              ▶ 繼續列印
+            </button>
+
+            <button
+              v-if="printer?.state === 'printing' || printer?.state === 'paused'"
+              type="button"
+              @click="cancelActivePrint"
+              :disabled="!!actionBusyId"
+              class="px-3.5 py-2 rounded border border-rose/50 bg-cream text-rose hover:bg-rose/10 text-xs cursor-pointer transition-colors disabled:opacity-50"
+              title="發送 Klipper CANCEL_PRINT，安全中止任務與加熱而不重啟韌體"
+            >
+              ⏹ 溫和終止列印
+            </button>
+
+            <button
+              v-if="printer?.state === 'error' || !printer?.is_connected"
+              type="button"
+              @click="firmwareRestart"
+              :disabled="!!actionBusyId"
+              class="px-3.5 py-2 rounded border border-charcoal/40 bg-charcoal text-cream hover:bg-black text-xs cursor-pointer transition-colors disabled:opacity-50"
+              title="執行 FIRMWARE_RESTART，通常用於 M112 急停後恢復 Klipper MCU"
+            >
+              🔄 韌體重啟
+            </button>
+
+            <button
+              type="button"
               @click="triggerEmergencyStop"
-              :disabled="actionBusyId === '__estop__'"
-              class="px-4 py-2 rounded bg-rose text-cream hover:opacity-90 text-xs tracking-wide cursor-pointer transition-opacity disabled:opacity-50"
+              :disabled="!!actionBusyId"
+              class="px-3.5 py-2 rounded bg-rose text-cream hover:opacity-90 text-xs tracking-wide cursor-pointer transition-opacity disabled:opacity-50"
+              title="危險：M112 硬體急停會關閉 MCU，須重啟韌體才能恢復"
             >
               🛑 緊急停止 (M112)
             </button>
@@ -424,163 +628,218 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 狀態篩選與搜尋 -->
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div class="flex flex-wrap items-center gap-2">
-          <button
-            v-for="tab in FILTER_TABS"
-            :key="tab.key"
-            @click="statusFilter = tab.key"
-            class="px-3 py-1.5 rounded-full text-xs border transition-colors cursor-pointer"
-            :class="
-              statusFilter === tab.key
-                ? 'bg-charcoal text-cream border-charcoal'
-                : 'bg-cream text-warm-gray border-clay hover:border-terracotta'
-            "
-          >
-            {{ tab.label }} ({{ counts[tab.key] ?? 0 }})
-          </button>
-        </div>
-
-        <input
-          v-model="searchText"
-          type="search"
-          placeholder="搜尋單號、姓名、電話、交易號..."
-          class="w-full sm:w-64 border border-clay rounded-lg px-3.5 py-1.5 bg-cream text-xs text-charcoal focus:outline-none focus:border-terracotta"
-        />
-      </div>
-
-      <!-- 訂單清單 -->
-      <div v-if="filteredOrders.length === 0" class="bg-linen border border-clay rounded-xl p-10 text-center text-xs text-warm-gray">
-        目前篩選條件下沒有訂單紀錄。
-      </div>
-
-      <div v-else class="space-y-3">
-        <div
-          v-for="o in filteredOrders"
-          :key="o.id || o.orderId"
-          class="bg-linen border border-clay rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-        >
-          <div class="space-y-2 min-w-0">
-            <div class="flex flex-wrap items-center gap-2.5">
-              <span class="font-mono text-sm font-semibold text-charcoal">{{ o.id || o.orderId }}</span>
-              <span
-                class="px-2.5 py-0.5 rounded-full text-[11px] border"
-                :class="getStatusMeta(o.status).cls"
-              >
-                {{ getStatusMeta(o.status).label }} ({{ o.status }})
-              </span>
-              <span class="text-[11px] text-warm-gray">{{ formatTime(o.created_at) }}</span>
-              <span
-                v-if="o.payment_provider && o.payment_provider !== 'none'"
-                class="text-[11px] px-2 py-0.5 rounded bg-cream border border-clay text-warm-gray"
-              >
-                {{ o.payment_provider }} · {{ o.payment_status || 'unpaid' }}
-              </span>
-            </div>
-
-            <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-warm-gray">
-              <span>顧客：<strong class="text-charcoal font-medium">{{ o.customer?.name || '訪客' }}</strong>（{{ o.customer?.phone || '無電話' }}）</span>
-              <span>金額：<strong class="text-charcoal font-medium">NT$ {{ o.pricing?.total_price ?? o.pricing?.total ?? 0 }}</strong>（{{ o.pricing?.weight_g ?? '?' }}g）</span>
-              <span v-if="o.shipping?.storeName || o.shipping?.myshipOrderId">
-                取件：{{ o.shipping?.myshipOrderId ? `賣貨便 #${o.shipping.myshipOrderId}` : `${o.shipping.storeName} (${o.shipping.storeId || ''})` }}
-              </span>
-              <span class="font-mono text-[11px]">{{ o.gcode_filename || o.filename }}</span>
-            </div>
-
-            <div v-if="o.trade_no || o.payment_error" class="text-[11px] flex flex-wrap gap-4">
-              <span v-if="o.trade_no" class="text-warm-gray">交易號：{{ o.trade_no }}</span>
-              <span v-if="o.payment_error" class="text-rose">備註 / 錯誤：{{ o.payment_error }}</span>
-            </div>
-          </div>
-
-          <!-- 訂單操作按鈕 -->
-          <div class="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              v-if="['pending_payment', 'payment_failed', 'cancelled', 'failed', 'stopped'].includes(o.status)"
-              @click="approveOrder(o)"
-              :disabled="actionBusyId === (o.id || o.orderId)"
-              class="px-3 py-1.5 rounded bg-sage text-cream hover:opacity-90 text-xs cursor-pointer disabled:opacity-50"
-            >
-              ✓ 放行排隊
-            </button>
-
-            <button
-              v-if="o.status === 'queued'"
-              @click="dispatchPrint(o.id || o.orderId)"
-              :disabled="actionBusyId === (o.id || o.orderId)"
-              class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs cursor-pointer disabled:opacity-50"
-            >
-              ▶ 開印此筆
-            </button>
-
-            <button
-              v-if="!['printing', 'completed', 'shipped', 'cancelled'].includes(o.status)"
-              @click="cancelOrder(o)"
-              :disabled="actionBusyId === (o.id || o.orderId)"
-              class="px-3 py-1.5 rounded border border-rose/40 text-rose hover:bg-rose/10 text-xs cursor-pointer disabled:opacity-50"
-            >
-              取消訂單
-            </button>
-
-            <button
-              v-if="o.status !== 'printing'"
-              @click="deleteOrder(o)"
-              :disabled="actionBusyId === (o.id || o.orderId)"
-              class="px-2.5 py-1.5 rounded border border-clay text-warm-gray hover:text-rose hover:border-rose/40 text-xs cursor-pointer disabled:opacity-50"
-              title="刪除訂單紀錄"
-            >
-              刪除
-            </button>
-
-            <a
-              :href="`/order/${o.id || o.orderId}${o.access_token ? '#token=' + o.access_token : ''}`"
-              target="_blank"
-              class="px-2.5 py-1.5 rounded border border-clay bg-cream text-warm-gray hover:text-charcoal text-xs"
-            >
-              追蹤頁 ↗
-            </a>
-          </div>
-        </div>
-      </div>
-
-      <!-- 唯讀環境參數概覽 -->
-      <div v-if="systemConfig" class="bg-linen border border-clay rounded-xl p-5">
+      <!-- 主分頁切換列 -->
+      <div class="flex flex-wrap items-center gap-2 border-b border-clay/70 pb-3">
         <button
-          @click="showConfig = !showConfig"
-          class="w-full flex items-center justify-between text-xs text-charcoal font-medium cursor-pointer"
+          type="button"
+          @click="activeTab = 'orders'"
+          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          :class="
+            activeTab === 'orders'
+              ? 'bg-charcoal text-cream'
+              : 'bg-linen border border-clay text-warm-gray hover:text-charcoal'
+          "
         >
-          <span>系統設定與金流／Zero Trust 狀態（唯讀）</span>
-          <span class="text-warm-gray">{{ showConfig ? '收合 ▲' : '展開 ▼' }}</span>
+          📋 訂單與佇列調度 ({{ counts.all ?? orders.length }})
         </button>
-        <div v-if="showConfig" class="mt-4 pt-4 border-t border-clay/60 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs text-warm-gray">
-          <div>
-            <p class="text-charcoal font-medium mb-1">計價公式</p>
-            <p>每克：NT$ {{ systemConfig.pricing.price_per_gram }}</p>
-            <p>最低起印：NT$ {{ systemConfig.pricing.min_print_fee }}</p>
-            <p>運費：NT$ {{ systemConfig.pricing.shipping_fee }}</p>
+
+        <button
+          type="button"
+          @click="activeTab = 'profiles'; fetchProfiles()"
+          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          :class="
+            activeTab === 'profiles'
+              ? 'bg-charcoal text-cream'
+              : 'bg-linen border border-clay text-warm-gray hover:text-charcoal'
+          "
+        >
+          🧵 3MF 設定檔與材質 ({{ profiles.length }})
+        </button>
+
+        <button
+          type="button"
+          @click="activeTab = 'settings'; fetchConfig()"
+          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          :class="
+            activeTab === 'settings'
+              ? 'bg-charcoal text-cream'
+              : 'bg-linen border border-clay text-warm-gray hover:text-charcoal'
+          "
+        >
+          ⚙️ 計價・金流・系統設定
+        </button>
+      </div>
+
+      <!-- 分頁一：訂單與佇列調度 -->
+      <div v-if="activeTab === 'orders'" class="space-y-4">
+        <!-- 狀態篩選與搜尋 -->
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-for="tab in FILTER_TABS"
+              :key="tab.key"
+              @click="statusFilter = tab.key"
+              class="px-3 py-1.5 rounded-full text-xs border transition-colors cursor-pointer"
+              :class="
+                statusFilter === tab.key
+                  ? 'bg-charcoal text-cream border-charcoal'
+                  : 'bg-cream text-warm-gray border-clay hover:border-terracotta'
+              "
+            >
+              {{ tab.label }} ({{ counts[tab.key] ?? 0 }})
+            </button>
           </div>
-          <div>
-            <p class="text-charcoal font-medium mb-1">金流與物流</p>
-            <p>金流：{{ systemConfig.commerce.payment_provider }}</p>
-            <p>物流：{{ systemConfig.commerce.logistics_provider }}</p>
-            <p>綠界測試模式：{{ systemConfig.commerce.ecpay_test_mode ? '啟用 (Stage)' : '正式環境' }}</p>
-          </div>
-          <div>
-            <p class="text-charcoal font-medium mb-1">切片設定</p>
-            <p>模擬模式：{{ systemConfig.slicer.mock_slicer ? '是' : '否' }}</p>
-            <p>設定檔：{{ systemConfig.slicer.orca_active_profile || 'active.json' }}</p>
-            <p>遠端切片：{{ systemConfig.slicer.remote_slicer_configured ? '已設定' : '本機' }}</p>
-          </div>
-          <div>
-            <p class="text-charcoal font-medium mb-1">安全防護</p>
-            <p>ADMIN_TOKEN：{{ systemConfig.security.admin_token_configured ? '已設定' : '未設定' }}</p>
-            <p>Zero Trust JWT：{{ systemConfig.security.zero_trust_jwt_configured ? '已啟用' : '未設定 (僅 Token)' }}</p>
-            <p v-if="systemConfig.security.cf_access_team_domain">網域：{{ systemConfig.security.cf_access_team_domain }}</p>
+
+          <input
+            v-model="searchText"
+            type="search"
+            placeholder="搜尋單號、姓名、電話、交易號..."
+            class="w-full sm:w-64 border border-clay rounded-lg px-3.5 py-1.5 bg-cream text-xs text-charcoal focus:outline-none focus:border-terracotta"
+          />
+        </div>
+
+        <!-- 訂單清單 -->
+        <div v-if="filteredOrders.length === 0" class="bg-linen border border-clay rounded-xl p-10 text-center text-xs text-warm-gray">
+          目前篩選條件下沒有訂單紀錄。
+        </div>
+
+        <div v-else class="space-y-3">
+          <div
+            v-for="o in filteredOrders"
+            :key="o.id || o.orderId"
+            class="bg-linen border border-clay rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+          >
+            <div class="space-y-2 min-w-0">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <span class="font-mono text-sm font-semibold text-charcoal">{{ o.id || o.orderId }}</span>
+                <span
+                  class="px-2.5 py-0.5 rounded-full text-[11px] border"
+                  :class="getStatusMeta(o.status).cls"
+                >
+                  {{ getStatusMeta(o.status).label }} ({{ o.status }})
+                </span>
+                <span class="text-[11px] text-warm-gray">{{ formatTime(o.created_at) }}</span>
+                <span
+                  v-if="o.payment_provider && o.payment_provider !== 'none'"
+                  class="text-[11px] px-2 py-0.5 rounded bg-cream border border-clay text-warm-gray"
+                >
+                  {{ o.payment_provider }} · {{ o.payment_status || 'unpaid' }}
+                </span>
+                <span
+                  v-if="o.profile_id"
+                  class="text-[10px] font-mono px-2 py-0.5 rounded border"
+                  :class="
+                    isProfileMismatch(o)
+                      ? 'bg-amber-500/10 border-amber-500/40 text-amber-900'
+                      : 'bg-cream border-clay text-warm-gray'
+                  "
+                  :title="isProfileMismatch(o) ? '此訂單的切片設定檔或雜湊與目前啟用中的 3MF 不一致' : ''"
+                >
+                  {{ o.profile_id }}.3mf{{ isProfileMismatch(o) ? ' (與目前設定不符)' : '' }}
+                </span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-warm-gray">
+                <span>顧客：<strong class="text-charcoal font-medium">{{ o.customer?.name || '訪客' }}</strong>（{{ o.customer?.phone || '無電話' }}）</span>
+                <span>金額：<strong class="text-charcoal font-medium">NT$ {{ o.pricing?.total_price ?? o.pricing?.total ?? 0 }}</strong>（{{ o.pricing?.weight_g ?? '?' }}g）</span>
+                <span v-if="o.shipping?.storeName || o.shipping?.myshipOrderId">
+                  取件：{{ o.shipping?.myshipOrderId ? `賣貨便 #${o.shipping.myshipOrderId}` : `${o.shipping.storeName} (${o.shipping.storeId || ''})` }}
+                </span>
+                <span class="font-mono text-[11px]">{{ o.gcode_filename || o.filename }}</span>
+              </div>
+
+              <div v-if="o.trade_no || o.payment_error" class="text-[11px] flex flex-wrap gap-4">
+                <span v-if="o.trade_no" class="text-warm-gray">交易號：{{ o.trade_no }}</span>
+                <span v-if="o.payment_error" class="text-rose">備註 / 錯誤：{{ o.payment_error }}</span>
+              </div>
+            </div>
+
+            <!-- 訂單操作按鈕 -->
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                v-if="['pending_payment', 'payment_failed', 'cancelled', 'failed', 'stopped'].includes(o.status)"
+                @click="approveOrder(o)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded bg-sage text-cream hover:opacity-90 text-xs cursor-pointer disabled:opacity-50"
+              >
+                ✓ 放行排隊
+              </button>
+
+              <button
+                v-if="o.status === 'queued'"
+                @click="dispatchPrint(o.id || o.orderId)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs cursor-pointer disabled:opacity-50"
+              >
+                ▶ 開印此筆
+              </button>
+
+              <button
+                v-if="!['printing', 'completed', 'shipped', 'cancelled'].includes(o.status)"
+                @click="cancelOrder(o)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded border border-rose/40 text-rose hover:bg-rose/10 text-xs cursor-pointer disabled:opacity-50"
+              >
+                取消訂單
+              </button>
+
+              <button
+                v-if="o.status !== 'printing'"
+                @click="deleteOrder(o)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-2.5 py-1.5 rounded border border-clay text-warm-gray hover:text-rose hover:border-rose/40 text-xs cursor-pointer disabled:opacity-50"
+                title="刪除訂單紀錄"
+              >
+                刪除
+              </button>
+
+              <a
+                :href="`/order/${o.id || o.orderId}${o.access_token ? '#token=' + o.access_token : ''}`"
+                target="_blank"
+                class="px-2.5 py-1.5 rounded border border-clay bg-cream text-warm-gray hover:text-charcoal text-xs"
+              >
+                追蹤頁 ↗
+              </a>
+            </div>
           </div>
         </div>
       </div>
+
+      <!-- 分頁二：3MF 設定檔與材質切換 -->
+      <AdminProfilesTab
+        v-else-if="activeTab === 'profiles'"
+        :profiles="profiles"
+        :active-profile-id="activeProfileId"
+        :loading="profilesLoading"
+        :switching-id="switchingProfileId"
+        :orders="orders"
+        @activate="activateProfile"
+        @refresh="fetchProfiles"
+      />
+
+      <!-- 分頁三：計價、金流、優惠碼與系統設定 -->
+      <AdminSettingsTab
+        v-else-if="activeTab === 'settings'"
+        :config="systemConfig"
+        :saving="savingConfig"
+        @save="saveRuntimeConfig"
+      />
     </div>
+
+    <!-- 全時可開即時攝影機小彈窗 -->
+    <AdminCameraModal
+      :open="cameraModalOpen"
+      :printer="printer"
+      :admin-token="adminToken"
+      :action-busy-id="actionBusyId"
+      :camera-flip-vertical="systemConfig?.site?.camera_flip_vertical ?? true"
+      :camera-mirror-horizontal="systemConfig?.site?.camera_mirror_horizontal ?? false"
+      :machine-label="displayMachineName"
+      @close="cameraModalOpen = false"
+      @pause="pausePrint"
+      @resume="resumePrint"
+      @cancel="cancelActivePrint"
+      @estop="triggerEmergencyStop"
+    />
   </div>
 </template>
-
