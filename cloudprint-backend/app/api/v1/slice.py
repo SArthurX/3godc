@@ -14,13 +14,15 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Form, Header, HTTPException, UploadFile, File, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 import tempfile
 
 from app.config import settings
 from app.schemas.slice import SliceEstimateResponse, SliceErrorResponse
+from app.services.admin_auth import require_admin
+from app.services.runtime_config import runtime_config
 from app.services.stl_utils import StlParseError, scale_stl, stl_dimensions
 from app.services.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
 from app.services.slicer import (
@@ -67,32 +69,6 @@ def _check_slice_rate_limit(request: Request) -> None:
         _slice_ip_history.pop(next(iter(_slice_ip_history)), None)
     history.append(now)
     _slice_ip_history[client_ip] = history
-
-
-def _require_admin(authorization: str | None) -> None:
-    """驗證管理員 Bearer Token（用於切換預設 3MF、上傳與刪除設定檔）。"""
-    if not settings.admin_token:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="伺服器尚未設定 ADMIN_TOKEN，無法執行設定檔管理操作。",
-        )
-    if not authorization:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="需要管理員授權憑證 (Authorization: Bearer <token>)",
-        )
-    parts = authorization.strip().split()
-    if (
-        len(parts) != 2
-        or parts[0].lower() != "bearer"
-        or not secrets.compare_digest(
-            parts[1].encode("utf-8"), settings.admin_token.encode("utf-8")
-        )
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="管理員授權憑證無效。",
-        )
 
 
 def _oversize_error(
@@ -150,14 +126,17 @@ async def slice_estimate(
     """
     # ── 0. 檢查單 IP 切片速率限制與 Content-Length 標頭 ──
     _check_slice_rate_limit(request)
+    ops_cfg = runtime_config.get_operations()
+    max_mb = ops_cfg["max_upload_size_mb"]
+    max_bytes = max_mb * 1024 * 1024
     cl_header = request.headers.get("content-length")
     if cl_header and cl_header.isdigit():
-        if int(cl_header) > settings.max_upload_bytes:
+        if int(cl_header) > max_bytes:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail={
                     "error": "FILE_TOO_LARGE",
-                    "detail": f"檔案大小超過上限 {settings.max_upload_size_mb}MB。",
+                    "detail": f"檔案大小超過上限 {max_mb}MB。",
                 },
             )
 
@@ -175,7 +154,6 @@ async def slice_estimate(
 
     # ── 2. 分塊流式讀取並驗證檔案大小（防止惡意大檔案造成記憶體溢出 OOM）────
     chunk_size = 1024 * 1024  # 1MB chunk
-    max_bytes = settings.max_upload_bytes
     total_bytes = 0
     spooled = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024)
 
@@ -192,7 +170,7 @@ async def slice_estimate(
                     detail={
                         "error": "FILE_TOO_LARGE",
                         "detail": (
-                            f"檔案大小超過上限 {settings.max_upload_size_mb}MB。"
+                            f"檔案大小超過上限 {max_mb}MB。"
                         ),
                     },
                 )
@@ -412,10 +390,9 @@ async def get_gcode(job_id: str):
     tags=["切片設定管理"],
 )
 async def list_slicer_profiles(
-    authorization: str | None = Header(None),
+    identity: str = Depends(require_admin),
 ):
     """回傳 profiles/ 目錄下所有已安裝的 .3mf 設定檔清單與當前明確指定的 active_profile_id。"""
-    _require_admin(authorization)
     active_id, profiles = profile_manager.list_profiles()
     return {
         "active_profile_id": active_id,

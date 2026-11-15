@@ -29,6 +29,7 @@ from pathlib import Path
 import httpx
 
 from app.config import settings
+from app.services.runtime_config import calculate_order_pricing, runtime_config
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,12 @@ class ThreeMFProfile:
     process_name: str
     filament_name: str
     filament_type: str
+    filament_color: str
+    filament_vendor: str
+    filament_density: float
+    layer_height: float
+    infill_density: str
+    nozzle_diameter: float
     curr_bed_type: str
     nozzle_target: float
     bed_target: float
@@ -107,6 +114,12 @@ class ThreeMFProfile:
             "process_name": self.process_name,
             "filament_name": self.filament_name,
             "filament_type": self.filament_type,
+            "filament_color": self.filament_color,
+            "filament_vendor": self.filament_vendor,
+            "filament_density": self.filament_density,
+            "layer_height": self.layer_height,
+            "infill_density": self.infill_density,
+            "nozzle_diameter": self.nozzle_diameter,
             "curr_bed_type": self.curr_bed_type,
             "nozzle_target": self.nozzle_target,
             "bed_target": self.bed_target,
@@ -116,6 +129,20 @@ class ThreeMFProfile:
                 "z": self.build_volume[2],
             },
         }
+
+
+def _first_str(val: object, default: str = "") -> str:
+    if isinstance(val, list):
+        for item in val:
+            s = str(item or "").strip()
+            if s:
+                return s
+        return default
+    if val is not None:
+        s = str(val).strip()
+        if s:
+            return s
+    return default
 
 
 def _first_float(val: object, default: float) -> float:
@@ -182,18 +209,15 @@ def _parse_3mf_bytes(raw_3mf: bytes, profile_id: str, path: Path) -> ThreeMFProf
 
     machine_name = str(proj.get("printer_settings_id") or proj.get("printer_model") or "Unknown Machine")
     process_name = str(proj.get("print_settings_id") or "Unknown Process")
-    fila_list = proj.get("filament_settings_id")
-    filament_name = (
-        str(fila_list[0])
-        if isinstance(fila_list, list) and fila_list
-        else str(fila_list or "Unknown Filament")
-    )
-    ftype_list = proj.get("filament_type")
-    filament_type = (
-        str(ftype_list[0])
-        if isinstance(ftype_list, list) and ftype_list
-        else str(ftype_list or "PLA")
-    )
+    filament_name = _first_str(proj.get("filament_settings_id"), "Unknown Filament")
+    filament_type = _first_str(proj.get("filament_type"), "PLA")
+    filament_color = _first_str(proj.get("filament_colour") or proj.get("filament_color"), "")
+    filament_vendor = _first_str(proj.get("filament_vendor"), "")
+    filament_density = _first_float(proj.get("filament_density"), 1.24)
+    layer_height = _first_float(proj.get("layer_height"), 0.2)
+    infill_raw = _first_str(proj.get("sparse_infill_density"), "15%")
+    infill_density = infill_raw if infill_raw.endswith("%") else f"{infill_raw}%"
+    nozzle_diameter = _first_float(proj.get("nozzle_diameter"), 0.4)
     curr_bed_type = str(proj.get("curr_bed_type") or "High Temp Plate")
     nozzle_target = _first_float(
         proj.get("nozzle_temperature_initial_layer") or proj.get("nozzle_temperature"),
@@ -222,6 +246,12 @@ def _parse_3mf_bytes(raw_3mf: bytes, profile_id: str, path: Path) -> ThreeMFProf
         process_name=process_name,
         filament_name=filament_name,
         filament_type=filament_type,
+        filament_color=filament_color,
+        filament_vendor=filament_vendor,
+        filament_density=filament_density,
+        layer_height=layer_height,
+        infill_density=infill_density,
+        nozzle_diameter=nozzle_diameter,
         curr_bed_type=curr_bed_type,
         nozzle_target=nozzle_target,
         bed_target=bed_target,
@@ -265,9 +295,18 @@ class ProfileManager:
         return clean
 
     def get_active_profile_id(self) -> str | None:
-        """讀取當前明確指定的預設 profile_id（優先讀 active.json，次讀 ORCA_ACTIVE_PROFILE 環境變數）。
+        """讀取當前明確指定的預設 profile_id（優先讀 data/runtime_config.json，次讀 active.json，再讀 ORCA_ACTIVE_PROFILE）。
         絕不自動猜測或隨便抓取目錄下的檔案。
         """
+        runtime_active = runtime_config.get_active_profile_id()
+        if runtime_active:
+            try:
+                clean = self.validate_profile_id(runtime_active)
+                if (self.profiles_dir / f"{clean}.3mf").is_file():
+                    return clean
+            except SlicerProfileError:
+                pass
+
         if self.active_config_path.is_file():
             try:
                 data = json.loads(self.active_config_path.read_text(encoding="utf-8"))
@@ -284,13 +323,18 @@ class ProfileManager:
         return None
 
     def set_active_profile_id(self, profile_id: str) -> ThreeMFProfile:
-        """設定預設啟用的 3MF 設定檔（先確認檔案存在且合法才寫入 active.json）。"""
+        """設定預設啟用的 3MF 設定檔（先確認檔案存在且合法，寫入 runtime_config.json 並嘗試同步 active.json）。"""
         prof = self.get_profile(profile_id)
-        self.profiles_dir.mkdir(parents=True, exist_ok=True)
-        self.active_config_path.write_text(
-            json.dumps({"active_profile_id": prof.profile_id}, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
+        runtime_config.set_active_profile_id(prof.profile_id)
+        try:
+            self.profiles_dir.mkdir(parents=True, exist_ok=True)
+            self.active_config_path.write_text(
+                json.dumps({"active_profile_id": prof.profile_id}, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as e:
+            # 容器部署常將 ./orca/profiles 唯讀掛載 (:ro)，已持久化於 data/runtime_config.json 不影響運行
+            logger.debug(f"無法寫入 {self.active_config_path}（唯讀掛載屬正常現象）: {e}")
         return prof
 
     def get_profile(self, profile_id: str | None = None) -> ThreeMFProfile:
@@ -539,29 +583,13 @@ def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
 
 
 def calculate_price(weight_g: float) -> tuple[int, int, int]:
-    """根據克重計算報價。
-
-    計費公式：
-        材料費 = max(最低起印費, 克重 × 每克單價)
-        總價   = 材料費 + 運費
-
-    計價參數定義於 .env，方便未來調整商業模型：
-        PRICE_PER_GRAM  = 每克單價（預設 3 元）
-        MIN_PRINT_FEE   = 最低起印費（預設 80 元）
-        SHIPPING_FEE    = 運費（預設 60 元）
-
-    Args:
-        weight_g: 模型耗材克重。
+    """根據克重與執行期計價公式計算超商標準報價。
 
     Returns:
         (material_cost, shipping_cost, total_price) 元組，皆為新台幣整數。
     """
-    raw_material = weight_g * settings.price_per_gram
-    material_cost = max(settings.min_print_fee, math.ceil(raw_material))
-    shipping_cost = settings.shipping_fee
-    total_price = material_cost + shipping_cost
-
-    return material_cost, shipping_cost, total_price
+    res = calculate_order_pricing(weight_g, shipping_method="cvs")
+    return res["material_cost"], res["shipping_cost"], res["subtotal"]
 
 
 # ── 切片服務主體 ──────────────────────────────────
@@ -726,8 +754,9 @@ class SlicerService:
             if settings.orca_api_key:
                 auth_headers["Authorization"] = f"Bearer {settings.orca_api_key}"
 
+            timeout_sec = float(runtime_config.get_operations()["slice_timeout_sec"])
             try:
-                async with httpx.AsyncClient(timeout=float(settings.slice_timeout_sec)) as client:
+                async with httpx.AsyncClient(timeout=timeout_sec) as client:
                     with open(stl_path, "rb") as f:
                         files = {"file": (stl_path.name, f, "application/octet-stream")}
                         data = {
@@ -742,7 +771,7 @@ class SlicerService:
                         )
 
                     if resp.status_code == 504:
-                        raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
+                        raise SliceTimeoutError(f"遠端切片逾時（超過 {int(timeout_sec)} 秒）")
 
                     if resp.status_code != 200:
                         err_detail = resp.text
@@ -788,7 +817,7 @@ class SlicerService:
                         bed_target=bed_target,
                     )
             except httpx.TimeoutException:
-                raise SliceTimeoutError(f"遠端切片逾時（超過 {settings.slice_timeout_sec} 秒）")
+                raise SliceTimeoutError(f"遠端切片逾時（超過 {int(timeout_sec)} 秒）")
             except httpx.RequestError as e:
                 raise SliceFailedError(f"無法連線至遠端切片伺服器: {e}")
 
@@ -811,6 +840,7 @@ class SlicerService:
             cmd = self._build_command(stl_path, job_temp_dir, profile=profile, orientation=orientation)
             logger.info(f"🔧 執行 OrcaSlicer (profile={profile.profile_id}): {' '.join(cmd)}")
 
+            timeout_sec = float(runtime_config.get_operations()["slice_timeout_sec"])
             try:
                 process = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -821,7 +851,7 @@ class SlicerService:
 
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(),
-                    timeout=settings.slice_timeout_sec,
+                    timeout=timeout_sec,
                 )
 
             except asyncio.TimeoutError:
@@ -833,7 +863,7 @@ class SlicerService:
                     pass
                 shutil.rmtree(job_temp_dir, ignore_errors=True)
                 raise SliceTimeoutError(
-                    f"切片超時：超過 {settings.slice_timeout_sec} 秒。"
+                    f"切片超時：超過 {int(timeout_sec)} 秒。"
                     "模型可能過於複雜，請嘗試簡化後重新上傳。"
                 )
             except FileNotFoundError:
