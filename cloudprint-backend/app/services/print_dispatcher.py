@@ -22,11 +22,11 @@ import httpx
 from pydantic import BaseModel, Field
 
 from app.config import settings
-from app.services.coupons import validate_coupon
+from app.services.orders.coupons import validate_coupon
 from app.services.gcode_metadata import calculate_price, parse_gcode_metadata
 from app.services.gcode_utils import scan_gcode_safety
 from app.services.moonraker import PrinterState, moonraker
-from app.services.orders import order_store
+from app.services.orders.store import order_store
 from app.services.core.runtime_config import runtime_config
 from app.services.slicer import slicer_service
 from app.services.slicer_profiles import SlicerProfileError, load_3mf_profile

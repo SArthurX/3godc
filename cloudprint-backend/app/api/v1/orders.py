@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Header, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.services.orders import order_store, sanitize_order_for_public
+from app.services.orders.store import order_store, sanitize_order_for_public
 from app.services.moonraker import moonraker, PrinterState
 from app.config import settings
 

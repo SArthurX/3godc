@@ -17,7 +17,7 @@ import time
 
 from app.services.core.admin_auth import verify_admin_access
 from app.services.moonraker import PrinterState, moonraker
-from app.services.orders import order_store
+from app.services.orders.store import order_store
 
 CAMERA_TICKET_TTL_SEC = 60.0
 _CAMERA_TICKET_TTL_SEC = CAMERA_TICKET_TTL_SEC

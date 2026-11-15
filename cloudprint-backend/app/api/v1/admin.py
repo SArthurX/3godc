@@ -18,7 +18,7 @@ from app.config import settings
 from app.services.core.admin_auth import require_admin
 from app.services.camera_auth import CAMERA_TICKET_TTL_SEC, issue_camera_ticket
 from app.services.moonraker import PrinterState, moonraker
-from app.services.orders import order_store
+from app.services.orders.store import order_store
 from app.services.print_dispatcher import (
     DispatchNextRequest,
     EmergencyStopRequest,

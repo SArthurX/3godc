@@ -25,9 +25,9 @@ from pydantic import BaseModel, Field
 from app.commerce.base import PaymentGateway, LogisticsGateway
 from app.commerce.providers.ecpay import ECPayPaymentGateway, ECPayLogisticsGateway
 from app.config import settings
-from app.services.coupons import validate_coupon
+from app.services.orders.coupons import validate_coupon
 from app.services.gcode_utils import scan_gcode_safety
-from app.services.orders import order_store
+from app.services.orders.store import order_store
 from app.services.core.runtime_config import calculate_order_pricing, runtime_config
 from app.services.slicer import (
     SlicerProfileError,

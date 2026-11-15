@@ -37,7 +37,7 @@ from app.services.camera_auth import (
     verify_camera_access,
 )
 from app.services.moonraker import moonraker, telemetry_broadcaster
-from app.services.orders import order_store
+from app.services.orders.store import order_store
 from app.services.print_dispatcher import (
     DispatchNextRequest,
     EmergencyStopRequest,

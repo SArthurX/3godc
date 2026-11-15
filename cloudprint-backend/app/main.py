@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 async def _order_status_sync():
     """單一背景排程：每 5 秒向 Moonraker 查詢一次狀態，廣播給所有遙測 SSE 並同步 printing 訂單完工狀態。"""
     from app.services.moonraker import moonraker, PrinterState, telemetry_broadcaster
-    from app.services.orders import order_store
+    from app.services.orders.store import order_store
 
     while True:
         try:
@@ -81,7 +81,7 @@ async def _order_status_sync():
 
 async def _storage_cleanup_loop():
     """每小時定期清理超過 24 小時的未活躍暫存檔，並將逾時未付款的 pending_payment 訂單自動標記過期取消。"""
-    from app.services.orders import order_store
+    from app.services.orders.store import order_store
 
     max_age_sec = 86400.0  # 24 hours
     while True:
