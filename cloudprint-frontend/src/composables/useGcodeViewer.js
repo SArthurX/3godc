@@ -72,6 +72,7 @@ export function useGcodeViewer() {
   let displayPositions = null
   let segmentTypes = null
   let layerEnds = null
+  let lastBounds = null
   let totalSegments = 0
   let drawCount = 0
 
@@ -242,6 +243,7 @@ export function useGcodeViewer() {
     toolpath = new LineSegments2(geometry, material)
     scene.add(toolpath)
 
+    lastBounds = data.bounds
     fitCamera(data.bounds)
 
     isPlaying.value = false
@@ -249,6 +251,12 @@ export function useGcodeViewer() {
     currentLayer.value = layerCount.value - 1
     applyDrawCount()
     isLoaded.value = true
+  }
+
+  const resetCamera = () => {
+    if (lastBounds) {
+      fitCamera(lastBounds)
+    }
   }
 
   const fitCamera = ({ min, max }) => {
@@ -325,7 +333,7 @@ export function useGcodeViewer() {
       toolpath = null
       material = null
     }
-    sourcePositions = displayPositions = segmentTypes = layerEnds = null
+    sourcePositions = displayPositions = segmentTypes = layerEnds = lastBounds = null
     totalSegments = 0
     drawCount = 0
     isPlaying.value = false
@@ -385,6 +393,7 @@ export function useGcodeViewer() {
     initViewer,
     loadToolpath,
     disposeToolpath,
+    resetCamera,
     setLayer,
     play,
     pause,

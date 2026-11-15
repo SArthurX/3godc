@@ -5,6 +5,8 @@ import { useGcodeViewer } from '../composables/useGcodeViewer.js'
 const props = defineProps({
   // 後端切片產物的 job_id；有值時自動載入，不開放使用者自行上傳 G-code
   jobId: { type: String, default: '' },
+  // 遠端切片器任務 ID（當 R2 背景上傳尚未完成時可作即時串流備援）
+  remoteJobId: { type: String, default: '' },
   // 當前是否處於可見分頁
   active: { type: Boolean, default: false },
 })
@@ -15,11 +17,13 @@ const SPEED_OPTIONS = [1, 4, 16]
 const canvasContainer = ref(null)
 const isParsing = ref(false)
 const parseError = ref('')
+const loadedJobId = ref('')
 
 const {
   BED_SIZE,
   initViewer,
   loadToolpath,
+  resetCamera,
   setLayer,
   play,
   pause,
@@ -37,6 +41,7 @@ const {
 } = useGcodeViewer()
 
 let worker = null
+let activeLoadingId = ''
 
 const layerSlider = computed({
   get: () => currentLayer.value,
@@ -46,17 +51,20 @@ const layerSlider = computed({
 const progressPercent = computed(() => Math.round(progress.value * 100))
 
 function fail(message) {
+  activeLoadingId = ''
   parseError.value = message
   emit('error', message)
 }
 
-function startWorker(payload) {
+function startWorker(payload, targetId) {
   worker?.terminate()
   worker = new Worker(new URL('../workers/gcodeParser.worker.js', import.meta.url), { type: 'module' })
   isParsing.value = true
+  activeLoadingId = targetId
 
   worker.onmessage = (event) => {
     isParsing.value = false
+    activeLoadingId = ''
     worker.terminate()
     worker = null
 
@@ -65,13 +73,15 @@ function startWorker(payload) {
       return
     }
     loadToolpath(event.data)
+    loadedJobId.value = targetId
     playSpeed.value = 16
     play()
-    emit('loaded')
+    emit('loaded', targetId)
   }
 
   worker.onerror = (event) => {
     isParsing.value = false
+    activeLoadingId = ''
     fail('G-code 解析失敗，檔案可能已損毀')
     console.error('G-code worker error:', event)
     worker?.terminate()
@@ -81,13 +91,46 @@ function startWorker(payload) {
   worker.postMessage({ ...payload, bedCenter: [BED_SIZE / 2, BED_SIZE / 2] })
 }
 
-function loadJob(id) {
-  parseError.value = ''
-  if (!id) return
-  startWorker({ url: `/api/v1/gcode/${encodeURIComponent(id)}` })
+function buildGcodeUrl(id, remoteId) {
+  const base = `/api/v1/gcode/${encodeURIComponent(id)}`
+  return remoteId ? `${base}?remote_job_id=${encodeURIComponent(remoteId)}` : base
 }
 
-watch(() => props.jobId, (id) => { if (id) loadJob(id) })
+function loadJob(id, remoteId = props.remoteJobId) {
+  parseError.value = ''
+  if (!id) return
+  startWorker({ url: buildGcodeUrl(id, remoteId) }, id)
+}
+
+function isJobLoaded(id) {
+  return Boolean(id && isLoaded.value && loadedJobId.value === id)
+}
+
+function ensureLoaded(id = props.jobId, remoteId = props.remoteJobId) {
+  if (!id) return
+  if (isJobLoaded(id)) {
+    parseError.value = ''
+    emit('loaded', id)
+    return
+  }
+  if (isParsing.value && activeLoadingId === id) {
+    return
+  }
+  loadJob(id, remoteId)
+}
+
+defineExpose({
+  ensureLoaded,
+  isJobLoaded,
+  resetCamera,
+})
+
+watch(
+  () => [props.jobId, props.remoteJobId],
+  ([id, remoteId]) => {
+    if (id) ensureLoaded(id, remoteId)
+  }
+)
 
 watch(
   () => props.active,
@@ -111,7 +154,7 @@ function togglePlay() {
 
 onMounted(() => {
   if (canvasContainer.value) initViewer(canvasContainer.value)
-  if (props.jobId) loadJob(props.jobId)
+  if (props.jobId) ensureLoaded(props.jobId, props.remoteJobId)
 })
 
 onUnmounted(() => {
