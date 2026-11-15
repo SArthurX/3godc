@@ -8,6 +8,8 @@ CloudPrint Backend — 優惠碼折扣服務
 from typing import Optional
 from pydantic import BaseModel
 
+from app.services.runtime_config import runtime_config
+
 
 class CouponInfo(BaseModel):
     code: str
@@ -15,17 +17,26 @@ class CouponInfo(BaseModel):
     description: str
 
 
-# 伺服器端有效優惠碼表（未來可無縫遷移至資料庫）
-VALID_COUPONS: dict[str, CouponInfo] = {
-    "WELCOME20": CouponInfo(code="WELCOME20", discount=20, description="新人專屬首單折抵 NT$ 20"),
-    "PRINT30": CouponInfo(code="PRINT30", discount=30, description="春季手作體驗折抵 NT$ 30"),
-    "CRAFT50": CouponInfo(code="CRAFT50", discount=50, description="工藝職人回饋折抵 NT$ 50"),
-}
+def list_active_coupons() -> dict[str, CouponInfo]:
+    """從執行期設定載入所有已啟用的優惠碼表。"""
+    result: dict[str, CouponInfo] = {}
+    for item in runtime_config.get_coupons():
+        if not item.get("enabled", True):
+            continue
+        code = str(item.get("code") or "").strip().upper()
+        if not code:
+            continue
+        result[code] = CouponInfo(
+            code=code,
+            discount=int(item.get("discount") or 0),
+            description=str(item.get("description") or ""),
+        )
+    return result
 
 
 def validate_coupon(code: Optional[str]) -> Optional[CouponInfo]:
-    """檢驗優惠碼有效性，無優惠碼或為空則回傳 None。"""
+    """檢驗優惠碼有效性，無優惠碼、為空或已停用則回傳 None。"""
     if not code:
         return None
     normalized = code.strip().upper()
-    return VALID_COUPONS.get(normalized)
+    return list_active_coupons().get(normalized)

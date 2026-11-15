@@ -28,9 +28,9 @@ from app.config import settings
 from app.services.coupons import validate_coupon
 from app.services.gcode_utils import scan_gcode_safety
 from app.services.orders import order_store
+from app.services.runtime_config import calculate_order_pricing, runtime_config
 from app.services.slicer import (
     SlicerProfileError,
-    calculate_price,
     load_3mf_profile,
     parse_gcode_metadata,
     slicer_service,
@@ -51,17 +51,23 @@ _LOGISTICS_PROVIDERS: dict[str, LogisticsGateway] = {
 
 
 def get_payment_gateway(provider_name: str | None = None) -> PaymentGateway | None:
-    target = (provider_name or settings.payment_provider or "none").strip().lower()
+    effective = runtime_config.get_commerce()["payment_provider"]
+    target = (provider_name or effective or "none").strip().lower()
     if target in ("none", "mock", "direct", ""):
         return None
     return _PAYMENT_PROVIDERS.get(target)
 
 
 def get_logistics_gateway(provider_name: str | None = None) -> LogisticsGateway | None:
-    target = (provider_name or settings.logistics_provider or "mock").strip().lower()
+    effective = runtime_config.get_commerce()["logistics_provider"]
+    target = (provider_name or effective or "mock").strip().lower()
     if target in ("none", "mock", ""):
         return None
     return _LOGISTICS_PROVIDERS.get(target)
+
+
+class ValidateCouponRequest(BaseModel):
+    code: str = Field(..., max_length=32, description="欲驗證的優惠碼")
 
 
 class UnifiedCheckoutRequest(BaseModel):
@@ -84,9 +90,33 @@ class UnifiedCheckoutRequest(BaseModel):
 
 @router.get("/config", summary="查詢當前啟用的金流與物流設定")
 async def get_commerce_config():
+    commerce_cfg = runtime_config.get_commerce()
+    pricing_cfg = runtime_config.get_pricing()
     return {
-        "payment_provider": (settings.payment_provider or "none").strip().lower(),
-        "logistics_provider": (settings.logistics_provider or "mock").strip().lower(),
+        "payment_provider": commerce_cfg["payment_provider"],
+        "logistics_provider": commerce_cfg["logistics_provider"],
+        "ecpay_test_mode": commerce_cfg["ecpay_test_mode"],
+        "ecpay_payment_methods": commerce_cfg["ecpay_payment_methods"],
+        "pricing": pricing_cfg,
+    }
+
+
+@router.post("/validate-coupon", summary="驗證優惠碼與折抵金額")
+async def check_coupon(req: ValidateCouponRequest):
+    info = validate_coupon(req.code)
+    if not info:
+        return {
+            "valid": False,
+            "code": req.code.strip().upper(),
+            "discount": 0,
+            "description": "",
+            "detail": f"無效、未啟用或已過期的優惠碼: {req.code.strip().upper()}",
+        }
+    return {
+        "valid": True,
+        "code": info.code,
+        "discount": info.discount,
+        "description": info.description,
     }
 
 
@@ -125,11 +155,12 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         if cached:
             weight_g = cached.weight_g
 
-    raw_mat, _, _ = calculate_price(weight_g)
+    pricing_calc = calculate_order_pricing(weight_g, req.shipping_method)
+    raw_mat = pricing_calc["material_cost"]
     is_myship = req.shipping_method == "myship"
-    raw_ship = 38 if is_myship else 60
-    craft_fee = 20 if is_myship else 0
-    subtotal = raw_mat + raw_ship + craft_fee
+    raw_ship = pricing_calc["shipping_cost"]
+    craft_fee = pricing_calc["craft_fee"]
+    subtotal = pricing_calc["subtotal"]
 
     all_existing = order_store.list_all(limit=500)
 

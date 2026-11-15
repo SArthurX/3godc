@@ -99,13 +99,24 @@ def compute_check_mac_value(params: dict[str, Any], hash_key: str, hash_iv: str,
     return digest
 
 
+def _runtime_ecpay_flags() -> tuple[bool, str]:
+    """讀取執行期可變的綠界測試開關與付款方式（避免模組循環匯入）。"""
+    try:
+        from app.services.runtime_config import runtime_config
+        cfg = runtime_config.get_commerce()
+        return bool(cfg["ecpay_test_mode"]), str(cfg["ecpay_payment_methods"] or "Credit").strip()
+    except Exception:
+        return bool(ecpay_settings.ecpay_test_mode), (ecpay_settings.ecpay_payment_methods or "Credit").strip()
+
+
 class ECPayPaymentGateway(PaymentGateway):
     """綠界科技 AioCheckOut V5 金流供應商。"""
 
     provider_name = "ecpay"
 
     def _get_credentials(self) -> tuple[str, str, str, str]:
-        if ecpay_settings.ecpay_test_mode or not (
+        test_mode, _ = _runtime_ecpay_flags()
+        if test_mode or not (
             ecpay_settings.ecpay_merchant_id and ecpay_settings.ecpay_hash_key and ecpay_settings.ecpay_hash_iv
         ):
             return (
@@ -140,7 +151,8 @@ class ECPayPaymentGateway(PaymentGateway):
         merchant_trade_no = f"{clean_oid}{trade_suffix}"[:20]
 
         now_tw = datetime.now(_TW_TZ).strftime("%Y/%m/%d %H:%M:%S")
-        choose_payment = (ecpay_settings.ecpay_payment_methods or "Credit").strip()
+        _, raw_methods = _runtime_ecpay_flags()
+        choose_payment = raw_methods or "Credit"
         if choose_payment not in ("Credit", "ALL", "WebATM", "ATM", "CVS"):
             choose_payment = "Credit"
 
@@ -223,8 +235,9 @@ class ECPayPaymentGateway(PaymentGateway):
             paid_amount = 0
 
         # 模擬付款通知 (SimulatePaid == '1')：僅在測試模式下允許視為付款成功，正式環境僅回 1|OK 不改狀態
+        test_mode, _ = _runtime_ecpay_flags()
         simulate_paid = str(payload.get("SimulatePaid") or "0").strip() == "1"
-        if simulate_paid and not ecpay_settings.ecpay_test_mode:
+        if simulate_paid and not test_mode:
             return WebhookVerifyResult(
                 is_valid=True,
                 is_paid=False,
@@ -253,7 +266,8 @@ class ECPayLogisticsGateway(LogisticsGateway):
     provider_name = "ecpay"
 
     def _get_credentials(self) -> tuple[str, str]:
-        if ecpay_settings.ecpay_test_mode or not ecpay_settings.ecpay_logistics_merchant_id:
+        test_mode, _ = _runtime_ecpay_flags()
+        if test_mode or not ecpay_settings.ecpay_logistics_merchant_id:
             return _STAGE_LOGISTICS_MERCHANT_ID, _STAGE_LOGISTICS_MAP_URL
         return ecpay_settings.ecpay_logistics_merchant_id.strip(), _PROD_LOGISTICS_MAP_URL
 
