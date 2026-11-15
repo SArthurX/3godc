@@ -1,0 +1,156 @@
+"""
+CloudPrint Backend — G-code 尾部 Metadata 解析與計價輔助
+
+職責：
+1. 定義 `SliceResult` 切片結果結構與 `GcodeParseError`
+2. 從 OrcaSlicer 輸出的 `.gcode` 尾部最後 5KB 解析耗材克重 (`filament used [g]`) 與預估列印時間
+3. 將秒數格式化為中文可讀時間，並銜接 `calculate_order_pricing` 計算基礎報價
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+
+from app.services.runtime_config import calculate_order_pricing
+from app.services.slicer_profiles import SlicerError
+
+
+class GcodeParseError(SlicerError):
+    """無法從 .gcode 檔解析必要資訊。"""
+
+    pass
+
+
+@dataclass
+class SliceResult:
+    """OrcaSlicer 切片結果。"""
+
+    weight_g: float  # 耗材克重
+    print_time_sec: int  # 預估列印秒數
+    print_time_human: str  # 人類可讀時間
+    gcode_path: Path | None  # 生成的 gcode 路徑
+    remote_job_id: str | None = None  # 遠端切片伺服器 job_id（供雲端邊緣同步）
+    nozzle_target: float = 205.0  # 噴嘴準備/目標溫度（°C）
+    bed_target: float = 60.0  # 熱床準備/目標溫度（°C）
+
+
+# OrcaSlicer 在 gcode 尾部寫入的註解格式：
+#   ; filament used [g] = 23.45
+#   ; estimated printing time (normal mode) = 1h 30m 15s
+WEIGHT_PATTERN = re.compile(
+    r";\s*filament used \[g\]\s*=\s*(?P<weight>\d+(\.\d+)?)"
+)
+TIME_PATTERN = re.compile(
+    r";\s*estimated printing time \(normal mode\)\s*=\s*(?P<time>.+)"
+)
+
+
+def parse_time_string(time_str: str) -> int:
+    """將 OrcaSlicer 的時間字串轉為秒數。
+
+    支援格式：
+        "1h 30m 15s"  → 5415
+        "45m 30s"     → 2730
+        "30s"         → 30
+        "2h 15m"      → 8100
+        "1d 2h 30m"   → 95400
+    """
+    total_seconds = 0
+    parts = {
+        "d": r"(\d+)\s*d",
+        "h": r"(\d+)\s*h",
+        "m": r"(\d+)\s*m",
+        "s": r"(\d+)\s*s",
+    }
+    for unit, pattern in parts.items():
+        match = re.search(pattern, time_str)
+        if match:
+            value = int(match.group(1))
+            if unit == "d":
+                total_seconds += value * 86400
+            elif unit == "h":
+                total_seconds += value * 3600
+            elif unit == "m":
+                total_seconds += value * 60
+            elif unit == "s":
+                total_seconds += value
+
+    return total_seconds
+
+
+def format_time_human(seconds: int) -> str:
+    """將秒數轉為人類可讀的中文格式。
+
+    Examples:
+        5415  → "1 小時 30 分鐘"
+        120   → "2 分鐘"
+        95400 → "1 天 2 小時 30 分鐘"
+    """
+    if seconds <= 0:
+        return "少於 1 分鐘"
+
+    days = seconds // 86400
+    hours = (seconds % 86400) // 3600
+    minutes = (seconds % 3600) // 60
+
+    parts = []
+    if days > 0:
+        parts.append(f"{days} 天")
+    if hours > 0:
+        parts.append(f"{hours} 小時")
+    if minutes > 0:
+        parts.append(f"{minutes} 分鐘")
+
+    return " ".join(parts) if parts else "少於 1 分鐘"
+
+
+def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
+    """從 gcode 檔案尾部解析克重與列印時間（僅讀取最後 5KB）。"""
+    try:
+        file_size = gcode_path.stat().st_size
+        read_size = min(file_size, 5 * 1024)
+
+        with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
+            if file_size > read_size:
+                f.seek(file_size - read_size)
+            tail = f.read()
+    except OSError as e:
+        raise GcodeParseError(f"無法讀取 gcode 檔案: {e}")
+
+    weight_match = WEIGHT_PATTERN.search(tail)
+    if not weight_match:
+        raise GcodeParseError(
+            "無法從 gcode 解析耗材克重 (filament used [g])。"
+            "可能 OrcaSlicer 輸出格式已變更。"
+        )
+    weight_g = float(weight_match.group("weight"))
+
+    time_match = TIME_PATTERN.search(tail)
+    if not time_match:
+        raise GcodeParseError(
+            "無法從 gcode 解析預估列印時間 (estimated printing time)。"
+            "可能 OrcaSlicer 輸出格式已變更。"
+        )
+    time_str = time_match.group("time").strip()
+    print_time_sec = parse_time_string(time_str)
+
+    if print_time_sec == 0:
+        raise GcodeParseError(
+            f"解析的列印時間為 0 秒，原始字串: '{time_str}'。"
+            "時間格式可能不符合預期。"
+        )
+
+    return weight_g, print_time_sec
+
+
+def calculate_price(weight_g: float) -> tuple[int, int, int]:
+    """根據克重與執行期計價公式計算超商標準報價。
+
+    Returns:
+        (material_cost, shipping_cost, total_price) 元組，皆為新台幣整數。
+    """
+    res = calculate_order_pricing(weight_g, shipping_method="cvs")
+    return res["material_cost"], res["shipping_cost"], res["subtotal"]
+

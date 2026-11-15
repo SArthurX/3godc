@@ -1,59 +1,47 @@
 """
-CloudPrint Backend — OrcaSlicer CLI 切片引擎服務
+CloudPrint Backend — OrcaSlicer CLI / Cloud 切片執行服務
 
-此模組負責：
-1. 呼叫 OrcaSlicer CLI 執行切片
-2. 解析 .gcode 尾部註解提取克重與列印時間
-3. 根據計價公式計算報價
-4. Mock Mode 用於開發/測試環境
-
-OrcaSlicer CLI 指令格式：
-    /path/to/OrcaSlicer \\
-        --datadir "/path/to/orca/data" \\
-        --slice 0 \\
-        --load-settings "machine.json;process.json" \\
-        --load-filaments "filament.json" \\
-        --outputdir "/path/to/output" \\
-        input.stl
+職責：
+1. 管理記憶體、本地磁碟與 Cloudflare R2 三層切片快取
+2. 協調 Mock 模式、遠端 Cloud OrcaSlicer 微服務或本機 OrcaSlicer CLI 子程序執行切片
+3. 向下相容匯出 `slicer_profiles` 與 `gcode_metadata` 的公開符號
 """
+
+from __future__ import annotations
 
 import asyncio
 import logging
-import math
-import re
+from pathlib import Path
 import secrets
 import shutil
-from dataclasses import dataclass
-from pathlib import Path
 
 import httpx
 
 from app.config import settings
-from app.services.runtime_config import calculate_order_pricing, runtime_config
+from app.services.gcode_metadata import (
+    TIME_PATTERN,
+    WEIGHT_PATTERN,
+    GcodeParseError,
+    SliceResult,
+    calculate_price,
+    format_time_human,
+    parse_gcode_metadata,
+    parse_time_string,
+)
+from app.services.runtime_config import runtime_config
+from app.services.slicer_profiles import (
+    ProfileManager,
+    SlicerError,
+    SlicerProfileError,
+    ThreeMFProfile,
+    _parse_3mf_bytes,
+    _parse_build_volume,
+    compute_slicer_config_hash,
+    load_3mf_profile,
+    profile_manager,
+)
 
 logger = logging.getLogger(__name__)
-
-import hashlib
-import io
-import json
-import zipfile
-
-
-# ── 自訂例外 ──────────────────────────────────────
-
-
-class SlicerError(Exception):
-    """切片引擎基礎例外。"""
-
-    pass
-
-
-class SlicerProfileError(SlicerError):
-    """3MF 設定檔未指定、不存在或解析失敗。"""
-
-    def __init__(self, message: str, code: str = "PROFILE_ERROR"):
-        super().__init__(message)
-        self.code = code
 
 
 class SliceTimeoutError(SlicerError):
@@ -70,538 +58,8 @@ class SliceFailedError(SlicerError):
         self.stderr = stderr
 
 
-class GcodeParseError(SlicerError):
-    """無法從 .gcode 檔解析必要資訊。"""
-
-    pass
-
-
-# ── 3MF 多設定檔管理 (ProfileManager) ──────────────
-
-_PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
-
-
-@dataclass
-class ThreeMFProfile:
-    """從 .3mf 專案檔讀取出的扁平化完整切片設定（機台 + 工藝 + 線材）。"""
-
-    profile_id: str
-    path: Path
-    config_hash: str
-    machine_name: str
-    process_name: str
-    filament_name: str
-    filament_type: str
-    filament_color: str
-    filament_vendor: str
-    filament_density: float
-    layer_height: float
-    infill_density: str
-    nozzle_diameter: float
-    curr_bed_type: str
-    nozzle_target: float
-    bed_target: float
-    build_volume: tuple[float, float, float]
-    cli_settings_json: bytes
-
-    def to_dict(self, active_id: str | None = None) -> dict:
-        return {
-            "profile_id": self.profile_id,
-            "filename": self.path.name,
-            "is_active": self.profile_id == active_id if active_id is not None else False,
-            "config_hash": self.config_hash,
-            "machine_name": self.machine_name,
-            "process_name": self.process_name,
-            "filament_name": self.filament_name,
-            "filament_type": self.filament_type,
-            "filament_color": self.filament_color,
-            "filament_vendor": self.filament_vendor,
-            "filament_density": self.filament_density,
-            "layer_height": self.layer_height,
-            "infill_density": self.infill_density,
-            "nozzle_diameter": self.nozzle_diameter,
-            "curr_bed_type": self.curr_bed_type,
-            "nozzle_target": self.nozzle_target,
-            "bed_target": self.bed_target,
-            "build_volume": {
-                "x": self.build_volume[0],
-                "y": self.build_volume[1],
-                "z": self.build_volume[2],
-            },
-        }
-
-
-def _first_str(val: object, default: str = "") -> str:
-    if isinstance(val, list):
-        for item in val:
-            s = str(item or "").strip()
-            if s:
-                return s
-        return default
-    if val is not None:
-        s = str(val).strip()
-        if s:
-            return s
-    return default
-
-
-def _first_float(val: object, default: float) -> float:
-    try:
-        if isinstance(val, list) and val:
-            return float(val[0])
-        if val is not None:
-            return float(val)  # type: ignore[arg-type]
-    except (ValueError, TypeError):
-        pass
-    return default
-
-
-def _parse_build_volume(proj: dict) -> tuple[float, float, float]:
-    """從 3MF project_settings.config 的 printable_area 與 printable_height 解析成型範圍 (X, Y, Z)。"""
-    x_span, y_span, z_height = 220.0, 220.0, 240.0
-    try:
-        area = proj.get("printable_area")
-        if isinstance(area, list) and area:
-            xs, ys = [], []
-            for pt in area:
-                if isinstance(pt, str) and "x" in pt.lower():
-                    parts = pt.lower().split("x")
-                    if len(parts) == 2:
-                        xs.append(float(parts[0]))
-                        ys.append(float(parts[1]))
-            if xs and ys:
-                x_span = max(xs) - min(xs)
-                y_span = max(ys) - min(ys)
-        h_val = proj.get("printable_height")
-        if h_val is not None:
-            z_height = float(h_val)
-    except Exception:
-        pass
-    return (
-        x_span if x_span > 0 else 220.0,
-        y_span if y_span > 0 else 220.0,
-        z_height if z_height > 0 else 240.0,
-    )
-
-
-def _parse_3mf_bytes(raw_3mf: bytes, profile_id: str, path: Path) -> ThreeMFProfile:
-    """驗證並解析 .3mf 二進位內容中的 Metadata/project_settings.config。"""
-    try:
-        with zipfile.ZipFile(io.BytesIO(raw_3mf), "r") as z:
-            if "Metadata/project_settings.config" not in z.namelist():
-                raise SlicerProfileError(
-                    f"3MF 檔案 '{path.name}' 缺少 Metadata/project_settings.config（請由 OrcaSlicer 另存專案產生）",
-                    code="INVALID_3MF_PROFILE",
-                )
-            raw_cfg = z.read("Metadata/project_settings.config")
-            proj: dict = json.loads(raw_cfg)
-    except SlicerProfileError:
-        raise
-    except Exception as e:
-        logger.warning(f"解析 3MF 設定檔 '{path.name}' 失敗: {e}")
-        raise SlicerProfileError(
-            f"無法解析 3MF 設定檔 '{path.name}'",
-            code="INVALID_3MF_PROFILE",
-        )
-
-    canonical = json.dumps(proj, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    config_hash = hashlib.sha256(canonical).hexdigest()[:8]
-
-    machine_name = str(proj.get("printer_settings_id") or proj.get("printer_model") or "Unknown Machine")
-    process_name = str(proj.get("print_settings_id") or "Unknown Process")
-    filament_name = _first_str(proj.get("filament_settings_id"), "Unknown Filament")
-    filament_type = _first_str(proj.get("filament_type"), "PLA")
-    filament_color = _first_str(proj.get("filament_colour") or proj.get("filament_color"), "")
-    filament_vendor = _first_str(proj.get("filament_vendor"), "")
-    filament_density = _first_float(proj.get("filament_density"), 1.24)
-    layer_height = _first_float(proj.get("layer_height"), 0.2)
-    infill_raw = _first_str(proj.get("sparse_infill_density"), "15%")
-    infill_density = infill_raw if infill_raw.endswith("%") else f"{infill_raw}%"
-    nozzle_diameter = _first_float(proj.get("nozzle_diameter"), 0.4)
-    curr_bed_type = str(proj.get("curr_bed_type") or "High Temp Plate")
-    nozzle_target = _first_float(
-        proj.get("nozzle_temperature_initial_layer") or proj.get("nozzle_temperature"),
-        215.0,
-    )
-    bed_target = _first_float(
-        proj.get("hot_plate_temp_initial_layer") or proj.get("hot_plate_temp"),
-        60.0,
-    )
-    build_volume = _parse_build_volume(proj)
-
-    cli_cfg = dict(proj)
-    cli_cfg["from"] = "User"
-    cli_cfg["type"] = "process"
-    cli_cfg["name"] = process_name
-    cli_cfg.pop("inherits", None)
-    cli_cfg["post_process"] = []
-    cli_cfg.pop("filename_format", None)
-    cli_settings_json = json.dumps(cli_cfg, ensure_ascii=False).encode("utf-8")
-
-    return ThreeMFProfile(
-        profile_id=profile_id,
-        path=path,
-        config_hash=config_hash,
-        machine_name=machine_name,
-        process_name=process_name,
-        filament_name=filament_name,
-        filament_type=filament_type,
-        filament_color=filament_color,
-        filament_vendor=filament_vendor,
-        filament_density=filament_density,
-        layer_height=layer_height,
-        infill_density=infill_density,
-        nozzle_diameter=nozzle_diameter,
-        curr_bed_type=curr_bed_type,
-        nozzle_target=nozzle_target,
-        bed_target=bed_target,
-        build_volume=build_volume,
-        cli_settings_json=cli_settings_json,
-    )
-
-
-class ProfileManager:
-    """管理多個 .3mf 切片設定檔（支援小後台動態切換、上傳、刪除）。
-    嚴格遵守不猜測原則：若呼叫端未指定 profile_id 且系統未設定 active profile，直接拋出 SlicerProfileError。
-    """
-
-    def __init__(self) -> None:
-        self._cache: dict[str, tuple[tuple[int, int], ThreeMFProfile]] = {}
-
-    @property
-    def profiles_dir(self) -> Path:
-        configured = Path(settings.orca_profiles_dir)
-        if configured.is_absolute():
-            return configured
-        backend_root = Path(__file__).parent.parent.parent
-        cand = backend_root / configured
-        if cand.exists():
-            return cand.resolve()
-        return (backend_root / "orca" / "profiles").resolve()
-
-    @property
-    def active_config_path(self) -> Path:
-        return self.profiles_dir / "active.json"
-
-    def validate_profile_id(self, profile_id: str) -> str:
-        clean = (profile_id or "").strip()
-        if clean.lower().endswith(".3mf"):
-            clean = clean[:-4]
-        if not _PROFILE_ID_RE.fullmatch(clean):
-            raise SlicerProfileError(
-                f"無效的 3MF 設定檔代號 '{profile_id}'（僅允許英數字、底線與連字號）",
-                code="INVALID_PROFILE_ID",
-            )
-        return clean
-
-    def get_active_profile_id(self) -> str | None:
-        """讀取當前明確指定的預設 profile_id（優先讀 data/runtime_config.json，次讀 active.json，再讀 ORCA_ACTIVE_PROFILE）。
-        絕不自動猜測或隨便抓取目錄下的檔案。
-        """
-        runtime_active = runtime_config.get_active_profile_id()
-        if runtime_active:
-            try:
-                clean = self.validate_profile_id(runtime_active)
-                if (self.profiles_dir / f"{clean}.3mf").is_file():
-                    return clean
-            except SlicerProfileError:
-                pass
-
-        if self.active_config_path.is_file():
-            try:
-                data = json.loads(self.active_config_path.read_text(encoding="utf-8"))
-                active_id = str(data.get("active_profile_id") or "").strip()
-                if active_id:
-                    return self.validate_profile_id(active_id)
-            except Exception as e:
-                logger.warning(f"讀取 {self.active_config_path} 失敗: {e}")
-
-        env_active = (settings.orca_active_profile or "").strip()
-        if env_active:
-            return self.validate_profile_id(env_active)
-
-        return None
-
-    def set_active_profile_id(self, profile_id: str) -> ThreeMFProfile:
-        """設定預設啟用的 3MF 設定檔（先確認檔案存在且合法，寫入 runtime_config.json 並嘗試同步 active.json）。"""
-        prof = self.get_profile(profile_id)
-        runtime_config.set_active_profile_id(prof.profile_id)
-        try:
-            self.profiles_dir.mkdir(parents=True, exist_ok=True)
-            self.active_config_path.write_text(
-                json.dumps({"active_profile_id": prof.profile_id}, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
-            )
-        except OSError as e:
-            # 容器部署常將 ./orca/profiles 唯讀掛載 (:ro)，已持久化於 data/runtime_config.json 不影響運行
-            logger.debug(f"無法寫入 {self.active_config_path}（唯讀掛載屬正常現象）: {e}")
-        return prof
-
-    def get_profile(self, profile_id: str | None = None) -> ThreeMFProfile:
-        """取得指定的 3MF 設定檔；若未傳入則讀取明確設定的 active profile。
-        若未設定任何 profile 或找不到該 .3mf 檔案，立即拋出 SlicerProfileError（絕不盲猜）。
-        """
-        target_id = (profile_id or "").strip()
-        if target_id:
-            target_id = self.validate_profile_id(target_id)
-        else:
-            active_id = self.get_active_profile_id()
-            if not active_id:
-                raise SlicerProfileError(
-                    "未指定 3MF 切片設定檔，且後台尚未設定預設啟用的 active profile。",
-                    code="PROFILE_NOT_SPECIFIED",
-                )
-            target_id = active_id
-
-        path = self.profiles_dir / f"{target_id}.3mf"
-        if not path.is_file():
-            raise SlicerProfileError(
-                f"找不到指定的 3MF 切片設定檔: '{target_id}.3mf'",
-                code="PROFILE_NOT_FOUND",
-            )
-
-        st = path.stat()
-        mtime_key = (st.st_mtime_ns, st.st_size)
-        cached = self._cache.get(target_id)
-        if cached and cached[0] == mtime_key:
-            return cached[1]
-
-        prof = _parse_3mf_bytes(path.read_bytes(), target_id, path.resolve())
-        self._cache[target_id] = (mtime_key, prof)
-        return prof
-
-    def list_profiles(self) -> tuple[str | None, list[ThreeMFProfile]]:
-        """列出 profiles/ 目錄下所有合法的 .3mf 設定檔與當前啟用之 profile_id。"""
-        active_id = self.get_active_profile_id()
-        result: list[ThreeMFProfile] = []
-        if not self.profiles_dir.is_dir():
-            return active_id, result
-
-        for p in sorted(self.profiles_dir.glob("*.3mf")):
-            try:
-                pid = self.validate_profile_id(p.stem)
-                result.append(self.get_profile(pid))
-            except Exception as e:
-                logger.warning(f"略過無效的 3MF 設定檔 {p.name}: {e}")
-        return active_id, result
-
-    def save_profile(self, raw_bytes: bytes, profile_id: str, set_active: bool = False) -> ThreeMFProfile:
-        """驗證並儲存上傳的 .3mf 設定檔至 profiles/ 目錄。"""
-        clean_id = self.validate_profile_id(profile_id)
-        self.profiles_dir.mkdir(parents=True, exist_ok=True)
-        target_path = (self.profiles_dir / f"{clean_id}.3mf").resolve()
-        # 先在記憶體中驗證 3MF 包含合法的 Metadata/project_settings.config
-        prof = _parse_3mf_bytes(raw_bytes, clean_id, target_path)
-        target_path.write_bytes(raw_bytes)
-        st = target_path.stat()
-        self._cache[clean_id] = ((st.st_mtime_ns, st.st_size), prof)
-        if set_active:
-            self.set_active_profile_id(clean_id)
-        return prof
-
-    def delete_profile(self, profile_id: str) -> None:
-        """刪除指定的 .3mf 設定檔（禁止刪除當前正在啟用中的預設設定檔）。"""
-        clean_id = self.validate_profile_id(profile_id)
-        active_id = self.get_active_profile_id()
-        if clean_id == active_id:
-            raise SlicerProfileError(
-                f"設定檔 '{clean_id}' 目前為啟用中的預設設定檔，請先切換至其他設定檔後再刪除。",
-                code="PROFILE_IN_USE",
-            )
-        target_path = self.profiles_dir / f"{clean_id}.3mf"
-        if not target_path.is_file():
-            raise SlicerProfileError(f"找不到要刪除的 3MF 設定檔: '{clean_id}.3mf'", code="PROFILE_NOT_FOUND")
-        target_path.unlink()
-        self._cache.pop(clean_id, None)
-
-
-profile_manager = ProfileManager()
-
-
-def load_3mf_profile(profile_id: str | None = None) -> ThreeMFProfile:
-    """取得指定或當前啟用的 3MF 設定檔（未指定或不存在時直接拋出 SlicerProfileError）。"""
-    return profile_manager.get_profile(profile_id)
-
-
-def compute_slicer_config_hash(profile_id: str | None = None) -> str:
-    """計算指定（或當前啟用）的 3MF 設定檔指紋 (8 碼)。
-    若未指定且未設定 active profile，直接拋出 SlicerProfileError，絕不回傳假雜湊。
-    """
-    return profile_manager.get_profile(profile_id).config_hash
-
-
-# ── 切片結果資料結構 ──────────────────────────────
-
-
-@dataclass
-class SliceResult:
-    """OrcaSlicer 切片結果。"""
-
-    weight_g: float  # 耗材克重
-    print_time_sec: int  # 預估列印秒數
-    print_time_human: str  # 人類可讀時間
-    gcode_path: Path | None  # 生成的 gcode 路徑
-    remote_job_id: str | None = None  # 遠端切片伺服器 job_id（供雲端邊緣同步）
-    nozzle_target: float = 205.0  # 噴嘴準備/目標溫度（°C）
-    bed_target: float = 60.0  # 熱床準備/目標溫度（°C）
-
-
-# ── Gcode 解析 ────────────────────────────────────
-
-# OrcaSlicer 在 gcode 尾部寫入的註解格式：
-#   ; filament used [g] = 23.45
-#   ; estimated printing time (normal mode) = 1h 30m 15s
-WEIGHT_PATTERN = re.compile(
-    r";\s*filament used \[g\]\s*=\s*(?P<weight>\d+(\.\d+)?)"
-)
-TIME_PATTERN = re.compile(
-    r";\s*estimated printing time \(normal mode\)\s*=\s*(?P<time>.+)"
-)
-
-
-def parse_time_string(time_str: str) -> int:
-    """將 OrcaSlicer 的時間字串轉為秒數。
-
-    支援格式：
-        "1h 30m 15s"  → 5415
-        "45m 30s"     → 2730
-        "30s"         → 30
-        "2h 15m"      → 8100
-        "1d 2h 30m"   → 95400
-
-    Args:
-        time_str: OrcaSlicer 輸出的時間字串。
-
-    Returns:
-        總秒數。
-    """
-    total_seconds = 0
-    parts = {
-        "d": r"(\d+)\s*d",
-        "h": r"(\d+)\s*h",
-        "m": r"(\d+)\s*m",
-        "s": r"(\d+)\s*s",
-    }
-    for unit, pattern in parts.items():
-        match = re.search(pattern, time_str)
-        if match:
-            value = int(match.group(1))
-            if unit == "d":
-                total_seconds += value * 86400
-            elif unit == "h":
-                total_seconds += value * 3600
-            elif unit == "m":
-                total_seconds += value * 60
-            elif unit == "s":
-                total_seconds += value
-
-    return total_seconds
-
-
-def format_time_human(seconds: int) -> str:
-    """將秒數轉為人類可讀的中文格式。
-
-    Examples:
-        5415  → "1 小時 30 分鐘"
-        120   → "2 分鐘"
-        95400 → "1 天 2 小時 30 分鐘"
-    """
-    if seconds <= 0:
-        return "少於 1 分鐘"
-
-    days = seconds // 86400
-    hours = (seconds % 86400) // 3600
-    minutes = (seconds % 3600) // 60
-
-    parts = []
-    if days > 0:
-        parts.append(f"{days} 天")
-    if hours > 0:
-        parts.append(f"{hours} 小時")
-    if minutes > 0:
-        parts.append(f"{minutes} 分鐘")
-
-    return " ".join(parts) if parts else "少於 1 分鐘"
-
-
-def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
-    """從 gcode 檔案尾部解析克重與列印時間。
-
-    OrcaSlicer 將 metadata 寫在 gcode 檔案的最後幾行，
-    因此只需讀取尾部即可。
-
-    Args:
-        gcode_path: .gcode 檔案路徑。
-
-    Returns:
-        (weight_g, print_time_sec) 元組。
-
-    Raises:
-        GcodeParseError: 無法解析必要欄位時。
-    """
-    try:
-        # 只讀取最後 5KB，metadata 通常在這範圍內
-        file_size = gcode_path.stat().st_size
-        read_size = min(file_size, 5 * 1024)
-
-        with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
-            if file_size > read_size:
-                f.seek(file_size - read_size)
-            tail = f.read()
-    except OSError as e:
-        raise GcodeParseError(f"無法讀取 gcode 檔案: {e}")
-
-    # 提取克重
-    weight_match = WEIGHT_PATTERN.search(tail)
-    if not weight_match:
-        raise GcodeParseError(
-            "無法從 gcode 解析耗材克重 (filament used [g])。"
-            "可能 OrcaSlicer 輸出格式已變更。"
-        )
-    weight_g = float(weight_match.group("weight"))
-
-    # 提取列印時間
-    time_match = TIME_PATTERN.search(tail)
-    if not time_match:
-        raise GcodeParseError(
-            "無法從 gcode 解析預估列印時間 (estimated printing time)。"
-            "可能 OrcaSlicer 輸出格式已變更。"
-        )
-    time_str = time_match.group("time").strip()
-    print_time_sec = parse_time_string(time_str)
-
-    if print_time_sec == 0:
-        raise GcodeParseError(
-            f"解析的列印時間為 0 秒，原始字串: '{time_str}'。"
-            "時間格式可能不符合預期。"
-        )
-
-    return weight_g, print_time_sec
-
-
-# ── 計價引擎 ──────────────────────────────────────
-
-
-def calculate_price(weight_g: float) -> tuple[int, int, int]:
-    """根據克重與執行期計價公式計算超商標準報價。
-
-    Returns:
-        (material_cost, shipping_cost, total_price) 元組，皆為新台幣整數。
-    """
-    res = calculate_order_pricing(weight_g, shipping_method="cvs")
-    return res["material_cost"], res["shipping_cost"], res["subtotal"]
-
-
-# ── 切片服務主體 ──────────────────────────────────
-
-
 class SlicerService:
-    """OrcaSlicer CLI 切片服務。
-
-    使用方式：
-        service = SlicerService()
-        result = await service.estimate(stl_path)
-    """
+    """OrcaSlicer CLI / 遠端微服務切片引擎。"""
 
     def __init__(self) -> None:
         self._cache: dict[str, SliceResult] = {}
@@ -829,14 +287,12 @@ class SlicerService:
     ) -> SliceResult:
         """呼叫真實 OrcaSlicer CLI 執行切片（透過 Semaphore 限制並行上限以防止 CPU 耗盡）。"""
         async with self._real_slice_semaphore:
-            # 確保正式 gcode 儲存目錄存在
             settings.gcode_path.mkdir(parents=True, exist_ok=True)
 
             # 建立每個切片任務獨立專屬的臨時輸出目錄，杜絕並發切片時 plate_1.gcode 覆寫或互換
             job_temp_dir = settings.gcode_path / f"tmp_{stl_path.stem}_{secrets.token_hex(4)}"
             job_temp_dir.mkdir(parents=True, exist_ok=True)
 
-            # 組裝 CLI 指令
             cmd = self._build_command(stl_path, job_temp_dir, profile=profile, orientation=orientation)
             logger.info(f"🔧 執行 OrcaSlicer (profile={profile.profile_id}): {' '.join(cmd)}")
 
@@ -855,7 +311,6 @@ class SlicerService:
                 )
 
             except asyncio.TimeoutError:
-                # 超時時強制終止子程序
                 try:
                     process.kill()
                     await process.wait()
@@ -873,7 +328,6 @@ class SlicerService:
                     "請確認 ORCA_SLICER_PATH 環境變數設定正確。"
                 )
 
-            # 檢查結束碼
             if process.returncode != 0:
                 stderr_text = (
                     stderr.decode("utf-8", errors="replace").strip()
@@ -888,17 +342,11 @@ class SlicerService:
                     stderr=stderr_text,
                 )
 
-            # 在該任務的專屬目錄中找到產出的 gcode 檔案
             raw_gcode = self._find_gcode(job_temp_dir, stl_path)
-
-            # 移動並命名為正式的 {stem}.gcode，放置於正式目錄中
             final_gcode = settings.gcode_path / f"{stl_path.stem}.gcode"
             shutil.move(str(raw_gcode), str(final_gcode))
-
-            # 清理該任務的臨時切片目錄
             shutil.rmtree(job_temp_dir, ignore_errors=True)
 
-            # 解析 gcode metadata
             weight_g, print_time_sec = parse_gcode_metadata(final_gcode)
 
             logger.info(
@@ -928,15 +376,10 @@ class SlicerService:
         isolated_datadir.mkdir(parents=True, exist_ok=True)
         cmd.extend(["--datadir", str(isolated_datadir.resolve())])
 
-        # --slice 0（切第一個物件）
         cmd.extend(["--slice", "0"])
         cmd.extend(["--curr-bed-type", profile.curr_bed_type])
         cmd.append("--enable-support")
 
-        # 擺放策略：
-        # - algorithm_best: --orient 1 (OrcaSlicer 自動演算法)
-        # - ground_largest: --ground-largest-face (最大平整面貼床)
-        # - original: --orient 0 (保留模型原始設計方向)
         if orientation == "algorithm_best":
             cmd.extend(["--orient", "1"])
         elif orientation == "ground_largest":
@@ -946,44 +389,54 @@ class SlicerService:
 
         cmd.append("--ensure-on-bed")
 
-        # 將 3MF 內嵌之完整扁平化設定寫入臨時任務目錄並載入
         extracted_cfg_path = output_dir / "profile_settings.json"
         extracted_cfg_path.write_bytes(profile.cli_settings_json)
         cmd.extend(["--load-settings", str(extracted_cfg_path.resolve())])
-
-        # --outputdir
         cmd.extend(["--outputdir", str(output_dir.resolve())])
-
-        # 輸入 STL 檔案（放最後）
         cmd.append(str(stl_path.resolve()))
 
         return cmd
 
     def _find_gcode(self, output_dir: Path, stl_path: Path) -> Path:
-        """在輸出目錄中找到切片生成的 gcode 檔案。
-
-        OrcaSlicer 會根據輸入檔名自動產生 .gcode，
-        檔名可能與 STL 檔名相同但副檔名不同。
-        """
+        """在輸出目錄中找到切片生成的 gcode 檔案（絕不模糊猜測）。"""
         stem = stl_path.stem
 
-        # 優先尋找完全匹配的檔名
         exact_match = output_dir / f"{stem}.gcode"
         if exact_match.exists():
             return exact_match
 
-        # OrcaSlicer CLI 的預設輸出檔名
         plate_default = output_dir / "plate_1.gcode"
         if plate_default.exists():
             return plate_default
 
-        # 不再「猜測」：不做模糊比對、也不退而求其次取目錄中最新檔，
-        # 否則併發切片時可能拿到他人的 G-code，算出別人的價格。
         raise GcodeParseError(
             f"切片完成但找不到 gcode 檔案。"
             f"已搜尋目錄: {output_dir}"
         )
 
 
-# 全域 singleton
 slicer_service = SlicerService()
+
+__all__ = [
+    "GcodeParseError",
+    "ProfileManager",
+    "SliceFailedError",
+    "SliceResult",
+    "SliceTimeoutError",
+    "SlicerError",
+    "SlicerProfileError",
+    "SlicerService",
+    "TIME_PATTERN",
+    "ThreeMFProfile",
+    "WEIGHT_PATTERN",
+    "_parse_3mf_bytes",
+    "_parse_build_volume",
+    "calculate_price",
+    "compute_slicer_config_hash",
+    "format_time_human",
+    "load_3mf_profile",
+    "parse_gcode_metadata",
+    "parse_time_string",
+    "profile_manager",
+    "slicer_service",
+]
