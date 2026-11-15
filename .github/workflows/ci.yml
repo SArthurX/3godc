@@ -1,0 +1,74 @@
+name: CloudPrint CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend-test:
+    name: Backend Smoke & Unit Tests (Python 3.12)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudprint-backend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: cloudprint-backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify Python syntax & bytecode compilation
+        run: python -m compileall -q app tests
+
+      - name: Run unittest smoke & integration suite
+        env:
+          ENVIRONMENT: development
+          MOCK_SLICER: "true"
+          ADMIN_TOKEN: "ci-test-admin-token"
+        run: python -m unittest discover -s tests -v
+
+  frontend-build:
+    name: Frontend Production Build (Node 22)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudprint-frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: cloudprint-frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Vite production bundle
+        run: npm run build
