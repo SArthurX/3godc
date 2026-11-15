@@ -19,7 +19,7 @@ from pathlib import Path
 from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect, Query, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
 
-from app.services.admin_auth import verify_admin_bearer
+from app.services.admin_auth import verify_admin_access, verify_admin_bearer
 from app.services.moonraker import moonraker, PrinterState, telemetry_broadcaster
 from app.services.camera import camera_broadcaster
 from app.services.gcode_utils import scan_gcode_safety
@@ -184,19 +184,26 @@ def is_order_on_printer(order: dict, telemetry) -> bool:
     return Path(telemetry.filename or "").name == Path(expected_name).name
 
 
-def verify_admin_auth(authorization: str | None) -> bool:
-    """檢查管理員 Bearer 憑證。"""
-    return verify_admin_bearer(authorization)
+def verify_admin_auth(
+    authorization: str | None,
+    cf_access_jwt: str | None = None,
+) -> bool:
+    """檢查管理員憑證（支援 Bearer ADMIN_TOKEN 或 Cloudflare Zero Trust JWT）。"""
+    return bool(verify_admin_access(authorization, cf_access_jwt))
 
 
-async def verify_camera_access(token: str | None, authorization: str | None = None) -> bool:
+async def verify_camera_access(
+    token: str | None,
+    authorization: str | None = None,
+    cf_access_jwt: str | None = None,
+) -> bool:
     """
     驗證攝影機快照與即時串流之存取權限。
     放行條件：
-    1. 管理員持有合法 admin_token（僅限 Authorization Header: Bearer <token>，禁止 URL query 洩漏）
+    1. 管理員持有合法憑證（Authorization: Bearer <token> 或 Cf-Access-Jwt-Assertion）
     2. 客戶持有目前正在機台上列印中的有效訂單 access_token，或該訂單完工後 30 分鐘內（防止排隊訂單或過期訂單窺探機台環境）
     """
-    if verify_admin_auth(authorization):
+    if verify_admin_auth(authorization, cf_access_jwt):
         return True
 
     if token:
@@ -254,9 +261,10 @@ def _consume_camera_ticket(ticket: str | None) -> bool:
 async def create_camera_ticket(
     x_order_token: str | None = Header(None, alias="X-Order-Token", description="訂單 access_token"),
     authorization: str | None = Header(None, description="管理員 Bearer Token"),
+    cf_access_jwt: str | None = Header(None, alias="Cf-Access-Jwt-Assertion"),
 ):
     """以 X-Order-Token 或管理員憑證換取 60 秒單次有效的 WebSocket ticket，避免 token 出現在網址中。"""
-    if not await verify_camera_access(x_order_token, authorization):
+    if not await verify_camera_access(x_order_token, authorization, cf_access_jwt):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="目前無權限觀看機台攝影機畫面。",
@@ -273,12 +281,13 @@ async def create_camera_ticket(
 async def get_snapshot(
     x_order_token: str | None = Header(None, alias="X-Order-Token", description="訂單 access_token"),
     authorization: str | None = Header(None, description="管理員 Bearer Token"),
+    cf_access_jwt: str | None = Header(None, alias="Cf-Access-Jwt-Assertion"),
 ):
     """
     代理取得攝影機即時 JPEG 快照。
     必須透過標頭出示訂單有效之 access_token 或管理員憑證。
     """
-    if not await verify_camera_access(x_order_token, authorization):
+    if not await verify_camera_access(x_order_token, authorization, cf_access_jwt):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="存取攝影機快照需提供有效管理員權杖 (Authorization) 或訂單之有效 X-Order-Token 憑證。",
@@ -304,11 +313,12 @@ async def get_snapshot(
 async def get_stream_info(
     x_order_token: str | None = Header(None, alias="X-Order-Token", description="訂單 access_token"),
     authorization: str | None = Header(None, description="管理員 Bearer Token"),
+    cf_access_jwt: str | None = Header(None, alias="Cf-Access-Jwt-Assertion"),
 ):
     """
     回傳攝影機串流安全代理端點，杜絕內網 LAN IP 外洩。需提供有效授權憑證。
     """
-    if not await verify_camera_access(x_order_token, authorization):
+    if not await verify_camera_access(x_order_token, authorization, cf_access_jwt):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="查詢攝影機串流端點需提供有效管理員權杖或訂單之 X-Order-Token 憑證。",
@@ -332,11 +342,12 @@ async def websocket_camera(
 ):
     """
     攝影機 WebSocket 超低延遲二進位串流端點。
-    連線前嚴格驗證一次性 ticket 或管理員 Authorization Header，未授權者立即拒絕連線 (WS 1008)。
+    連線前嚴格驗證一次性 ticket 或管理員授權 Header，未授權者立即拒絕連線 (WS 1008)。
     """
     auth_header = websocket.headers.get("authorization")
+    cf_jwt = websocket.headers.get("cf-access-jwt-assertion")
     client_ticket = ticket or websocket.query_params.get("ticket")
-    is_allowed = _consume_camera_ticket(client_ticket) or verify_admin_auth(auth_header)
+    is_allowed = _consume_camera_ticket(client_ticket) or verify_admin_auth(auth_header, cf_jwt)
     if not is_allowed:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized camera access")
         return
@@ -453,7 +464,8 @@ async def print_local(
     5. 管理員直印時透過互斥鎖確認機台為待機狀態，再呼叫 Moonraker 上傳並啟動列印
     """
     is_admin = verify_admin_auth(authorization)
-    payment_mode = (settings.payment_provider or "none").strip().lower()
+    from app.services.runtime_config import runtime_config
+    payment_mode = (runtime_config.get_commerce()["payment_provider"] or "none").strip().lower()
     if payment_mode not in ("none", "mock", "direct", "") and not is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -868,6 +880,49 @@ class EmergencyStopRequest(BaseModel):
     confirm: bool = Field(..., description="必須明確帶入 confirm=true 確認觸發 M112 緊急中斷")
 
 
+async def mark_active_printing_orders(
+    target_status: str,
+    *,
+    active_order: dict | None = None,
+    mark_all_printing: bool = False,
+    extra_updates: dict | None = None,
+    cleanup_gcode: bool = False,
+) -> list[str]:
+    """將進行中的訂單標記為指定結束狀態（stopped / cancelled）並可選清理無引用 G-code。"""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = {"status": target_status, "finished_at": now_iso}
+    if extra_updates:
+        payload.update(extra_updates)
+
+    affected: list[dict] = []
+    if active_order and (active_order.get("id") or active_order.get("orderId")):
+        affected = [active_order]
+    elif mark_all_printing:
+        affected = [o for o in order_store.list_all(limit=500) if o.get("status") == "printing"]
+
+    updated_ids: list[str] = []
+    for o in affected:
+        oid = o.get("id") or o.get("orderId")
+        if not oid:
+            continue
+        order_store.update(oid, dict(payload))
+        updated_ids.append(oid)
+        if cleanup_gcode:
+            gcode_name = o.get("gcode_filename") or o.get("filename")
+            if gcode_name:
+                safe = Path(gcode_name).name
+                _cleanup_gcode_if_unreferenced(safe, exclude_order_id=oid)
+                still_needed = any(
+                    (other.get("id") or other.get("orderId")) != oid
+                    and other.get("status") in ("queued", "printing")
+                    and Path(other.get("gcode_filename") or other.get("filename") or "").name == safe
+                    for other in order_store.list_all(limit=500)
+                )
+                if not still_needed:
+                    await moonraker.delete_gcode(safe)
+    return updated_ids
+
+
 async def execute_emergency_stop(
     active_order: dict | None = None,
     mark_all_printing: bool = False,
@@ -877,20 +932,48 @@ async def execute_emergency_stop(
     if not success:
         return {"success": False, "message": "緊急停止訊號發送失敗"}
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    if active_order and active_order.get("id"):
-        order_store.update(
-            active_order["id"],
-            {"status": "stopped", "finished_at": now_iso},
-        )
-    elif mark_all_printing:
-        for o in order_store.list_all(limit=500):
-            if o.get("status") == "printing":
-                oid = o.get("id") or o.get("orderId")
-                if oid:
-                    order_store.update(oid, {"status": "stopped", "finished_at": now_iso})
+    await mark_active_printing_orders(
+        "stopped",
+        active_order=active_order,
+        mark_all_printing=mark_all_printing,
+    )
+    return {"success": True, "message": "已觸發緊急停止 (M112)！MCU 已緊急停機，後續需執行韌體重啟方能復歸。"}
 
-    return {"success": True, "message": "已觸發緊急停止！機台加熱與運動已中止。"}
+
+async def execute_cancel_print(identity: str | None = None, reason: str = "") -> dict:
+    """溫和終止機台目前列印任務（不觸發 M112 韌體重啟），並同步標記印中訂單為 cancelled。"""
+    telemetry = await moonraker.get_telemetry()
+    if not telemetry.is_connected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="無法連線到列印機，請確認機台連線狀態。",
+        )
+    if telemetry.state not in (PrinterState.PRINTING, PrinterState.PAUSED):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台目前為 '{telemetry.state.value}'，並非列印中或暫停狀態，無法執行終止列印。",
+        )
+
+    success = await moonraker.cancel_print()
+    if not success:
+        return {"success": False, "message": "終止列印指令發送失敗，請檢查 Moonraker 狀態。"}
+
+    extra = {"cancelled_at": datetime.now(timezone.utc).isoformat()}
+    if identity:
+        extra["cancelled_by"] = identity
+    if reason:
+        extra["admin_note"] = reason
+    cancelled_ids = await mark_active_printing_orders(
+        "cancelled",
+        mark_all_printing=True,
+        extra_updates=extra,
+        cleanup_gcode=True,
+    )
+    return {
+        "success": True,
+        "cancelled_orders": cancelled_ids,
+        "message": "已發送 CANCEL_PRINT 溫和終止目前列印，韌體保持連線無須重啟。",
+    }
 
 
 @router.post(

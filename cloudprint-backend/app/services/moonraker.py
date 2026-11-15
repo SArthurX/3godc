@@ -277,24 +277,49 @@ class MoonrakerClient:
             logger.warning(f"Moonraker G-code 清理失敗 ({safe_name}): {e}")
             return False
 
-    # ── 緊急停止 ──────────────────────────────────────
+    # ── 列印控制與緊急停止 ────────────────────────────
+
+    async def _post_command(
+        self, endpoint: str, action_label: str, *, warn: bool = False
+    ) -> bool:
+        """共用 Moonraker 控制指令 POST 呼叫。"""
+        try:
+            client = await self._get_client()
+            resp = await client.post(endpoint)
+            resp.raise_for_status()
+            if warn:
+                logger.warning(f"🛑  {action_label}已觸發！")
+            else:
+                logger.info(f"🎛️  {action_label}指令已發送 ({endpoint})")
+            return True
+        except Exception as e:
+            logger.error(f"❌  {action_label}失敗 ({endpoint}): {e}")
+            return False
+
+    async def pause_print(self) -> bool:
+        """暫停目前列印任務（POST /printer/print/pause），不關閉韌體。"""
+        return await self._post_command("/printer/print/pause", "暫停列印")
+
+    async def resume_print(self) -> bool:
+        """繼續已暫停的列印任務（POST /printer/print/resume）。"""
+        return await self._post_command("/printer/print/resume", "繼續列印")
+
+    async def cancel_print(self) -> bool:
+        """溫和終止目前列印任務（POST /printer/print/cancel / CANCEL_PRINT），不重啟韌體。"""
+        return await self._post_command("/printer/print/cancel", "終止列印", warn=True)
+
+    async def firmware_restart(self) -> bool:
+        """重啟 Klipper 韌體與 MCU 連線（POST /printer/firmware_restart），用於 M112 後復歸。"""
+        return await self._post_command("/printer/firmware_restart", "韌體重啟", warn=True)
 
     async def emergency_stop(self) -> bool:
         """
-        緊急停止列印機（M112）。
+        緊急停止列印機（M112，會立即關閉 MCU 並需執行 FIRMWARE_RESTART 才能復歸）。
 
         呼叫 Moonraker:
             POST /printer/emergency_stop
         """
-        try:
-            client = await self._get_client()
-            resp = await client.post("/printer/emergency_stop")
-            resp.raise_for_status()
-            logger.warning("🛑  緊急停止已觸發！")
-            return True
-        except Exception as e:
-            logger.error(f"❌  緊急停止失敗: {e}")
-            return False
+        return await self._post_command("/printer/emergency_stop", "緊急停止", warn=True)
 
     # ── 快照 ─────────────────────────────────────────
 

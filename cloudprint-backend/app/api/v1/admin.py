@@ -14,18 +14,24 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.api.v1.printer import (
+    _CAMERA_TICKET_TTL_SEC,
     DispatchNextRequest,
     EmergencyStopRequest,
     _cleanup_gcode_if_unreferenced,
+    _issue_camera_ticket,
     _telemetry_to_dict,
+    execute_cancel_print,
     execute_dispatch_next,
     execute_emergency_stop,
+    mark_active_printing_orders,
 )
 from app.commerce.providers.ecpay import ecpay_settings
 from app.config import settings
 from app.services.admin_auth import require_admin
-from app.services.moonraker import moonraker
+from app.services.moonraker import PrinterState, moonraker
 from app.services.orders import order_store
+from app.services.runtime_config import runtime_config
+from app.services.slicer import SlicerProfileError, profile_manager
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +40,59 @@ router = APIRouter()
 
 class AdminOrderActionRequest(BaseModel):
     reason: str = Field(default="", max_length=200, description="操作備註或取消原因")
+
+
+class AdminConfirmRequest(BaseModel):
+    confirm: bool = Field(..., description="必須明確帶入 confirm=true 以確認機台操作")
+    reason: str = Field(default="", max_length=200, description="選填操作原因")
+
+
+class PricingConfigPatch(BaseModel):
+    price_per_gram: int = Field(ge=1, le=500)
+    min_print_fee: int = Field(ge=0, le=5000)
+    cvs_shipping_fee: int = Field(ge=0, le=1000)
+    myship_shipping_fee: int = Field(ge=0, le=1000)
+    myship_craft_fee: int = Field(ge=0, le=1000)
+    free_shipping_threshold: int = Field(ge=0, le=100000)
+
+
+class CommerceConfigPatch(BaseModel):
+    payment_provider: str
+    logistics_provider: str
+    ecpay_test_mode: bool
+    ecpay_payment_methods: str = Field(min_length=1, max_length=64)
+
+
+class CouponItemPayload(BaseModel):
+    code: str = Field(min_length=2, max_length=32)
+    discount: int = Field(ge=1, le=10000)
+    description: str = Field(default="", max_length=120)
+    enabled: bool = True
+
+
+class SiteConfigPatch(BaseModel):
+    printer_display_name: str = Field(default="", max_length=80)
+    material_display_name: str = Field(default="", max_length=80)
+    site_announcement: str = Field(default="", max_length=240)
+    contact_email: str = Field(default="", max_length=120)
+    contact_phone: str = Field(default="", max_length=40)
+    contact_hours: str = Field(default="", max_length=80)
+    contact_location: str = Field(default="", max_length=80)
+    camera_flip_vertical: bool = True
+    camera_mirror_horizontal: bool = False
+
+
+class OperationsConfigPatch(BaseModel):
+    max_upload_size_mb: int = Field(ge=1, le=200)
+    slice_timeout_sec: int = Field(ge=15, le=600)
+
+
+class AdminConfigUpdateRequest(BaseModel):
+    pricing: PricingConfigPatch | None = None
+    commerce: CommerceConfigPatch | None = None
+    coupons: list[CouponItemPayload] | None = None
+    site: SiteConfigPatch | None = None
+    operations: OperationsConfigPatch | None = None
 
 
 @router.get("/orders", summary="管理員取得所有訂單與機台狀態")
@@ -126,7 +185,7 @@ async def admin_cancel_order(
     if cur_status == "printing":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="此訂單目前正在機台列印中，請先執行緊急停止 (M112) 後再取消。",
+            detail="此訂單目前正在機台列印中，請先在機台控制列執行「終止列印」或緊急停止後再操作。",
         )
     if cur_status in ("completed", "shipped"):
         raise HTTPException(
@@ -166,7 +225,7 @@ async def admin_delete_order(
     if order.get("status") == "printing":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="列印中訂單禁止直接刪除，請先緊急停止後再操作。",
+            detail="列印中訂單禁止直接刪除，請先「終止列印」後再操作。",
         )
 
     gcode_name = order.get("gcode_filename") or order.get("filename")
@@ -187,6 +246,71 @@ async def admin_dispatch_print(
     return await execute_dispatch_next(req.order_id if req else None)
 
 
+@router.post("/printer/pause", summary="管理員暫停目前列印任務（不關閉韌體）")
+async def admin_pause_print(identity: str = Depends(require_admin)):
+    telemetry = await moonraker.get_telemetry()
+    if not telemetry.is_connected:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="機台目前未連線，無法暫停。")
+    if telemetry.state != PrinterState.PRINTING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台目前為 '{telemetry.state.value}'，僅列印中狀態可執行暫停。",
+        )
+    ok = await moonraker.pause_print()
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Moonraker 暫停指令發送失敗。")
+    logger.info(f"⏸️ 管理員 ({identity}) 已暫停目前列印任務")
+    return {"success": True, "message": "已發送暫停指令，熱床與噴頭保持待命狀態（不會重啟韌體）。"}
+
+
+@router.post("/printer/resume", summary="管理員繼續已暫停的列印任務")
+async def admin_resume_print(identity: str = Depends(require_admin)):
+    telemetry = await moonraker.get_telemetry()
+    if not telemetry.is_connected:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="機台目前未連線，無法繼續列印。")
+    if telemetry.state != PrinterState.PAUSED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台目前為 '{telemetry.state.value}'，僅暫停狀態可繼續列印。",
+        )
+    ok = await moonraker.resume_print()
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Moonraker 繼續列印指令發送失敗。")
+    logger.info(f"▶️ 管理員 ({identity}) 已繼續列印任務")
+    return {"success": True, "message": "已發送繼續列印指令！"}
+
+
+@router.post("/printer/cancel", summary="管理員溫和終止目前列印任務（CANCEL_PRINT，不重啟韌體）")
+async def admin_cancel_print(
+    req: AdminConfirmRequest | None = None,
+    identity: str = Depends(require_admin),
+):
+    reason = req.reason.strip() if req and req.reason else ""
+    logger.warning(f"⏹️ 管理員 ({identity}) 觸發溫和終止列印 (CANCEL_PRINT)")
+    return await execute_cancel_print(identity=identity, reason=reason)
+
+
+@router.post("/printer/firmware-restart", summary="管理員執行 Klipper 韌體重啟（M112 後復歸用）")
+async def admin_firmware_restart(
+    req: AdminConfirmRequest,
+    identity: str = Depends(require_admin),
+):
+    if not req.confirm:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="必須帶入 confirm: true 才能重啟韌體。")
+    telemetry = await moonraker.get_telemetry()
+    if telemetry.state == PrinterState.PRINTING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="機台目前正在列印中，請先暫停或終止列印後再重啟韌體。",
+        )
+    ok = await moonraker.firmware_restart()
+    if not ok:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Moonraker 韌體重啟指令發送失敗。")
+    await mark_active_printing_orders("stopped", mark_all_printing=True)
+    logger.warning(f"🔄 管理員 ({identity}) 已執行 Klipper FIRMWARE_RESTART")
+    return {"success": True, "message": "已發送 FIRMWARE_RESTART 指令，Klipper MCU 將於數秒內重新就緒。"}
+
+
 @router.post("/printer/emergency-stop", summary="管理員觸發機台緊急停止 (M112)")
 async def admin_emergency_stop(
     req: EmergencyStopRequest,
@@ -201,25 +325,69 @@ async def admin_emergency_stop(
     return await execute_emergency_stop(mark_all_printing=True)
 
 
-@router.get("/config", summary="管理員檢視當前非敏感環境與計價設定")
-async def admin_get_config(identity: str = Depends(require_admin)):
+@router.post("/printer/camera/ticket", summary="管理員不限狀態隨時取得即時攝影機連線票券")
+async def admin_camera_ticket(identity: str = Depends(require_admin)):
+    return {
+        "ticket": _issue_camera_ticket(),
+        "expires_in": int(_CAMERA_TICKET_TTL_SEC),
+        "identity": identity,
+    }
+
+
+@router.get("/slicer/profiles", summary="管理員列出所有 3MF 設定檔與完整材質規格")
+async def admin_list_profiles(identity: str = Depends(require_admin)):
+    active_id, profiles = profile_manager.list_profiles()
+    return {
+        "success": True,
+        "active_profile_id": active_id,
+        "profiles": [p.to_dict(active_id=active_id) for p in profiles],
+    }
+
+
+@router.post("/slicer/profiles/{profile_id}/activate", summary="管理員切換目前啟用的 3MF 切片設定檔")
+async def admin_activate_profile(
+    profile_id: str,
+    identity: str = Depends(require_admin),
+):
+    try:
+        prof = profile_manager.set_active_profile_id(profile_id)
+    except SlicerProfileError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+    active_id, profiles = profile_manager.list_profiles()
+    logger.info(f"🧵 管理員 ({identity}) 已切換啟用 3MF 設定檔為 '{prof.profile_id}' ({prof.filament_type} / {prof.filament_name})")
+    return {
+        "success": True,
+        "active_profile_id": active_id,
+        "profile": prof.to_dict(active_id=active_id),
+        "profiles": [p.to_dict(active_id=active_id) for p in profiles],
+        "message": f"已切換啟用「{prof.profile_id}.3mf」（{prof.filament_type}・{prof.filament_name}）！",
+    }
+
+
+def _build_admin_config_response(identity: str) -> dict:
+    all_cfg = runtime_config.get_all()
+    active_id = profile_manager.get_active_profile_id()
+    active_profile = None
+    try:
+        active_profile = profile_manager.get_profile(active_id).to_dict(active_id=active_id)
+    except SlicerProfileError:
+        pass
+
     return {
         "success": True,
         "identity": identity,
-        "pricing": {
-            "price_per_gram": settings.price_per_gram,
-            "min_print_fee": settings.min_print_fee,
-            "shipping_fee": settings.shipping_fee,
-        },
-        "commerce": {
-            "payment_provider": settings.payment_provider,
-            "logistics_provider": settings.logistics_provider,
-            "ecpay_test_mode": ecpay_settings.ecpay_test_mode,
-            "ecpay_payment_methods": ecpay_settings.ecpay_payment_methods,
-        },
+        "active_profile_id": active_id,
+        "active_profile": active_profile,
+        "pricing": all_cfg["pricing"],
+        "commerce": all_cfg["commerce"],
+        "coupons": all_cfg["coupons"],
+        "site": all_cfg["site"],
+        "operations": all_cfg["operations"],
+        "updated_at": all_cfg["updated_at"],
         "slicer": {
             "mock_slicer": settings.mock_slicer,
-            "orca_active_profile": settings.orca_active_profile,
+            "orca_active_profile": active_id or settings.orca_active_profile,
             "remote_slicer_configured": bool(settings.remote_slicer_url),
         },
         "endpoints": {
@@ -232,6 +400,29 @@ async def admin_get_config(identity: str = Depends(require_admin)):
             "admin_token_configured": bool(settings.admin_token),
             "zero_trust_jwt_configured": bool(settings.cf_access_team_domain and settings.cf_access_aud),
             "cf_access_team_domain": settings.cf_access_team_domain,
+            "ecpay_merchant_keys_configured": bool(
+                ecpay_settings.ecpay_merchant_id and ecpay_settings.ecpay_hash_key and ecpay_settings.ecpay_hash_iv
+            ),
+            "ecpay_logistics_keys_configured": bool(ecpay_settings.ecpay_logistics_merchant_id),
         },
     }
+
+
+@router.get("/config", summary="管理員檢視完整系統與營運設定")
+async def admin_get_config(identity: str = Depends(require_admin)):
+    return _build_admin_config_response(identity)
+
+
+@router.put("/config", summary="管理員更新計價公式、金流開關、優惠碼與網站設定")
+async def admin_update_config(
+    req: AdminConfigUpdateRequest,
+    identity: str = Depends(require_admin),
+):
+    patch = req.model_dump(exclude_none=True)
+    try:
+        runtime_config.update(patch)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    logger.info(f"⚙️ 管理員 ({identity}) 已更新執行期系統設定: {list(patch.keys())}")
+    return _build_admin_config_response(identity)
 
