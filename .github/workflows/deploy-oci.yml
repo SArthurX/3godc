@@ -84,8 +84,13 @@ jobs:
       - name: Rebuild and reload Docker services (${{ steps.target.outputs.env }})
         run: |
           cd "${{ steps.target.outputs.dir }}/cloudprint-backend"
-          mkdir -p data data/profiles orca/custom_profiles uploads gcodes
-          sudo -n chown -R 10001:10001 data data/profiles orca/custom_profiles uploads gcodes 2>/dev/null || true
+          DIRS="data data/profiles orca/custom_profiles uploads gcodes"
+          if sudo -n true 2>/dev/null; then
+            sudo -n mkdir -p $DIRS
+            sudo -n chown -R 10001:10001 $DIRS
+          else
+            mkdir -p $DIRS
+          fi
 
           # 確保共用邊緣網路存在，讓正式機的 cloudflared 與 orca-slicer 可同時服務 dev-cloudprint-backend
           docker network create cloudprint-edge 2>/dev/null || true
@@ -93,6 +98,12 @@ jobs:
           if [ "${{ steps.target.outputs.env }}" = "develop" ]; then
             export COMPOSE_PROJECT_NAME="${{ steps.target.outputs.project }}"
             export CONTAINER_PREFIX="${{ steps.target.outputs.prefix }}"
+            if ! grep -qE '^PORT=' .env 2>/dev/null; then
+              export PORT=18000
+            fi
+            if ! grep -qE '^ENVIRONMENT=' .env 2>/dev/null; then
+              export ENVIRONMENT=development
+            fi
             if ! grep -qE '^REMOTE_SLICER_URL=' .env 2>/dev/null; then
               export REMOTE_SLICER_URL="http://orca-slicer:8000/slice"
             fi
@@ -119,17 +130,24 @@ jobs:
 
       - name: Verify service health (${{ steps.target.outputs.env }})
         run: |
-          sleep 3
-          PREFIX="${{ steps.target.outputs.prefix }}"
-          ORCA_NAME="${PREFIX}orca-slicer"
-          BACKEND_NAME="${PREFIX}cloudprint-backend"
+          wait_healthy() {
+            CONTAINER_NAME="$1"
+            if ! docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+              return 0
+            fi
+            for i in $(seq 1 10); do
+              if docker exec "$CONTAINER_NAME" curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
+                docker exec "$CONTAINER_NAME" curl -fsS http://localhost:8000/health
+                echo ""
+                return 0
+              fi
+              sleep 2
+            done
+            docker exec "$CONTAINER_NAME" curl -fsS http://localhost:8000/health
+            echo ""
+          }
 
-          if docker ps --format '{{.Names}}' | grep -q "^${ORCA_NAME}$"; then
-            docker exec "$ORCA_NAME" curl -fsS http://localhost:8000/health
-            echo ""
-          fi
-          if docker ps --format '{{.Names}}' | grep -q "^${BACKEND_NAME}$"; then
-            docker exec "$BACKEND_NAME" curl -fsS http://localhost:8000/health
-            echo ""
-          fi
+          PREFIX="${{ steps.target.outputs.prefix }}"
+          wait_healthy "${PREFIX}orca-slicer"
+          wait_healthy "${PREFIX}cloudprint-backend"
 
