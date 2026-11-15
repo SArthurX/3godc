@@ -55,7 +55,7 @@
 			],
 			"vars": {
 				"ENVIRONMENT": "development",
-				"REMOTE_SLICER_URL": "https://dev-orca.quantumiceball.com/slice",
+				"REMOTE_SLICER_URL": "https://orca.quantumiceball.com/slice",
 				"TUNNEL_BACKEND_URL": "https://dev-api.quantumiceball.com",
 				"R2_PUBLIC_DOMAIN": "https://dev-assets.quantumiceball.com",
 				"CONTACT_EMAIL": "service@quantumiceball.com"
