@@ -4,17 +4,28 @@ on:
   push:
     branches:
       - main
+      - develop
     paths:
       - "cloudprint-backend/**"
       - ".github/workflows/deploy-oci.yml"
   workflow_dispatch:
     inputs:
-      deploy_mode:
-        description: "Deployment mode: orca-only (slicer service only) or full (backend + slicer integrated)"
+      target_env:
+        description: "Target OCI environment"
         required: true
-        default: "orca-only"
+        default: "auto"
         type: choice
         options:
+          - auto
+          - develop
+          - production
+      deploy_mode:
+        description: "Deployment mode: orca-only or full (backend + slicer integrated)"
+        required: false
+        default: ""
+        type: choice
+        options:
+          - ""
           - orca-only
           - full
 
@@ -27,45 +38,99 @@ jobs:
     name: Sync & Reload Containers on OCI A1
     runs-on: self-hosted
     steps:
-      - name: Sync repository to ~/3godc on OCI
+      - name: Resolve deployment environment
+        id: target
         run: |
-          cd ~/3godc
-          git fetch origin main
-          git reset --hard origin/main
+          ENV_CHOICE="${{ github.event.inputs.target_env }}"
+          if [ -z "$ENV_CHOICE" ] || [ "$ENV_CHOICE" = "auto" ]; then
+            if [ "${{ github.ref_name }}" = "develop" ]; then
+              ENV_CHOICE="develop"
+            else
+              ENV_CHOICE="production"
+            fi
+          fi
 
-      - name: Rebuild and reload Docker services
+          if [ "$ENV_CHOICE" = "develop" ]; then
+            echo "env=develop" >> "$GITHUB_OUTPUT"
+            echo "branch=develop" >> "$GITHUB_OUTPUT"
+            echo "dir=$HOME/3godc-dev" >> "$GITHUB_OUTPUT"
+            echo "prefix=dev-" >> "$GITHUB_OUTPUT"
+            echo "project=cloudprint-dev" >> "$GITHUB_OUTPUT"
+          else
+            echo "env=production" >> "$GITHUB_OUTPUT"
+            echo "branch=main" >> "$GITHUB_OUTPUT"
+            echo "dir=$HOME/3godc" >> "$GITHUB_OUTPUT"
+            echo "prefix=" >> "$GITHUB_OUTPUT"
+            echo "project=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sync repository on OCI (${{ steps.target.outputs.env }})
         run: |
-          cd ~/3godc/cloudprint-backend
+          TARGET_DIR="${{ steps.target.outputs.dir }}"
+          BRANCH="${{ steps.target.outputs.branch }}"
+
+          if [ ! -d "$TARGET_DIR/.git" ]; then
+            echo "Initializing $TARGET_DIR from $HOME/3godc..."
+            git clone "$HOME/3godc" "$TARGET_DIR"
+            ORIGIN_URL=$(git -C "$HOME/3godc" remote get-url origin)
+            git -C "$TARGET_DIR" remote set-url origin "$ORIGIN_URL"
+          fi
+
+          cd "$TARGET_DIR"
+          git fetch origin "$BRANCH"
+          git checkout -B "$BRANCH" "origin/$BRANCH"
+          git reset --hard "origin/$BRANCH"
+
+      - name: Rebuild and reload Docker services (${{ steps.target.outputs.env }})
+        run: |
+          cd "${{ steps.target.outputs.dir }}/cloudprint-backend"
           mkdir -p data uploads gcodes
           sudo -n chown -R 10001:10001 data uploads gcodes 2>/dev/null || true
 
-          # Check deployment mode from workflow input or .env (OCI_DEPLOY_MODE=full)
+          # 確保共用邊緣網路存在，讓正式機的 cloudflared 可同時轉發 prod 與 dev 容器
+          docker network create cloudprint-edge 2>/dev/null || true
+
           MODE="${{ github.event.inputs.deploy_mode }}"
           if [ -z "$MODE" ] && [ -f .env ]; then
             MODE=$(grep -E '^OCI_DEPLOY_MODE=' .env | cut -d'=' -f2 | tr -d ' "\r' || true)
           fi
+          if [ -z "$MODE" ] && [ "${{ steps.target.outputs.env }}" = "develop" ]; then
+            MODE="full"
+          fi
+
+          COMPOSE_EXTRA_ARGS=""
+          if [ "${{ steps.target.outputs.env }}" = "develop" ]; then
+            export COMPOSE_PROJECT_NAME="${{ steps.target.outputs.project }}"
+            export CONTAINER_PREFIX="${{ steps.target.outputs.prefix }}"
+            # Dev 與 Production 共用現有 cloudflared Tunnel，不額外啟動第二個 tunnel 容器
+            COMPOSE_EXTRA_ARGS="--scale cloudflared=0"
+          fi
 
           if [ "$MODE" = "full" ]; then
-            echo "Deploying in [Full Integrated Mode] (cloudprint-backend + orca-slicer + cloudflared)..."
-            docker compose --profile full up -d --build --remove-orphans
+            echo "Deploying [${{ steps.target.outputs.env }}] in [Full Integrated Mode]..."
+            docker compose --profile full up -d --build --remove-orphans $COMPOSE_EXTRA_ARGS
           elif [ -f orca/.env ] && [ ! -f .env ]; then
-            echo "Deploying in [Standalone Orca Mode] (cloudprint-backend/orca)..."
-            cd ~/3godc/cloudprint-backend/orca
-            docker compose up -d --build --remove-orphans
+            echo "Deploying [${{ steps.target.outputs.env }}] in [Standalone Orca Mode]..."
+            cd "${{ steps.target.outputs.dir }}/cloudprint-backend/orca"
+            docker compose up -d --build --remove-orphans $COMPOSE_EXTRA_ARGS
           else
-            echo "Deploying in [Orca Slicer Only Mode] (orca-slicer + cloudflared)..."
-            docker compose up -d --build --remove-orphans
+            echo "Deploying [${{ steps.target.outputs.env }}] in [Orca Slicer Only Mode]..."
+            docker compose up -d --build --remove-orphans $COMPOSE_EXTRA_ARGS
           fi
 
-      - name: Verify service health
+      - name: Verify service health (${{ steps.target.outputs.env }})
         run: |
           sleep 3
-          if docker ps --format '{{.Names}}' | grep -q '^orca-slicer$'; then
-            docker exec orca-slicer curl -fsS http://localhost:8000/health
+          PREFIX="${{ steps.target.outputs.prefix }}"
+          ORCA_NAME="${PREFIX}orca-slicer"
+          BACKEND_NAME="${PREFIX}cloudprint-backend"
+
+          if docker ps --format '{{.Names}}' | grep -q "^${ORCA_NAME}$"; then
+            docker exec "$ORCA_NAME" curl -fsS http://localhost:8000/health
             echo ""
           fi
-          if docker ps --format '{{.Names}}' | grep -q '^cloudprint-backend$'; then
-            docker exec cloudprint-backend curl -fsS http://localhost:8000/health
+          if docker ps --format '{{.Names}}' | grep -q "^${BACKEND_NAME}$"; then
+            docker exec "$BACKEND_NAME" curl -fsS http://localhost:8000/health
             echo ""
           fi
 

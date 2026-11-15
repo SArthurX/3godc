@@ -1,0 +1,79 @@
+name: Deploy Frontend to Cloudflare Workers
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - "cloudprint-frontend/**"
+      - ".github/workflows/deploy-frontend.yml"
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target Cloudflare Workers environment"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - develop
+          - production
+
+concurrency:
+  group: deploy-frontend-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Build & Deploy Worker
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudprint-frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: cloudprint-frontend/package-lock.json
+
+      - name: Install dependencies & build Vite assets
+        run: |
+          npm ci
+          npm run build
+
+      - name: Resolve target environment
+        id: resolve
+        shell: bash
+        run: |
+          TARGET="${{ github.event.inputs.target_env }}"
+          if [ -z "$TARGET" ] || [ "$TARGET" = "auto" ]; then
+            if [ "${{ github.ref_name }}" = "develop" ]; then
+              TARGET="develop"
+            else
+              TARGET="production"
+            fi
+          fi
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+          if [ "$TARGET" = "develop" ]; then
+            echo "deploy_args=deploy --env develop" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy_args=deploy" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy to Cloudflare Workers (${{ steps.resolve.outputs.target }})
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: cloudprint-frontend
+          command: ${{ steps.resolve.outputs.deploy_args }}

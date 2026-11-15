@@ -6,10 +6,13 @@ services:
     build:
       context: ./orca
       dockerfile: Dockerfile
-    container_name: orca-slicer
+    container_name: ${CONTAINER_PREFIX:-}orca-slicer
     restart: unless-stopped
     ports:
       - "127.0.0.1:${ORCA_PORT:-8001}:8000"
+    networks:
+      - default
+      - edge
     environment:
       - PORT=8000
       - ORCA_API_KEY=${ORCA_API_KEY}
@@ -31,10 +34,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: cloudprint-backend
+    container_name: ${CONTAINER_PREFIX:-}cloudprint-backend
     restart: unless-stopped
     ports:
       - "127.0.0.1:${PORT:-8000}:8000"
+    networks:
+      - default
+      - edge
     env_file:
       - path: .env
         required: false
@@ -80,9 +86,17 @@ services:
   # ──────────────────────────────────────────────────────────
   cloudflared:
     image: cloudflare/cloudflared:latest
-    container_name: cloudprint-tunnel
+    container_name: ${CONTAINER_PREFIX:-}cloudprint-tunnel
     restart: unless-stopped
-    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}
+    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN:-}
+    networks:
+      - default
+      - edge
     depends_on:
       - orca
+
+networks:
+  edge:
+    name: cloudprint-edge
+    external: true
 

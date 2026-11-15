@@ -4,8 +4,7 @@ import { handleSliceEstimate } from './worker/slice.js'
 import { handleOrderQuery } from './worker/orders.js'
 import { handleBackendProxy } from './worker/proxy.js'
 
-export default {
-  async fetch(request, env, ctx) {
+async function routeRequest(request, env, ctx) {
     const url = new URL(request.url)
 
     // ── 0. 邊緣安全防禦：Content-Length 強制檢查與內部端點阻斷 ──
@@ -115,5 +114,20 @@ export default {
 
     // ── 6. 前端靜態網站託管 (Cloudflare Workers Assets) ──
     return env.ASSETS.fetch(request)
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const resp = await routeRequest(request, env, ctx)
+    if (env.ENVIRONMENT === 'development' && resp instanceof Response) {
+      const headers = new Headers(resp.headers)
+      headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive')
+      return new Response(resp.body, {
+        status: resp.status,
+        statusText: resp.statusText,
+        headers,
+      })
+    }
+    return resp
   },
 }
