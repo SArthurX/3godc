@@ -720,6 +720,59 @@ class TestECPayCreditFlow(unittest.TestCase):
                 self.assertEqual(orders_store.get(order_2_id)["payment_status"], "paid")
 
 
+class TestOrcaProfileSyncFallback(unittest.TestCase):
+    """驗證共享 orca-slicer 在 CUSTOM_PROFILES_DIR 唯讀 (:ro) 時能退回寫入 SYNCED_PROFILES_DIR。"""
+
+    def test_upload_and_delete_fallback_when_custom_dir_readonly(self) -> None:
+        from orca import main as orca_main
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            ro_custom_dir = tmp_root / "ro_custom"
+            synced_dir = tmp_root / "synced"
+            builtin_dir = tmp_root / "builtin"
+            ro_custom_dir.mkdir(parents=True, exist_ok=True)
+            synced_dir.mkdir(parents=True, exist_ok=True)
+            builtin_dir.mkdir(parents=True, exist_ok=True)
+
+            raw_3mf = _make_sample_3mf_bytes({"printable_height": "240"})
+            orig_write_bytes = Path.write_bytes
+
+            def _readonly_write_bytes(self_path: Path, data: bytes) -> int:
+                if str(self_path).startswith(str(ro_custom_dir)):
+                    raise OSError(30, "Read-only file system")
+                return orig_write_bytes(self_path, data)
+
+            with (
+                mock.patch.object(orca_main, "ORCA_API_KEY", "test-orca-key"),
+                mock.patch.object(orca_main, "PROFILES_DIR", builtin_dir),
+                mock.patch.object(orca_main, "CUSTOM_PROFILES_DIR", ro_custom_dir),
+                mock.patch.object(orca_main, "SYNCED_PROFILES_DIR", synced_dir),
+                mock.patch.object(orca_main, "_profile_cache", {}),
+                mock.patch.object(Path, "write_bytes", _readonly_write_bytes),
+            ):
+                client = TestClient(orca_main.app)
+                headers = {"Authorization": "Bearer test-orca-key"}
+
+                up_resp = client.post(
+                    "/profiles",
+                    headers=headers,
+                    files={"file": ("FPGA.3mf", raw_3mf, "application/octet-stream")},
+                    data={"profile_id": "FPGA"},
+                )
+                self.assertEqual(up_resp.status_code, 200, up_resp.text)
+                self.assertEqual(up_resp.json()["synced"], "synced_dir")
+                self.assertTrue((synced_dir / "FPGA.3mf").is_file())
+
+                prof = orca_main.load_3mf_profile("FPGA")
+                self.assertEqual(prof["profile_id"], "FPGA")
+
+                del_resp = client.delete("/profiles/FPGA", headers=headers)
+                self.assertEqual(del_resp.status_code, 200, del_resp.text)
+                self.assertTrue(del_resp.json()["deleted"])
+                self.assertFalse((synced_dir / "FPGA.3mf").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

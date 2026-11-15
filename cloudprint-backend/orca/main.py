@@ -38,6 +38,7 @@ app = FastAPI(
 
 PROFILES_DIR = Path(os.getenv("ORCA_PROFILES_DIR", str(Path(__file__).parent / "profiles")))
 CUSTOM_PROFILES_DIR = Path(os.getenv("ORCA_CUSTOM_PROFILES_DIR", "/app/data/profiles"))
+SYNCED_PROFILES_DIR = Path(os.getenv("ORCA_SYNCED_PROFILES_DIR", "/app/synced_profiles"))
 ACTIVE_CONFIG_FILE = PROFILES_DIR / "active.json"
 CUSTOM_ACTIVE_CONFIG_FILE = CUSTOM_PROFILES_DIR / "active.json"
 DEFAULT_ACTIVE_PROFILE = os.getenv("ORCA_ACTIVE_PROFILE", "").strip()
@@ -286,9 +287,10 @@ def _validate_profile_id(profile_id: str) -> str:
 
 
 def _find_profile_file(profile_id: str) -> tuple[Path, str, bool] | None:
-    custom_target = CUSTOM_PROFILES_DIR / f"{profile_id}.3mf"
-    if custom_target.is_file():
-        return custom_target, "uploaded", True
+    for directory in (CUSTOM_PROFILES_DIR, SYNCED_PROFILES_DIR):
+        target = directory / f"{profile_id}.3mf"
+        if target.is_file():
+            return target, "uploaded", True
     builtin_target = PROFILES_DIR / f"{profile_id}.3mf"
     if builtin_target.is_file():
         return builtin_target, "builtin", False
@@ -558,7 +560,7 @@ def get_config_hash(profile_id: str | None = None):
 def list_profiles():
     active_id = get_active_profile_id()
     seen_ids: dict[str, Path] = {}
-    for directory in (PROFILES_DIR, CUSTOM_PROFILES_DIR):
+    for directory in (PROFILES_DIR, SYNCED_PROFILES_DIR, CUSTOM_PROFILES_DIR):
         if directory.is_dir():
             for p in sorted(directory.glob("*.3mf")):
                 seen_ids[p.stem] = p
@@ -587,6 +589,23 @@ def list_profiles():
         "active_profile_id": active_id,
         "profiles": items,
     }
+
+
+def _write_profile_bytes(directory: Path, clean_id: str, raw_bytes: bytes) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{clean_id}.3mf"
+    tmp_path = directory / f".{clean_id}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        tmp_path.write_bytes(raw_bytes)
+        os.replace(tmp_path, target)
+    except OSError:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+    return target
 
 
 @app.post("/profiles", dependencies=[Depends(verify_orca_auth)])
@@ -630,10 +649,16 @@ async def upload_profile(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
 
     target = CUSTOM_PROFILES_DIR / f"{clean_id}.3mf"
+    synced_target = SYNCED_PROFILES_DIR / f"{clean_id}.3mf"
+    incoming_sha = hashlib.sha256(raw_bytes).hexdigest()
     if target.is_file():
         existing_sha = hashlib.sha256(target.read_bytes()).hexdigest()
-        incoming_sha = hashlib.sha256(raw_bytes).hexdigest()
         if existing_sha == incoming_sha:
+            try:
+                if synced_target.is_file():
+                    synced_target.unlink()
+            except OSError:
+                pass
             _profile_cache.pop(clean_id, None)
             return {
                 "success": True,
@@ -642,21 +667,22 @@ async def upload_profile(
                 "config_hash": parsed["config_hash"],
             }
 
-    CUSTOM_PROFILES_DIR.mkdir(parents=True, exist_ok=True)
-    tmp_path = CUSTOM_PROFILES_DIR / f".{clean_id}.{uuid.uuid4().hex[:8]}.tmp"
+    synced_mode = "uploaded"
     try:
-        tmp_path.write_bytes(raw_bytes)
-        os.replace(tmp_path, target)
-    except OSError as e:
-        tmp_path.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"儲存 3MF 設定檔失敗: {e}",
-        )
+        _write_profile_bytes(CUSTOM_PROFILES_DIR, clean_id, raw_bytes)
+    except OSError as custom_err:
+        try:
+            _write_profile_bytes(SYNCED_PROFILES_DIR, clean_id, raw_bytes)
+            synced_mode = "synced_dir"
+        except OSError as synced_err:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"儲存 3MF 設定檔失敗: {custom_err} / {synced_err}",
+            )
     _profile_cache.pop(clean_id, None)
     return {
         "success": True,
-        "synced": "uploaded",
+        "synced": synced_mode,
         "profile_id": clean_id,
         "config_hash": parsed["config_hash"],
     }
@@ -669,17 +695,21 @@ def delete_profile(profile_id: str):
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
 
-    custom_target = CUSTOM_PROFILES_DIR / f"{clean_id}.3mf"
     deleted = False
-    if custom_target.is_file():
-        try:
-            custom_target.unlink()
-            deleted = True
-        except OSError as e:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"無法刪除 3MF 設定檔（可能為唯讀共用磁碟）: {e}",
-            )
+    last_err: OSError | None = None
+    for directory in (SYNCED_PROFILES_DIR, CUSTOM_PROFILES_DIR):
+        target = directory / f"{clean_id}.3mf"
+        if target.is_file():
+            try:
+                target.unlink()
+                deleted = True
+            except OSError as e:
+                last_err = e
+    if not deleted and last_err is not None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"無法刪除 3MF 設定檔（可能為唯讀共用磁碟）: {last_err}",
+        )
     _profile_cache.pop(clean_id, None)
     return {"success": True, "profile_id": clean_id, "deleted": deleted}
 
