@@ -8,24 +8,22 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
 
-    // ── 0. 邊緣安全防禦：Content-Length 強制檢查 (25MB/50MB) 與內部端點阻斷 ──
+    // ── 0. 邊緣安全防禦：Content-Length 強制檢查與內部端點阻斷 ──
+    // 注意：/api/v1/slice-estimate 若 <= 25MB 可走 Cloudflare 邊緣切片快取；若大於 25MB（至 200MB）將直接串流轉發至後端依後台設定驗證上限
     const clHeader = request.headers.get('content-length')
+    const clBytes = clHeader ? parseInt(clHeader, 10) : null
     if (url.pathname === '/api/v1/slice-estimate' && request.method === 'POST') {
       if (!clHeader) {
         return jsonResponse({ error: 'LENGTH_REQUIRED', detail: '上傳請求必須包含 Content-Length 標頭' }, 411)
       }
-      const clBytes = parseInt(clHeader, 10)
       if (isNaN(clBytes) || clBytes < 0) {
         return jsonResponse({ error: 'LENGTH_REQUIRED', detail: '無效的 Content-Length 標頭' }, 411)
       }
-      if (clBytes > 25 * 1024 * 1024) {
-        return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳模型大小超過 25MB 邊緣切片上限' }, 413)
+      if (clBytes > 200 * 1024 * 1024) {
+        return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳模型大小超過 200MB 安全上限' }, 413)
       }
-    } else if (clHeader) {
-      const clBytes = parseInt(clHeader, 10)
-      if (!isNaN(clBytes) && clBytes > 50 * 1024 * 1024) {
-        return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳檔案大小超過 50MB 上限' }, 413)
-      }
+    } else if (clHeader && !isNaN(clBytes) && clBytes > 200 * 1024 * 1024) {
+      return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳檔案大小超過 200MB 安全上限' }, 413)
     }
 
     if (
@@ -36,15 +34,43 @@ export default {
       return jsonResponse({ error: 'NOT_FOUND', detail: '找不到指定的端點' }, 404)
     }
 
-    // ── 0.5 網站公開聯絡資訊 (/api/v1/site-config) ──
+    // ── 0.5 網站公開設定同步 (/api/v1/site-config)：從後端拉取即時材質/計價/公告，並合併 Worker Secret 聯絡資訊 ──
     if (url.pathname === '/api/v1/site-config' && request.method === 'GET') {
+      const fallbackEmail = env.CONTACT_EMAIL || env.VITE_CONTACT_EMAIL || ''
+      const fallbackPhone = env.CONTACT_PHONE || env.VITE_CONTACT_PHONE || ''
+      if (env.TUNNEL_BACKEND_URL) {
+        try {
+          const targetUrl = new URL('/api/v1/site-config', env.TUNNEL_BACKEND_URL)
+          const headers = {}
+          if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+            headers['CF-Access-Client-Id'] = env.CF_ACCESS_CLIENT_ID
+            headers['CF-Access-Client-Secret'] = env.CF_ACCESS_CLIENT_SECRET
+          }
+          const resp = await fetch(targetUrl.toString(), {
+            headers,
+            signal: AbortSignal.timeout(2500),
+          })
+          if (resp.ok) {
+            const backendCfg = await resp.json()
+            return jsonResponse(
+              {
+                ...backendCfg,
+                email: backendCfg?.email || fallbackEmail,
+                phone: backendCfg?.phone || fallbackPhone,
+              },
+              200,
+              { 'Cache-Control': 'public, max-age=15' }
+            )
+          }
+        } catch (_) {}
+      }
       return jsonResponse(
         {
-          email: env.CONTACT_EMAIL || env.VITE_CONTACT_EMAIL || '',
-          phone: env.CONTACT_PHONE || env.VITE_CONTACT_PHONE || '',
+          email: fallbackEmail,
+          phone: fallbackPhone,
         },
         200,
-        { 'Cache-Control': 'public, max-age=60' }
+        { 'Cache-Control': 'public, max-age=15' }
       )
     }
 
@@ -61,7 +87,11 @@ export default {
     }
 
     // ── 3. 雲原生切片估價直連 (/api/v1/slice-estimate) ──
-    if (url.pathname === '/api/v1/slice-estimate' && request.method === 'POST') {
+    if (
+      url.pathname === '/api/v1/slice-estimate' &&
+      request.method === 'POST' &&
+      (clBytes === null || clBytes <= 25 * 1024 * 1024)
+    ) {
       const resp = await handleSliceEstimate(request, env, ctx)
       if (resp) return resp
     }

@@ -1,5 +1,6 @@
 <script setup>
 import { ref, reactive, computed, watch } from 'vue'
+import { pricingInfo } from '../composables/useSiteConfig.js'
 
 const props = defineProps({
   selectedStore: {
@@ -160,7 +161,7 @@ function handleSubmit() {
             </span>
           </div>
           <p class="text-[11px] text-light-gray leading-tight">
-            運費 $38 + 處理費 $20 · 可多件合併
+            運費 ${{ pricingInfo.myshipShippingFee }} + 處理費 ${{ pricingInfo.myshipCraftFee }} · 可多件合併
           </p>
         </button>
 
@@ -182,7 +183,7 @@ function handleSubmit() {
             </span>
           </div>
           <p class="text-[11px] text-light-gray leading-tight">
-            直接填寫門市 · 運費 $60
+            直接填寫門市 · 運費 ${{ pricingInfo.cvsShippingFee }}
           </p>
         </button>
       </div>
@@ -201,7 +202,7 @@ function handleSubmit() {
           <div class="text-xs leading-relaxed">
             <p class="font-medium text-charcoal mb-0.5">點擊前往 7-11 賣貨便專屬賣場建立訂單：</p>
             <p class="text-warm-gray text-[11px]">
-              賣貨便收取 38 元運費 + 20 元人工處理費。完成後您將取得一組「賣貨便訂單編號」。
+              賣貨便收取 {{ pricingInfo.myshipShippingFee }} 元運費 + {{ pricingInfo.myshipCraftFee }} 元人工處理費。完成後您將取得一組「賣貨便訂單編號」。
             </p>
           </div>
         </div>

@@ -1,12 +1,14 @@
 import { ref } from 'vue'
+import { pricingInfo, siteMeta, slicerConfig } from './useSiteConfig.js'
 
 /**
- * 快取鍵產生器：以檔名、檔案大小、最後修改時間、縮放比例與擺放策略組出唯一 Key
+ * 快取鍵產生器：結合檔案指紋、縮放、擺放策略與目前啟用設定檔／費率雜湊
  */
 export function getSliceCacheKey(file, scale = 100, orientation = 'original') {
   if (!file) return ''
   const fileId = `${file.name}_${file.size}_${file.lastModified || ''}`
-  return `${fileId}_${Math.round(scale)}_${orientation}`
+  const cfgTag = `${slicerConfig.activeProfileId || 'def'}_${slicerConfig.configHash || 'h'}_${pricingInfo.pricePerGram}_${pricingInfo.minPrintFee}_${pricingInfo.cvsShippingFee}_${pricingInfo.freeShippingThreshold}`
+  return `${fileId}_${Math.round(scale)}_${orientation}_${cfgTag}`
 }
 
 // 模組級記憶體快取：同一 Session 內切換擺放或縮放時秒開 (0ms)
@@ -133,7 +135,7 @@ export function useSliceEstimate() {
         } else if (response.status === 400) {
           error.value = '檔案格式不正確'
         } else if (response.status === 413) {
-          error.value = '檔案大小超過 50MB 限制'
+          error.value = `檔案大小超過 ${siteMeta.maxUploadSizeMb}MB 限制`
         } else if (response.status === 504) {
           error.value = '切片超時，模型可能過於複雜'
         } else if (response.status === 422) {

@@ -1,7 +1,7 @@
 <script setup>
 import { useRouter, useRoute } from 'vue-router'
 import { ref, computed, onMounted } from 'vue'
-import { pricingInfo, contactInfo, loadSiteConfig } from './composables/useSiteConfig.js'
+import { pricingInfo, contactInfo, slicerConfig, loadSiteConfig } from './composables/useSiteConfig.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -94,7 +94,12 @@ function onPricingFocusOut(event) {
                     </span>
                     <p class="font-heading text-lg text-charcoal font-medium">計價方式</p>
                   </div>
-                  <span class="text-[10px] tracking-wider text-terracotta border border-terracotta/30 bg-terracotta/10 px-2 py-0.5 rounded">
+                  <span class="inline-flex items-center gap-1.5 text-[10px] tracking-wider text-terracotta border border-terracotta/30 bg-terracotta/10 px-2 py-0.5 rounded max-w-[140px] truncate">
+                    <span
+                      v-if="slicerConfig.filamentColor"
+                      class="w-2 h-2 rounded-full shrink-0 border border-charcoal/20"
+                      :style="{ backgroundColor: slicerConfig.filamentColor }"
+                    ></span>
                     {{ pricingInfo.material }}
                   </span>
                 </div>
@@ -116,7 +121,13 @@ function onPricingFocusOut(event) {
                   <div class="flex items-baseline justify-between">
                     <dt class="tracking-[0.08em] text-warm-gray">超商取貨運費</dt>
                     <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
-                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.shippingFee }}</dd>
+                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.cvsShippingFee }}</dd>
+                  </div>
+
+                  <div v-if="pricingInfo.freeShippingThreshold > 0" class="flex items-baseline justify-between">
+                    <dt class="tracking-[0.08em] text-warm-gray">免運門檻</dt>
+                    <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
+                    <dd class="text-sage font-medium tabular-nums">滿 NT$ {{ pricingInfo.freeShippingThreshold }}</dd>
                   </div>
                 </dl>
 
@@ -125,7 +136,12 @@ function onPricingFocusOut(event) {
                   <p class="font-medium text-charcoal">
                     材料費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }}⌉)
                   </p>
-                  <p>總價 = 材料費 + 運費 NT$ {{ pricingInfo.shippingFee }}</p>
+                  <p>
+                    總價 = 材料費 + 運費 NT$ {{ pricingInfo.cvsShippingFee }}
+                    <span v-if="pricingInfo.freeShippingThreshold > 0" class="text-sage">
+                      （材料滿 NT$ {{ pricingInfo.freeShippingThreshold }} 免運）
+                    </span>
+                  </p>
                 </div>
 
                 <p class="mt-3 text-[11px] text-light-gray leading-relaxed">

@@ -5,6 +5,7 @@ import OrderTimeline from '../components/OrderTimeline.vue'
 import PrinterStatus from '../components/PrinterStatus.vue'
 import LiveStream from '../components/LiveStream.vue'
 import { usePrinterTelemetry } from '../composables/usePrinterTelemetry.js'
+import { loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -396,6 +397,7 @@ function handleVisibilityChange() {
 
 // Lifecycle
 onMounted(async () => {
+  loadSiteConfig()
   await checkOrderSource()
   syncTelemetryConnection()
   syncPendingPolling()
@@ -656,7 +658,6 @@ onUnmounted(() => {
           <div>
             <div class="flex items-center justify-between mb-3 px-1">
               <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">機台監控視角</span>
-              <span class="text-[11px] text-light-gray tracking-wide">每 5 秒同步遙測訊號</span>
             </div>
             <LiveStream :status="orderStatus" :stream-url="streamUrl" :token="orderToken" />
           </div>
@@ -753,15 +754,15 @@ onUnmounted(() => {
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">列印材質：</span>
-                <span class="ml-1 text-charcoal font-medium">{{ orderData?.item?.material || '工藝啞光 PLA · 陶土白' }}</span>
+                <span class="ml-1 text-charcoal font-medium">{{ orderData?.item?.material || `${slicerConfig.filamentType} · ${slicerConfig.filamentName}` }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">精細度：</span>
-                <span class="ml-1">{{ orderData?.item?.layerHeight || '0.16mm 精緻層高' }}</span>
+                <span class="ml-1">{{ orderData?.item?.layerHeight || `${slicerConfig.layerHeight}mm 標準層高` }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">內部結構：</span>
-                <span class="ml-1">{{ orderData?.item?.infill || '20% 螺旋幾何填充' }}</span>
+                <span class="ml-1">{{ orderData?.item?.infill || `${slicerConfig.infillDensity} 幾何填充` }}</span>
               </div>
               <div class="pt-2 border-t border-clay/40 flex justify-between text-[11px] text-warm-gray">
                 <span>模型淨重：{{ orderData?.item?.weight || '68 g' }}</span>

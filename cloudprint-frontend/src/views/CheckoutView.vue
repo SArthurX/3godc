@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import CheckoutForm from '../components/CheckoutForm.vue'
 import StoreSelector from '../components/StoreSelector.vue'
+import { calculateOrderShipping, loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -10,22 +11,17 @@ const route = useRoute()
 const pricingData = ref(null)
 const selectedStore = ref(null)
 
-// 運送方式：'myship' (賣貨便，運費 $38 + 處理費 $20) | 'cvs' (店到店，運費 $60)
+// 運送方式：'myship' (賣貨便) | 'cvs' (7-11 店到店)
 const shippingMethod = ref('myship')
 
-// ── 優惠碼 (Coupon) 折扣機制 ─────────────────────────
+// ── 優惠碼 (Coupon) 折扣機制（統一向後端即時驗證）────────
 const promoCodeInput = ref('')
 const appliedCoupon = ref(null) // { code, discount, description }
 const promoMessage = ref('')
 const promoError = ref('')
+const promoChecking = ref(false)
 
-const VALID_COUPONS = {
-  WELCOME20: { code: 'WELCOME20', discount: 20, description: '新人專屬首單折抵 NT$ 20' },
-  PRINT30: { code: 'PRINT30', discount: 30, description: '春季手作體驗折抵 NT$ 30' },
-  CRAFT50: { code: 'CRAFT50', discount: 50, description: '工藝職人回饋折抵 NT$ 50' },
-}
-
-function applyPromoCode(customCode = null) {
+async function applyPromoCode(customCode = null) {
   const code = (customCode || promoCodeInput.value).trim().toUpperCase()
   promoError.value = ''
 
@@ -34,14 +30,34 @@ function applyPromoCode(customCode = null) {
     return
   }
 
-  const coupon = VALID_COUPONS[code]
-  if (coupon) {
-    appliedCoupon.value = coupon
-    promoCodeInput.value = code
-    promoMessage.value = `✦ 優惠碼 [${coupon.code}] 已成功套用：${coupon.description}`
-  } else {
+  promoChecking.value = true
+  try {
+    const resp = await fetch('/api/v1/commerce/validate-coupon', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CloudPrint-Client': '1',
+      },
+      body: JSON.stringify({ code }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (resp.ok && data.valid) {
+      appliedCoupon.value = {
+        code: data.code,
+        discount: Number(data.discount || 0),
+        description: data.description || `折抵 NT$ ${data.discount}`,
+      }
+      promoCodeInput.value = data.code
+      promoMessage.value = `✦ 優惠碼 [${data.code}] 已成功套用：${appliedCoupon.value.description}`
+    } else {
+      appliedCoupon.value = null
+      promoError.value = data.detail || '此優惠碼無效或已過期'
+    }
+  } catch (_) {
     appliedCoupon.value = null
-    promoError.value = '此優惠碼無效或已過期'
+    promoError.value = '驗證優惠碼失敗，請稍後再試'
+  } finally {
+    promoChecking.value = false
   }
 }
 
@@ -52,16 +68,13 @@ function cancelPromoCode() {
   promoError.value = ''
 }
 
-// ── 動態費用試算 ──────────────────────────────────────
+// ── 動態費用試算（與後端 runtime_config 完全同步）─────────
 const materialCost = computed(() => Number(pricingData.value?.material_cost || 0))
 
-const shippingFee = computed(() => {
-  return shippingMethod.value === 'myship' ? 38 : 60
-})
-
-const craftHandlingFee = computed(() => {
-  return shippingMethod.value === 'myship' ? 20 : 0
-})
+const shippingCalc = computed(() => calculateOrderShipping(materialCost.value, shippingMethod.value))
+const shippingFee = computed(() => shippingCalc.value.shippingFee)
+const craftHandlingFee = computed(() => shippingCalc.value.craftHandlingFee)
+const freeShippingApplied = computed(() => shippingCalc.value.freeShippingApplied)
 
 const subtotal = computed(() => {
   return materialCost.value + shippingFee.value + craftHandlingFee.value
@@ -231,10 +244,10 @@ async function handleFormSubmit(formData) {
     },
     item: {
       filename,
-      material: '工藝啞光 PLA · 陶土白 (Terracotta White)',
-      layerHeight: '0.20mm 標準層高',
-      infill: '15% 幾何填充',
-      printerModel: 'Ender 3 V3 KE (220×220×240mm)',
+      material: `${slicerConfig.filamentType} · ${slicerConfig.filamentName}`,
+      layerHeight: `${slicerConfig.layerHeight}mm 標準層高`,
+      infill: `${slicerConfig.infillDensity} 幾何填充`,
+      printerModel: `${slicerConfig.machineName} (${slicerConfig.buildVolume.x}×${slicerConfig.buildVolume.y}×${slicerConfig.buildVolume.z}mm)`,
       dimensions: '標準成型尺寸',
       weight,
       estimatedTime: time,
@@ -303,6 +316,7 @@ async function handleFormSubmit(formData) {
 }
 
 onMounted(() => {
+  loadSiteConfig()
   const stored = loadStoredPricing()
   if (!stored) {
     router.replace('/')
@@ -437,6 +451,7 @@ onMounted(() => {
               <div class="flex items-center justify-between text-warm-gray font-light">
                 <span class="tracking-wide">
                   {{ shippingMethod === 'myship' ? '7-11 賣貨便運費' : '7-11 店到店取貨運費' }}
+                  <span v-if="freeShippingApplied" class="text-[11px] text-sage ml-1">(滿額免運)</span>
                 </span>
                 <span class="text-charcoal font-normal">
                   NT$ {{ formatCurrency(shippingFee) }}
@@ -453,7 +468,7 @@ onMounted(() => {
               <!-- 優惠折扣行 -->
               <div v-if="discountAmount > 0" class="flex items-center justify-between text-sage font-light pt-1">
                 <span class="tracking-wide flex items-center gap-1">
-                  <span>✦ 開發特權全額折抵</span>
+                  <span>✦ 優惠碼折抵{{ appliedCoupon?.code ? ` (${appliedCoupon.code})` : '' }}</span>
                 </span>
                 <span class="font-medium">
                   - NT$ {{ formatCurrency(discountAmount) }}
@@ -470,16 +485,17 @@ onMounted(() => {
                 <input
                   v-model="promoCodeInput"
                   type="text"
-                  placeholder="輸入優惠碼（例如 WELCOME20）"
+                  placeholder="輸入優惠碼"
                   @keydown.enter.prevent="applyPromoCode()"
                   class="flex-1 border border-clay rounded px-3 py-2 bg-cream text-charcoal text-xs font-mono uppercase focus:outline-none focus:border-terracotta"
                 />
                 <button
                   type="button"
+                  :disabled="promoChecking"
                   @click="applyPromoCode()"
-                  class="px-3.5 py-2 rounded bg-stone/20 hover:bg-stone/30 text-charcoal text-xs font-medium cursor-pointer transition-colors"
+                  class="px-3.5 py-2 rounded bg-stone/20 hover:bg-stone/30 disabled:opacity-50 text-charcoal text-xs font-medium cursor-pointer transition-colors"
                 >
-                  套用
+                  {{ promoChecking ? '驗證中…' : '套用' }}
                 </button>
               </div>
               <p v-if="promoError" class="mt-1 text-[11px] text-rose">

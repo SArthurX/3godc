@@ -1,5 +1,6 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { siteMeta } from '../composables/useSiteConfig.js'
 
 const emit = defineEmits(['file-selected', 'error'])
 
@@ -8,7 +9,8 @@ const dragCounter = ref(0)
 const validationError = ref(null)
 const fileInput = ref(null)
 
-const MAX_FILE_SIZE = 50 * 1024 * 1024 // 50MB
+const maxFileSizeMb = computed(() => Number(siteMeta.maxUploadSizeMb || 50))
+const maxFileSizeBytes = computed(() => maxFileSizeMb.value * 1024 * 1024)
 
 function triggerFileInput() {
   if (fileInput.value) {
@@ -32,8 +34,8 @@ function validateAndEmit(file) {
     return
   }
 
-  if (file.size > MAX_FILE_SIZE) {
-    validationError.value = '檔案大小超過 50MB 限制'
+  if (file.size > maxFileSizeBytes.value) {
+    validationError.value = `檔案大小超過 ${maxFileSizeMb.value}MB 限制`
     emit('error', validationError.value)
     return
   }
@@ -141,14 +143,14 @@ function onDrop(event) {
       <p
         class="text-xs text-light-gray tracking-[0.15em] uppercase font-body"
       >
-        或點擊選擇檔案 · 限 50MB 以內
+        或點擊選擇檔案 · 限 {{ maxFileSizeMb }}MB 以內
       </p>
 
       <!-- Atelier Specs Badges -->
       <div class="mt-6 flex items-center justify-center gap-2 text-[11px] text-warm-gray tracking-wider uppercase">
         <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">.STL / .3MF</span>
         <span class="text-stone">·</span>
-        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">上限 50MB</span>
+        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">上限 {{ maxFileSizeMb }}MB</span>
         <span class="text-stone">·</span>
         <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">即時切片報價</span>
       </div>

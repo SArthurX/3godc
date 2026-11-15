@@ -1,11 +1,16 @@
 <script setup>
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import StlDropzone from '../components/StlDropzone.vue'
 import PrintablesImport from '../components/PrintablesImport.vue'
 import StlPreview from '../components/StlPreview.vue'
 import GcodePreview from '../components/GcodePreview.vue'
 import PriceCard from '../components/PriceCard.vue'
 import { useSliceEstimate } from '../composables/useSliceEstimate.js'
+import { loadSiteConfig, siteMeta, slicerConfig } from '../composables/useSiteConfig.js'
+
+onMounted(() => {
+  loadSiteConfig()
+})
 
 const selectedFile = ref(null)
 const sourceInfo = ref(null) // Printables 匯入時的模型來源資訊
@@ -53,8 +58,8 @@ const orientationIndex = ref(0)
 const orientation = computed(() => ORIENTATION_OPTIONS[orientationIndex.value]?.value || 'original')
 const currentOrientationOption = computed(() => ORIENTATION_OPTIONS[orientationIndex.value] || ORIENTATION_OPTIONS[0])
 
-// 成型範圍 (mm)，需與後端 BUILD_VOLUME 一致
-const BUILD_VOLUME = { x: 220, y: 220, z: 240 }
+// 成型範圍 (mm)，同步後端當前啟用 3MF 設定檔內嵌成型尺寸
+const buildVolume = computed(() => slicerConfig.buildVolume || { x: 220, y: 220, z: 240 })
 const SLICE_DEBOUNCE_MS = 600
 const baseDims = ref(null)
 const SCALE_MIN = 10
@@ -63,8 +68,9 @@ const SCALE_MAX = 200
 // 以原始尺寸推算「剛好放得進成型範圍」的最大縮放比例（留 1% 餘裕給切片器的擺放邊界）
 const fitScale = computed(() => {
   const d = baseDims.value
+  const v = buildVolume.value
   if (!d) return 100
-  const ratios = [BUILD_VOLUME.x / d.x, BUILD_VOLUME.y / d.y, BUILD_VOLUME.z / d.z].filter(Number.isFinite)
+  const ratios = [v.x / d.x, v.y / d.y, v.z / d.z].filter(Number.isFinite)
   return Math.max(SCALE_MIN, Math.min(SCALE_MAX, Math.floor(Math.min(...ratios) * 99)))
 })
 const scaledOversize = computed(() => !!baseDims.value && scalePercent.value > fitScale.value)
@@ -207,6 +213,26 @@ function onReset() {
             上傳您的 3D 模型，我們為您精心列印每一件作品。<br />
             從花瓶到飾品，讓數位設計化為觸手可及的日常美學。
           </p>
+          <div
+            v-if="siteMeta.announcement"
+            class="mt-4 inline-flex items-start gap-2 rounded-lg border border-terracotta/30 bg-terracotta/10 px-3.5 py-2 text-xs text-charcoal text-left max-w-md mx-auto lg:mx-0"
+          >
+            <span class="w-1.5 h-1.5 rounded-full bg-terracotta mt-1.5 shrink-0"></span>
+            <span>{{ siteMeta.announcement }}</span>
+          </div>
+          <div class="mt-4 inline-flex flex-wrap items-center justify-center lg:justify-start gap-2 text-[11px] text-warm-gray">
+            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-linen border border-clay/70">
+              <span
+                v-if="slicerConfig.filamentColor"
+                class="w-2.5 h-2.5 rounded-full border border-charcoal/20"
+                :style="{ backgroundColor: slicerConfig.filamentColor }"
+              ></span>
+              目前線材：{{ slicerConfig.filamentType }}（{{ slicerConfig.filamentName }}）
+            </span>
+            <span class="px-2.5 py-1 rounded-full bg-linen border border-clay/70 font-mono">
+              {{ buildVolume.x }}×{{ buildVolume.y }}×{{ buildVolume.z }}mm
+            </span>
+          </div>
         </div>
 
         <!-- Right: Dropzone & Printables Input (middle on mobile, right column on desktop) -->

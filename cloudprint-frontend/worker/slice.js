@@ -15,29 +15,79 @@ function buildFallbackRequest(request, formData) {
   })
 }
 
-let cachedConfigHash = null
-let lastConfigHashFetch = 0
+let cachedRuntimeCfg = null
+let lastRuntimeFetch = 0
 
-async function getConfigHash(env) {
-  const now = Date.now()
-  if (cachedConfigHash && now - lastConfigHashFetch < 60000) {
-    return cachedConfigHash
+function computeDynamicPricing(weightG, pricingCfg, env) {
+  const pricePerGram = Number(pricingCfg?.price_per_gram ?? env.PRICE_PER_GRAM) || 3
+  const minPrintFee = Number(pricingCfg?.min_print_fee ?? env.MIN_PRINT_FEE) || 80
+  const baseShipping = Number(pricingCfg?.cvs_shipping_fee ?? pricingCfg?.shipping_fee ?? env.SHIPPING_FEE) || 60
+  const freeThreshold = Number(pricingCfg?.free_shipping_threshold ?? 0) || 0
+
+  const materialCost = Math.max(minPrintFee, Math.ceil(Math.max(0, Number(weightG || 0)) * pricePerGram))
+  const shippingCost = freeThreshold > 0 && materialCost >= freeThreshold ? 0 : baseShipping
+  return {
+    materialCost,
+    shippingCost,
+    totalPrice: materialCost + shippingCost,
   }
-  if (env.REMOTE_SLICER_URL) {
+}
+
+async function getRuntimeContext(env) {
+  const now = Date.now()
+  if (cachedRuntimeCfg && now - lastRuntimeFetch < 15000) {
+    return cachedRuntimeCfg
+  }
+
+  let profileId = null
+  let configHash = null
+  let pricing = null
+  let maxUploadMb = 50
+
+  if (env.TUNNEL_BACKEND_URL) {
     try {
-      const base = env.REMOTE_SLICER_URL.replace(/\/slice\/?$/, '')
-      const resp = await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) })
+      const cfgUrl = new URL('/api/v1/site-config', env.TUNNEL_BACKEND_URL)
+      const headers = {}
+      if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+        headers['CF-Access-Client-Id'] = env.CF_ACCESS_CLIENT_ID
+        headers['CF-Access-Client-Secret'] = env.CF_ACCESS_CLIENT_SECRET
+      }
+      const resp = await fetch(cfgUrl.toString(), { headers, signal: AbortSignal.timeout(2000) })
       if (resp.ok) {
         const data = await resp.json()
-        if (data && data.config_hash) {
-          cachedConfigHash = data.config_hash
-          lastConfigHashFetch = now
-          return cachedConfigHash
+        profileId = data?.slicer?.active_profile_id || null
+        configHash = data?.slicer?.config_hash || null
+        pricing = data?.pricing || null
+        if (Number(data?.operations?.max_upload_size_mb) > 0) {
+          maxUploadMb = Number(data.operations.max_upload_size_mb)
         }
       }
     } catch (_) {}
   }
-  return cachedConfigHash || null
+
+  if (!configHash && env.REMOTE_SLICER_URL) {
+    try {
+      const base = env.REMOTE_SLICER_URL.replace(/\/slice\/?$/, '')
+      const suffix = profileId ? `?profile_id=${encodeURIComponent(profileId)}` : ''
+      const endpoint = profileId ? `${base}/config-hash${suffix}` : `${base}/health`
+      const headers = profileId && env.ORCA_API_KEY ? { Authorization: `Bearer ${env.ORCA_API_KEY}` } : {}
+      const resp = await fetch(endpoint, { headers, signal: AbortSignal.timeout(2000) })
+      if (resp.ok) {
+        const data = await resp.json()
+        if (data?.config_hash) {
+          configHash = data.config_hash
+          profileId = profileId || data.profile_id || data.active_profile_id || null
+        }
+      }
+    } catch (_) {}
+  }
+
+  const next = { profileId, configHash, pricing, maxUploadMb }
+  if (configHash || pricing) {
+    cachedRuntimeCfg = next
+    lastRuntimeFetch = now
+  }
+  return next
 }
 
 /**
@@ -53,8 +103,13 @@ export async function handleSliceEstimate(request, env, ctx) {
     if (!file || typeof file.arrayBuffer !== 'function') {
       return jsonResponse({ error: 'INVALID_REQUEST', detail: '請上傳模型檔案 (file)' }, 400)
     }
-    if (typeof file.size === 'number' && file.size > MAX_EDGE_SLICE_BYTES) {
-      return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳模型大小超過 25MB 邊緣切片上限' }, 413)
+    const runtimeCtx = await getRuntimeContext(env)
+    const runtimeLimitBytes = Math.min(MAX_EDGE_SLICE_BYTES, (runtimeCtx.maxUploadMb || 50) * 1024 * 1024)
+    if (typeof file.size === 'number' && file.size > runtimeLimitBytes) {
+      return jsonResponse(
+        { error: 'FILE_TOO_LARGE', detail: `上傳模型大小超過目前限制 (${runtimeCtx.maxUploadMb || 25}MB)` },
+        413
+      )
     }
 
     const VALID_ORIENTATIONS = ['original', 'ground_largest', 'algorithm_best']
@@ -78,18 +133,19 @@ export async function handleSliceEstimate(request, env, ctx) {
 
     // 3.1 計算幾何特徵雜湊 (contentHash) 與命定性任務 ID (jobId)
     const contentHash = (await sha256Hex(fileBuffer)).slice(0, 16)
-    let configHash = await getConfigHash(env)
+    let configHash = runtimeCtx.configHash
     let jobId = null
     if (configHash) {
       const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${scale}_${orientation}_${configHash}`)
       jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
     }
 
-    // 3.2 優先查 Cloudflare D1 快取（僅在已取得有效 configHash 時查詢）
+    // 3.2 優先查 Cloudflare D1 快取（僅在已取得有效 configHash 時查詢，並套用後台最新計價公式重算）
     if (jobId && env.DB) {
       try {
         const row = await env.DB.prepare('SELECT * FROM slice_cache WHERE job_id = ?').bind(jobId).first()
         if (row) {
+          const livePrice = computeDynamicPricing(row.model_weight_g, runtimeCtx.pricing, env)
           console.log(`⚡ [D1 Cache Hit] ${jobId} (重: ${row.model_weight_g}g, 時: ${row.estimated_print_time_sec}s)`)
           return jsonResponse(
             buildSliceEstimatePayload({
@@ -98,9 +154,9 @@ export async function handleSliceEstimate(request, env, ctx) {
               timeHuman: row.estimated_print_time_human,
               nozzleTarget: row.nozzle_target || 205.0,
               bedTarget: row.bed_target || 60.0,
-              materialCost: row.material_cost,
-              shippingCost: row.shipping_cost,
-              totalPrice: row.total_price,
+              materialCost: livePrice.materialCost,
+              shippingCost: livePrice.shippingCost,
+              totalPrice: livePrice.totalPrice,
               jobId: row.job_id,
               remoteJobId: row.remote_job_id,
               filename: row.stl_filename || filename,
@@ -113,7 +169,7 @@ export async function handleSliceEstimate(request, env, ctx) {
       }
     }
 
-    // 3.2b 次查 R2 Metadata 快取
+    // 3.2b 次查 R2 Metadata 快取（同樣以最新計價公式即時計算）
     if (jobId && env.R2_STORAGE) {
       const existing = await env.R2_STORAGE.head(`gcodes/${jobId}.gcode`)
       if (existing && existing.customMetadata?.weightG) {
@@ -121,9 +177,7 @@ export async function handleSliceEstimate(request, env, ctx) {
         const weightG = parseFloat(meta.weightG)
         const timeSec = parseInt(meta.timeSec, 10)
         const timeHuman = meta.timeHuman || `${Math.round(timeSec / 60)} 分鐘`
-        const materialCost = parseInt(meta.materialCost, 10)
-        const shippingCost = parseInt(meta.shippingCost || '60', 10)
-        const totalPrice = parseInt(meta.totalPrice, 10)
+        const livePrice = computeDynamicPricing(weightG, runtimeCtx.pricing, env)
         const nozzleTarget = parseFloat(meta.nozzleTarget || '205')
         const bedTarget = parseFloat(meta.bedTarget || '60')
 
@@ -135,9 +189,9 @@ export async function handleSliceEstimate(request, env, ctx) {
             timeHuman,
             nozzleTarget,
             bedTarget,
-            materialCost,
-            shippingCost,
-            totalPrice,
+            materialCost: livePrice.materialCost,
+            shippingCost: livePrice.shippingCost,
+            totalPrice: livePrice.totalPrice,
             jobId,
             remoteJobId: meta.remoteJobId || null,
             filename,
@@ -161,6 +215,9 @@ export async function handleSliceEstimate(request, env, ctx) {
     sliceFormData.append('file', file, filename)
     sliceFormData.append('scale', String(scale))
     sliceFormData.append('orientation', orientation)
+    if (runtimeCtx.profileId) {
+      sliceFormData.append('profile_id', runtimeCtx.profileId)
+    }
 
     const sliceHeaders = {}
     if (env.ORCA_API_KEY) {
@@ -188,8 +245,6 @@ export async function handleSliceEstimate(request, env, ctx) {
     const sliceData = await sliceResp.json()
     if (!configHash && sliceData.config_hash) {
       configHash = sliceData.config_hash
-      cachedConfigHash = configHash
-      lastConfigHashFetch = Date.now()
     }
     if (!jobId) {
       const effectiveHash = configHash || sliceData.job_id || 'dynamic'
@@ -223,12 +278,11 @@ export async function handleSliceEstimate(request, env, ctx) {
     const nozzleTarget = Number(sliceData.nozzle_target || 205)
     const bedTarget = Number(sliceData.bed_target || 60)
 
-    // 計費公式（可由環境變數覆蓋，預設與後端完全一致）
-    const costPerGram = Number(env.PRICE_PER_GRAM) || 3
-    const minOrderPrice = Number(env.MIN_PRINT_FEE) || 80
-    const shippingCost = Number(env.SHIPPING_FEE) || 60
-    const materialCost = Math.max(minOrderPrice, Math.ceil(weightG * costPerGram))
-    const totalPrice = materialCost + shippingCost
+    // 計費公式（同步後台 runtime_config，支援免運門檻，備援環境變數）
+    const livePrice = computeDynamicPricing(weightG, runtimeCtx.pricing, env)
+    const materialCost = livePrice.materialCost
+    const shippingCost = livePrice.shippingCost
+    const totalPrice = livePrice.totalPrice
 
     // 背景非同步抓取 G-code 存入 R2
     if (env.R2_STORAGE && remoteJobId) {
