@@ -35,7 +35,11 @@ from app.services.slicer import (
     parse_gcode_metadata,
     slicer_service,
 )
-from app.api.v1.printer import _GCODE_NAME_RE, _resolve_or_download_gcode, _cleanup_gcode_if_unreferenced
+from app.services.print_dispatcher import (
+    _GCODE_NAME_RE,
+    _cleanup_gcode_if_unreferenced,
+    _resolve_or_download_gcode,
+)
 
 logger = logging.getLogger(__name__)
 

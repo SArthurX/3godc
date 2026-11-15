@@ -13,25 +13,23 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from app.api.v1.printer import (
-    _CAMERA_TICKET_TTL_SEC,
-    DispatchNextRequest,
-    EmergencyStopRequest,
-    _cleanup_gcode_if_unreferenced,
-    _issue_camera_ticket,
-    _telemetry_to_dict,
-    execute_cancel_print,
-    execute_dispatch_next,
-    execute_emergency_stop,
-    mark_active_printing_orders,
-)
 from app.commerce.providers.ecpay import ecpay_settings
 from app.config import settings
 from app.services.admin_auth import require_admin
+from app.services.camera_auth import CAMERA_TICKET_TTL_SEC, issue_camera_ticket
 from app.services.moonraker import PrinterState, moonraker
 from app.services.orders import order_store
+from app.services.print_dispatcher import (
+    DispatchNextRequest,
+    EmergencyStopRequest,
+    cleanup_gcode_if_unreferenced,
+    execute_cancel_print,
+    execute_dispatch_next,
+    execute_emergency_stop,
+    telemetry_to_dict,
+)
 from app.services.runtime_config import runtime_config
-from app.services.slicer import SlicerProfileError, profile_manager
+from app.services.slicer_profiles import SlicerProfileError, profile_manager
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +123,7 @@ async def admin_list_orders(
     )[:limit]
 
     telemetry = await moonraker.get_telemetry()
-    printer_info = _telemetry_to_dict(telemetry)
+    printer_info = telemetry_to_dict(telemetry)
     printer_info["raw_filename"] = Path(telemetry.filename or "").name if telemetry.filename else None
 
     return {
@@ -207,7 +205,7 @@ async def admin_cancel_order(
     updated = order_store.update(order_id, updates)
     gcode_name = order.get("gcode_filename") or order.get("filename")
     if gcode_name:
-        _cleanup_gcode_if_unreferenced(Path(gcode_name).name, exclude_order_id=order_id)
+        cleanup_gcode_if_unreferenced(Path(gcode_name).name, exclude_order_id=order_id)
 
     logger.info(f"🛑 管理員 ({identity}) 已取消訂單 {order_id}")
     return {"success": True, "order": updated}
@@ -231,7 +229,7 @@ async def admin_delete_order(
     gcode_name = order.get("gcode_filename") or order.get("filename")
     order_store.delete(order_id)
     if gcode_name:
-        _cleanup_gcode_if_unreferenced(Path(gcode_name).name, exclude_order_id=order_id)
+        cleanup_gcode_if_unreferenced(Path(gcode_name).name, exclude_order_id=order_id)
 
     logger.info(f"🗑️ 管理員 ({identity}) 已刪除訂單紀錄 {order_id}")
     return {"success": True, "deleted_order_id": order_id}
@@ -328,8 +326,8 @@ async def admin_emergency_stop(
 @router.post("/printer/camera/ticket", summary="管理員不限狀態隨時取得即時攝影機連線票券")
 async def admin_camera_ticket(identity: str = Depends(require_admin)):
     return {
-        "ticket": _issue_camera_ticket(),
-        "expires_in": int(_CAMERA_TICKET_TTL_SEC),
+        "ticket": issue_camera_ticket(),
+        "expires_in": int(CAMERA_TICKET_TTL_SEC),
         "identity": identity,
     }
 
