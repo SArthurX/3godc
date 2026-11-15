@@ -99,15 +99,21 @@ export async function handleSliceEstimate(request, env, ctx) {
   let formData = null
   try {
     formData = await request.formData()
-    const file = formData.get('file')
-    if (!file || typeof file.arrayBuffer !== 'function') {
-      return jsonResponse({ error: 'INVALID_REQUEST', detail: '請上傳模型檔案 (file)' }, 400)
+    const uploadFiles = [...formData.getAll('files'), ...formData.getAll('file')].filter(
+      (f) => f && typeof f.arrayBuffer === 'function'
+    )
+    if (uploadFiles.length === 0) {
+      return jsonResponse({ error: 'INVALID_REQUEST', detail: '請上傳模型檔案 (file / files)' }, 400)
+    }
+    if (uploadFiles.length > 20) {
+      return jsonResponse({ error: 'TOO_MANY_FILES', detail: '單次同盤列印最多支援 20 件模型，請分批上傳。' }, 422)
     }
     const runtimeCtx = await getRuntimeContext(env)
     const runtimeLimitBytes = Math.min(MAX_EDGE_SLICE_BYTES, (runtimeCtx.maxUploadMb || 50) * 1024 * 1024)
-    if (typeof file.size === 'number' && file.size > runtimeLimitBytes) {
+    const totalDeclaredSize = uploadFiles.reduce((acc, f) => acc + (typeof f.size === 'number' ? f.size : 0), 0)
+    if (totalDeclaredSize > runtimeLimitBytes) {
       return jsonResponse(
-        { error: 'FILE_TOO_LARGE', detail: `上傳模型大小超過目前限制 (${runtimeCtx.maxUploadMb || 25}MB)` },
+        { error: 'FILE_TOO_LARGE', detail: `上傳模型總大小超過目前限制 (${runtimeCtx.maxUploadMb || 25}MB)` },
         413
       )
     }
@@ -125,14 +131,40 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
     const scale = Math.round(parsedScale * 100) / 100
 
-    const fileBuffer = await file.arrayBuffer()
-    if (fileBuffer.byteLength > MAX_EDGE_SLICE_BYTES) {
-      return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳模型大小超過 25MB 邊緣切片上限' }, 413)
+    let totalBytes = 0
+    const parsedItems = []
+    for (let i = 0; i < uploadFiles.length; i++) {
+      const f = uploadFiles[i]
+      const buf = await f.arrayBuffer()
+      totalBytes += buf.byteLength
+      if (totalBytes > MAX_EDGE_SLICE_BYTES) {
+        return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', detail: '上傳模型總大小超過 25MB 邊緣切片上限' }, 413)
+      }
+      const partHash = (await sha256Hex(buf)).slice(0, 16)
+      parsedItems.push({
+        file: f,
+        buffer: buf,
+        name: f.name || `model_${i}.stl`,
+        partHash,
+      })
     }
-    const filename = file.name || 'model.stl'
 
     // 3.1 計算幾何特徵雜湊 (contentHash) 與命定性任務 ID (jobId)
-    const contentHash = (await sha256Hex(fileBuffer)).slice(0, 16)
+    let contentHash = parsedItems[0].partHash
+    if (parsedItems.length > 1) {
+      parsedItems.sort((a, b) => a.partHash.localeCompare(b.partHash))
+      const joinedHashes = new TextEncoder().encode(parsedItems.map((it) => it.partHash).join('_'))
+      contentHash = (await sha256Hex(joinedHashes)).slice(0, 16)
+    }
+
+    const allNames = parsedItems.map((it) => it.name)
+    const filename =
+      allNames.length === 1
+        ? allNames[0]
+        : allNames.length === 2
+          ? `${allNames[0]} + ${allNames[1]}`
+          : `${allNames[0]} 等 ${allNames.length} 件模型`
+
     let configHash = runtimeCtx.configHash
     let jobId = null
     if (configHash) {
@@ -212,7 +244,13 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
 
     const sliceFormData = new FormData()
-    sliceFormData.append('file', file, filename)
+    if (parsedItems.length === 1) {
+      sliceFormData.append('file', parsedItems[0].file, parsedItems[0].name)
+    } else {
+      for (const item of parsedItems) {
+        sliceFormData.append('files', item.file, item.name)
+      }
+    }
     sliceFormData.append('scale', String(scale))
     sliceFormData.append('orientation', orientation)
     if (runtimeCtx.profileId) {
@@ -256,15 +294,17 @@ export async function handleSliceEstimate(request, env, ctx) {
     if (env.R2_STORAGE) {
       runBackground(ctx, async () => {
         try {
-          const ext = filename.toLowerCase().endsWith('.3mf') ? '3mf' : 'stl'
-          const stlKey = `models/${contentHash}.${ext}`
-          const exists = await env.R2_STORAGE.head(stlKey)
-          if (!exists) {
-            await env.R2_STORAGE.put(stlKey, fileBuffer, {
-              httpMetadata: { contentType: 'application/octet-stream' },
-              customMetadata: { originalFilename: encodeURIComponent(filename) },
-            })
-            console.log(`[R2] 原始模型 ${stlKey} 已成功保存至 R2`)
+          for (const item of parsedItems) {
+            const ext = item.name.toLowerCase().endsWith('.3mf') ? '3mf' : 'stl'
+            const stlKey = `models/${item.partHash}.${ext}`
+            const exists = await env.R2_STORAGE.head(stlKey)
+            if (!exists) {
+              await env.R2_STORAGE.put(stlKey, item.buffer, {
+                httpMetadata: { contentType: 'application/octet-stream' },
+                customMetadata: { originalFilename: encodeURIComponent(item.name) },
+              })
+              console.log(`[R2] 原始模型 ${stlKey} 已成功保存至 R2`)
+            }
           }
         } catch (err) {
           console.warn('[R2 STL Save Error]:', err)
