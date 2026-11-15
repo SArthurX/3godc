@@ -43,9 +43,12 @@ uv run uvicorn app.main:app --reload --port 8000
 
 ### 方式 B：Oracle Cloud A1 (ARM64) 容器化部署
 
-內建 [`docker-compose.yml`](./docker-compose.yml) 與 [`.github/workflows/deploy-oci.yml`](../.github/workflows/deploy-oci.yml) 自動化 CI/CD：
+內建 [`docker-compose.yml`](./docker-compose.yml) 與 [`.github/workflows/deploy-oci.yml`](../.github/workflows/deploy-oci.yml) 自動化 CI/CD（使用外部共用網路 `cloudprint-edge`）：
 
 ```bash
+# 首次於 OCI 建立共用邊緣網路
+docker network create cloudprint-edge
+
 # 僅在 OCI 啟動 OrcaSlicer 切片微服務 + Cloudflare Tunnel（預設模式）
 docker compose up -d --build
 
@@ -54,19 +57,21 @@ docker compose up -d --build
 docker compose --profile full up -d --build
 ```
 
+- **雙環境共用切片引擎（`develop` 分支）**：[`deploy-oci.yml`](../.github/workflows/deploy-oci.yml) 推送 `develop` 時會於 `$HOME/3godc-dev` 僅啟動 `dev-cloudprint-backend`（`127.0.0.1:18000`），透過 `cloudprint-edge` 直接呼叫正式機的 `http://orca-slicer:8000/slice` 與共用 `cloudprint-tunnel`。
+
 ---
 
 ## 📦 訂單儲存雙軌架構 (`data/orders.json` vs Cloudflare D1 / R2)
 
 為什麼有了 Cloudflare D1 與 R2，主後端仍保留 `data/orders.json`？
 
-1. **Cloudflare R2（大檔案對象儲存）**：存放 `.stl` / `.3mf` 原始模型與 `.gcode` 切片產物。前端預覽直接從 R2 邊緣拉取；後端派工開印時若本地無檔案，會自動從 `R2_PUBLIC_DOMAIN` 串流下載。
+1. **Cloudflare R2（大檔案對象儲存，需設 `R2_PUBLIC_DOMAIN`）**：存放 `.stl` / `.3mf` 原始模型與 `.gcode` 切片產物。前端預覽由 Worker 直出；OCI 後端不在 Worker 內、拿不到 `env.R2_STORAGE` binding，因此在派工開印或查雲端快取時需透過 `${R2_PUBLIC_DOMAIN}/gcodes/{job_id}.gcode` HTTP 串流下載。
 2. **主後端 `data/orders.json`（權威狀態源 Master）**：
    * 負責 **金流 Webhook 狀態升格**、**FIFO 排隊派工 (`dispatch-next`)**、**每 5 秒 Moonraker 完工自動偵測 (`_order_status_sync`)**、**攝影機觀看權限校驗 (`verify_camera_access`)** 與 **優惠碼防重複核銷**。
    * 讓 FastAPI 後端具備 **100% 獨立運作能力**（無論在 Mac 本機、RPi 或 OCI 皆不需依賴外部雲端 DB 連線即可跑通完整閉環）。
-3. **Cloudflare D1（邊緣快取與高可用唯讀備援 Read Replica）**：
-   * 快取 `slice_cache`（相同模型與設定 0ms 秒回報價）。
-   * 下單時由 Worker 同步備份訂單至 D1 `orders` 表；當主後端離線或維護時，前端查單自動由 D1 無縫降級回應。
+3. **Cloudflare D1（邊緣快取、限流與備援 Read Replica，無公開 URL）**：
+   * 快取 `slice_cache`（相同模型與設定 0ms 秒回報價）與記錄 `slice_rate_limits`（IP 限流）。
+   * 下單時由 Worker 同步備份訂單至 D1 `orders` 表；當主後端離線或維護時，前端查單自動由 D1 無縫降級回應。D1 僅由 Worker 內部 `env.DB` binding 存取，後端不直連、也不設公開網址。
 
 ## API 文件
 

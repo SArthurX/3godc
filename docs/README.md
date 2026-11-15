@@ -17,8 +17,8 @@ docs/
 
 | 文件名稱 | 核心範疇 | 適合閱讀對象 | 涵蓋主題 |
 | :--- | :--- | :--- | :--- |
-| 📘 **[VISION.md](./VISION.md)**<br>*(願景與架構)* | **What & Why** | 產品經理、架構師、開源貢獻者 | • 日系工藝選物美學定位<br>• Oracle Cloud A1 (`--profile full`) + RPi Touch 全域系統拓撲<br>• `app/services/` PEP 420 領域命名空間分層架構 (`core`/`orders`/`slicing`/`printer`)<br>• 綠界 ECPay 金流 / 7-11 電子地圖、動態計價與工坊管理後台 (`/admin`) 規格<br>• 多機台註冊調度、D1 + R2 + `orders.json` 儲存規格與發展路線圖 |
-| ⚙️ **[WORKFLOW.md](./WORKFLOW.md)**<br>*(流程與規格)* | **How** | 後端/前端/硬體整合工程師 | • 單檔／多檔同盤上傳 (`--arrange 1` 自動排盤) 與無頭切片試算流<br>• 3D 預覽舞台浮動控制（右上角擺放下拉選單 + 首次切片引導提示、右下角縮放卡片）<br>• 雙層切片快取、R2 同步寫入與命定性多模型特徵雜湊<br>• 統一結帳 (`/api/v1/commerce/*`)、動態設定同步 (`/api/v1/site-config`)、多機台派工與溫和控制 (`PAUSE`/`CANCEL_PRINT`/`FIRMWARE_RESTART`)<br>• GitHub Actions CI 自動化測試 (`ci.yml`) 與 OCI/RPi 自動部署 |
+| 📘 **[VISION.md](./VISION.md)**<br>*(願景與架構)* | **What & Why** | 產品經理、架構師、開源貢獻者 | • 日系工藝選物美學定位<br>• Oracle Cloud A1 (`cloudprint-edge`) + RPi Touch + `main`/`develop` 雙環境隔離拓撲<br>• `app/services/` PEP 420 領域命名空間分層架構 (`core`/`orders`/`slicing`/`printer`)<br>• 綠界 ECPay 金流 / 7-11 電子地圖、動態計價與工坊管理後台 (`/admin`) 規格<br>• 多機台註冊調度、D1 + R2 + `orders.json` 儲存規格與發展路線圖 |
+| ⚙️ **[WORKFLOW.md](./WORKFLOW.md)**<br>*(流程與規格)* | **How** | 後端/前端/硬體整合工程師 | • 單檔／多檔同盤上傳 (`--arrange 1` 自動排盤) 與無頭切片試算流<br>• 3D 預覽舞台浮動控制（右上角擺放下拉選單 + 持久化首次切片引導提示 `useOnceHint`、右下角縮放卡片）<br>• 雙層切片快取、R2 同步寫入、`R2_PUBLIC_DOMAIN` 分工與命定性多模型特徵雜湊<br>• 統一結帳 (`/api/v1/commerce/*`)、動態設定同步 (`/api/v1/site-config`)、多機台派工與溫和控制 (`PAUSE`/`CANCEL_PRINT`/`FIRMWARE_RESTART`)<br>• GitHub Actions CI (`ci.yml`)、Workers (`deploy-frontend.yml`) 與 OCI (`deploy-oci.yml`) 雙環境自動部署 |
 | 🔐 **[API_AUTH.md](./API_AUTH.md)**<br>*(API 權限與金鑰)* | **Auth & Keys** | 系統管理員、前後端開發者 | • 全系統金鑰種類（含 `ADMIN_TOKEN`、`CF_ACCESS_*`、`ECPAY_*`、`ORCA_API_KEY`、`MOONRAKER_API_KEY`）<br>• `/api/v1/admin/*` 雙軌認證端點（含 `.3mf` 切換、動態設定、多機台 CRUD、機台暫停/取消/重啟）<br>• 攝影機與急停 `access_token` / 一次性 `ticket` 生命週期<br>• 管理員操作與零信任設計常見問答 |
 | 📜 **[CHANGELOG.md](./CHANGELOG.md)**<br>*(紀錄與修復)* | **What Happened** | 資安稽核人員、維運與測試人員 | • 前後端現況完成度矩陣與最新目錄結構<br>• SEC-01 ~ SEC-12 資安漏洞審計追蹤表<br>• 回歸 Bug 修復紀錄與 Commit 審計日誌<br>• `services/` 領域重構、多模型同盤排盤、預覽介面改版、CI 測試流水線與 `/admin` 後台全功能更新紀錄 |
 

@@ -12,7 +12,7 @@
 1. **前端單檔／多檔同盤上傳与 3D 預覽舞台**：
    * 支援一次選取或拖放多個 `.stl` 與 `.3mf` 檔案（`.3mf` 由後端純粹萃取幾何 Binary STL），並可在「同盤模型清單」中繼續追加模型或調整單件列印份數（`×1` ~ `×20`，同盤總數上限 20 件），`StlPreview.vue` 會在本地 Three.js 虛擬熱床上自動以網格排列預覽所有模型。
    * **3D 預覽舞台浮動控制**：
-     * **右上角「模型擺放」下拉選單**（取代原看底面按鈕）：可隨時切換「原始設計」、「面積最大擺放」、「演算法最佳 (`--orient`)」，旁附「重置視角」按鈕；當使用者完成**第一次切片**時，右上角選單下方會自動彈出引導提示：**「擺放不佳嗎？嘗試其他擺放方式」**。
+     * **右上角「模型擺放」下拉選單**（取代原看底面按鈕）：可隨時切換「原始設計」、「面積最大擺放」、「演算法最佳 (`--orient`)」，旁附「重置視角」按鈕；當使用者完成**第一次切片**時，右上角選單下方會自動彈出一次性引導提示：**「擺放不佳嗎？嘗試其他擺放方式」**（透過 `useOnceHint` 持久化記錄於 `localStorage`，關閉後不再重複跳出）。
      * **右下角「模型縮放 (`SCALE`)」浮動卡片**：整合 10%~200% 縮放拉桿與 `原始` / `最大可印` 快速按鈕（不再佔用預覽框下方的獨立方格）。
 2. **防抖排程與本機快取請求**：
    * 使用者調整縮放、切換擺放或增減同盤模型份數時，若命中前端記憶體快取 (`estimateCache`) 則 **0ms 立即套用**；未命中則重置預覽並防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（單件傳 `file`、多件傳 `files`，連同 `scale` 與 `orientation`）。
@@ -79,7 +79,7 @@
         ↓
 【第二層：後端快取 (記憶體 + 磁碟 + R2)】 ──命中──→ 1~5ms 讀取 metadata
         ↓ (全未命中)
-轉發至 Google Cloud Run 切片 (2~5s)
+轉發至 OCI `orca-slicer` 切片微服務 (`REMOTE_SLICER_URL`, 2~5s)
         ↓
 回寫後端快取、R2 儲存與前端快取
 ```
@@ -93,7 +93,7 @@
   1. **記憶體快取**：`self._cache[job_id]`
   2. **磁碟快取**：`gcodes/{job_id}.gcode`，讀取尾部 metadata
   3. **R2 雲端快取**：查詢 R2 是否存在該 `job_id.gcode`
-- 命中時跳過 Cloud Run，節省運算成本
+- 命中時跳過 `orca-slicer` 運算，節省 CPU 與等待時間
 
 ---
 
@@ -138,8 +138,8 @@ job_id = hashlib.sha256(
 | 儲存層 | 存放內容 | 核心職責與存在意義 |
 | :--- | :--- | :--- |
 | **主後端 `data/orders.json`**<br>*(權威狀態源 Master)* | 完整訂單結構、`access_token`、狀態 (`pending_payment`/`queued`/`printing`/`completed`/`payment_failed`/`cancelled`)、訂單 SSE 訂閱者 | 1. **金流 Webhook 核對與排隊狀態升級**（付款確認後才進入 `queued`）<br>2. **FIFO 佇列派工 (`dispatch-next` / `/admin/printer/dispatch`)** 讀取來源<br>3. **Moonraker 完工每 5 秒自動同步 (`_order_status_sync`)** 與狀態即時 SSE 推播來源<br>4. **攝影機權限 (`verify_camera_access`)** 與 **優惠碼防重複核銷** 即時檢核<br>5. 讓後端在 **本機開發 / RPi / OCI** 皆能不依賴外部資料庫 100% 獨立運作 |
-| **Cloudflare D1**<br>*(邊緣快取與高可用備援 Replica)* | `slice_cache`（切片快取）與 `orders`（訂單副本） | 1. 切片試算命中時於 Cloudflare 邊緣 **0ms 直接回傳報價**<br>2. `worker/proxy.js` 於結帳、調度開印、管理員放行/取消/刪除時同步寫入/更新 D1 副本；當主後端離線時提供 **高可用查單降級備援** |
-| **Cloudflare R2**<br>*(大檔案物件倉庫)* | `models/{hash}.stl` 與 `gcodes/{job_id}.gcode` | 1. 前端 3D 預覽直接由 Worker 從 R2 邊緣串流直出（後端頻寬消耗 = 0）<br>2. 實體機台開印時若本地無 G-code，自動從 `R2_PUBLIC_DOMAIN` 按需串流下載（上限 100MB） |
+| **Cloudflare D1 (`env.DB`)**<br>*(邊緣快取、限流與備援 Replica)* | `slice_cache`（切片快取）、`slice_rate_limits`（IP 配額）與 `orders`（訂單副本） | 1. 切片試算命中時於 Cloudflare 邊緣 **0ms 直接回傳報價**，並持久化記錄邊緣限流配額<br>2. `worker/proxy.js` 於結帳、調度開印、管理員放行/取消/刪除時同步寫入/更新 D1 副本；當主後端離線時提供 **高可用查單降級備援**<br>3. **不設公開 URL**：僅由 Cloudflare Worker 透過內部 Binding (`env.DB`) 存取，OCI 後端不直接連 D1，亦避免顧客資料外洩風險 |
+| **Cloudflare R2 (`env.R2_STORAGE`)**<br>*(大檔案物件倉庫)* | `models/{hash}.stl`（或 `.3mf`）與 `gcodes/{job_id}.gcode` | 1. 前端 3D 預覽直接由 Worker 從 R2 邊緣串流直出（後端頻寬消耗 = 0）<br>2. **需設 `R2_PUBLIC_DOMAIN`**：因為 OCI 後端運行在 Worker 外部、拿不到 `env.R2_STORAGE` binding，開印派工與後端查快取時必須透過 `${R2_PUBLIC_DOMAIN}/gcodes/{job_id}.gcode` HTTP 下載檔案（上限 100MB） |
 
 ### 5.2 結帳、金流確認與開印完整步驟
 
@@ -197,10 +197,11 @@ job_id = hashlib.sha256(
 - 前端不傳遞金額，後端從 G-code 物理重量權威計算
 - 優惠碼由 `coupons.py` 伺服器端核銷，折抵後保障不低於物流底線，並防重複電話核銷
 
-### 6.6 部署安全
+### 6.6 部署與邊緣端點安全
 - Webhook HMAC-SHA256 簽章驗證
-- 容器 Port 僅綁定 `127.0.0.1`，對外流量一律經 Cloudflare Tunnel
+- 容器 Port 僅綁定 `127.0.0.1`（Prod 後端 `:8000`、Orca `:8001`、Dev 後端 `:18000`），對外流量一律經 Cloudflare Tunnel
 - 正式環境關閉 `/docs` 與 `/openapi.json`
+- Cloudflare Workers（`main` 與 `develop`）皆設 `workers_dev: false` 與 `preview_urls: false`，強制僅能透過自訂網域存取；`develop` 環境額外透過 `worker.js` 注入 `X-Robots-Tag: noindex, nofollow, noarchive` 防止搜尋引擎收錄測試站
 - sudoers 與 systemd unit 採最小權限分離
 
 ### 6.7 安全項目追蹤狀態
@@ -212,37 +213,48 @@ job_id = hashlib.sha256(
 
 ---
 
-## 七、CI/CD 自動化測試與部署流程（GitHub Actions CI + Oracle Cloud A1 + 樹莓派）
+## 七、CI/CD 自動化測試與部署流程（GitHub Actions + Cloudflare Workers + Oracle Cloud A1）
 
 ### 7.0 GitHub Actions 自動化測試與建置驗證 (`ci.yml`)
 
-透過 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)，每次 `push` 或 `pull_request` 至 `main` 分支時，GitHub 雲端 Runner 會平行執行兩大檢查：
-1. **Backend Tests (`pytest`)**：於 Python 3.12 環境執行 `uv sync --locked --all-groups` 與 `uv run pytest -v`，驗證所有單元測試、多模型排盤、G-code 掃描、`.3mf` 解析与 `services/` 領域模組匯入。
-2. **Frontend Build (`vite build`)**：於 Node.js 22 環境執行 `npm ci` 與 `npm run build`，確保 Vue 3 元件與 Worker 程式碼零語法錯誤。
+透過 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)，每次 `push` 至 `main` / `master` / `develop` 或建立 `pull_request` 時，GitHub 雲端 Runner 會平行執行兩大檢查（不執行部署）：
+1. **Backend Smoke & Unit Tests (`Python 3.12`)**：執行 `pip install -r requirements.txt`、`python -m compileall -q app tests` 與 `python -m unittest discover -s tests -v`（以 `MOCK_SLICER=true`、`ENVIRONMENT=development` 驗證切片、`.3mf` 解析、G-code 掃描、排盤與金流邏輯）。
+2. **Frontend Production Build (`Node 22`)**：執行 `npm ci` 與 `npm run build`，確保 Vue 3 元件與 Worker 程式碼零建置錯誤。
 
-### 7.1 Oracle Cloud A1 自動部署（GitHub Actions Self-Hosted Runner）
+### 7.1 Cloudflare Workers 前端雙環境部署 (`deploy-frontend.yml`)
 
-透過 [`.github/workflows/deploy-oci.yml`](../.github/workflows/deploy-oci.yml)，當 `cloudprint-backend/**` 發生變更並推送到 `main` 分支（或於 GitHub 網頁手動觸發 `workflow_dispatch`）時自動執行：
+透過 [`.github/workflows/deploy-frontend.yml`](../.github/workflows/deploy-frontend.yml)，當 `cloudprint-frontend/**` 或該 workflow 本身推送到 `main` / `develop`（或手動觸發 `workflow_dispatch`）時自動執行：
+- 先安裝依賴並執行 `npm run build` 產生 `./dist` 靜態資源，再直接以 `npx --yes wrangler@4` 部署（避免舊版 Wrangler v3 action 相容性問題）。
+- **`main` 分支（`production`）**：執行 `wrangler deploy`，部署至 Worker `cloudprint`（正式 D1 `cloudprint-storage` + 正式 R2 `cloudprint-assets`，指向 `https://api.quantumiceball.com`）。
+- **`develop` 分支（`develop`）**：執行 `wrangler deploy --env develop`，部署至 Worker `cloudprint-develop`（`https://dev.cloudprint.quantumiceball.com`，獨立 dev D1 `cloudprint-storage-dev` + dev R2 `cloudprint-assets-dev`，指向 `https://dev-api.quantumiceball.com`）。
+
+### 7.2 Oracle Cloud A1 自動部署（`deploy-oci.yml` + Self-Hosted Runner）
+
+透過 [`.github/workflows/deploy-oci.yml`](../.github/workflows/deploy-oci.yml)，當 `cloudprint-backend/**` 或該 workflow 本身推送到 `main` / `develop`（或手動觸發 `workflow_dispatch`）時，由 OCI A1 上的 Self-Hosted Runner 依序執行（`concurrency: oci-deploy`）：
 
 ```
-開發者本機 git push (修改 cloudprint-backend/**)
+開發者本機 git push (修改 cloudprint-backend/** 或 deploy-oci.yml)
    ↓
-GitHub Actions 觸發 Deploy to Oracle Cloud (OCI) 工作流
+OCI A1 Self-Hosted Runner 接收任務（主動向外連線，免開 OCI 防火牆 Port）
    ↓
-OCI A1 上的 Self-Hosted Runner 接收任務（主動向外連線，免開 OCI 防火牆 Port）
+依分支鎖定目標目錄與專案前綴：
+  • main    → $HOME/3godc（正式環境，無前綴）
+  • develop → $HOME/3godc-dev（測試環境，prefix=dev-，project=cloudprint-dev）
    ↓
-git fetch origin main && git reset --hard origin/main（同步最新程式碼與 3MF 設定檔）
+以 sudo -n 建立並授權掛載目錄 (10001:10001) + 確保共用網路 `cloudprint-edge` 存在
    ↓
-依部署模式執行 Docker Compose（讀取主機端 `.env` 與選填 `.env.commerce`）：
-  • 預設 (orca-only)：docker compose up -d --build --remove-orphans（僅跑切片 + Tunnel）
-  • 整合模式 (full) ：docker compose --profile full up -d --build --remove-orphans（同時跑主後端 + 切片 + Tunnel）
+依環境執行 Docker Compose：
+  • main（預設依 OCI_DEPLOY_MODE=full）：重建 `cloudprint-backend`、`orca-slicer` 與 `cloudprint-tunnel`，掛入 `cloudprint-edge`
+  • develop：僅啟動 `dev-cloudprint-backend`（預設 `PORT=18000`、`ENVIRONMENT=development`、`REMOTE_SLICER_URL=http://orca-slicer:8000/slice`），
+             透過 `cloudprint-edge` 共用正式機的 `orca-slicer` 與 `cloudprint-tunnel`
    ↓
-自動執行容器內 curl http://localhost:8000/health 驗證健康狀態
+`wait_healthy` 重試最多 10 次（間隔 2 秒）驗證容器內 `/health` 健康檢查
 ```
 
-- **一鍵停用 / 手動切換模式**：可直接在 GitHub 倉庫 **Actions** 頁面點擊 `Disable workflow` 暫停自動更新，或點擊 `Run workflow` 下拉選擇 `orca-only` / `full` 模式即時切換架構。
+- **標準開發推送節奏**：平時於功能分支開發 → 合併進 `develop` 並在 `https://dev.cloudprint.quantumiceball.com` 實測驗收 → 確認無誤後合併進 `main` 發布正式版。
+- **一鍵停用 / 手動切換模式**：可直接在 GitHub 倉庫 **Actions** 頁面點擊 `Disable workflow` 暫停自動更新，或點擊 `Run workflow` 下拉選擇 `target_env`（`auto`/`develop`/`production`）與 `deploy_mode`（`orca-only`/`full`）。
 
-### 7.2 樹莓派自動部署（GitHub Webhook）
+### 7.3 樹莓派自動部署（GitHub Webhook）
 
 ```
 開發者本機 git push

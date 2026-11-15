@@ -44,47 +44,52 @@
 
 | 層次 | 技術 | 說明 |
 |------|------|------|
-| **Frontend** | Vue 3 + Vite + Tailwind CSS v4 + Three.js | SPA，多模型同盤 3D 預覽器、切片路徑預覽（浮動擺放選單與縮放控制）、待機確認頁、即時遙測看板、管理控制台 (`/admin`) |
+| **Frontend** | Vue 3 + Vite + Tailwind CSS v4 + Three.js | SPA，多模型同盤 3D 預覽器、切片路徑預覽（浮動擺放選單、持久化一次性引導 `useOnceHint` 與縮放控制）、待機確認頁、即時遙測看板、管理控制台 (`/admin`) |
 | **Backend API** | Python FastAPI + httpx (PEP 420 領域分層) | 非同步 API、OrcaSlicer 多模型自動排盤 (`--arrange 1`)、Moonraker 多機台控制、動態計價/設定 (`runtime_config`)、可插拔金流/物流、SSE 訂單推播 |
-| **Edge Layer** | Cloudflare Workers + R2 + D1 | 前端託管、API 代理、多檔切片快取、G-code 邊緣同步儲存、訂單 D1 同步與備援 |
-| **Slicer Engine** | Oracle Cloud A1 (ARM64) / Cloud Run + OrcaSlicer CLI | 雲端容器化無頭切片微服務（支援原生 `aarch64` 與 `x86_64`、多檔 `--arrange 1` 與 `profile_id` 參數切換） |
+| **Edge Layer** | Cloudflare Workers + R2 + D1 | 前端託管、API 代理、多檔切片快取、G-code 邊緣同步儲存、訂單 D1 同步與備援（`main`/`develop` 雙環境各自獨立 Worker/D1/R2，停用 `.workers.dev` 與 Preview URLs） |
+| **Slicer Engine** | Oracle Cloud A1 (ARM64) + OrcaSlicer CLI | 雲端容器化無頭切片微服務（支援原生 `aarch64` 與 `x86_64`、多檔 `--arrange 1` 與 `profile_id` 參數切換；`prod` 與 `dev` 共用此引擎） |
 | **3D Printer** | Moonraker REST API (Klipper) | Ender 3 V3 KE 控制、溫度/進度遙測、暫停 (`PAUSE`)/恢復 (`RESUME`)/終止 (`CANCEL_PRINT`)/急停 (`M112`)/韌體重啟 (`FIRMWARE_RESTART`) |
 | **Video Stream** | WebSocket 二進位 JPEG Broadcaster + 快照代理 | 按需拉流、後台懸浮小窗全時監看、顧客 60 秒單次連線 Ticket 防窺探與 OOM 緩衝保護 |
 | **Payment** | 綠界 ECPay AioCheckOut V5（可插拔 Provider）| 線上刷卡（支援後台動態切換 `ecpay` 與免金流 `none` 模式）|
 | **Logistics** | 綠界 7-11 C2C 電子地圖選店 + 賣貨便 | 線上選店彈窗與門市資訊回傳（自動開立託運單規劃中）|
 | **Admin Auth** | `ADMIN_TOKEN` + Cloudflare Zero Trust JWT | 雙軌管理員驗證（適用瀏覽器 `/admin` 單一登入與 CLI API 操作）|
 | **Email** | Resend API（規劃中）| 事件觸發式通知信 |
-| **CI/CD** | GitHub Actions (`ci.yml` + `deploy-oci.yml`) + Webhook | 自動化單元測試、前端建置驗證，以及 Push 自動部署至 Oracle Cloud 與樹莓派 |
+| **CI/CD** | GitHub Actions (`ci.yml` + `deploy-frontend.yml` + `deploy-oci.yml`) | 自動化測試建置驗證、Wrangler v4 Workers 部署與 OCI A1 Self-Hosted Runner 雙環境 (`main` / `develop`) 自動部署 |
 
 ### 網路拓撲與彈性部署模式
 
-系統將「**切片 (Slicer)**」、「**主後端 (Backend)**」與「**印表機橋接 (Touch)**」解耦為三個可自由組合的模組，透過 Docker Compose Profiles 與環境變數支援三種部署拓撲：
+系統將「**切片 (Slicer)**」、「**主後端 (Backend)**」與「**印表機橋接 (Touch)**」解耦為三個可自由組合的模組，透過 Docker Compose Profiles 與環境變數支援三種部署拓撲，並在線上支援 **正式 (`main`) / 開發 (`develop`) 雙環境隔離**：
 
 1. **模式 A（本機全包開發）**：Mac/PC 同時運行 FastAPI 後端、本機 OrcaSlicer CLI，並透過區網直連印表機 Moonraker。
 2. **模式 B（OCI 切片 + RPi 後端與 Touch）**：Oracle Cloud Ampere A1 常駐運行無頭 OrcaSlicer 切片微服務（零冷啟動）；樹莓派 Zero 2W 運行主後端並直連區網印表機。
-3. **模式 C（OCI 雲端中樞全包 + RPi 純 Touch 代理，現行線上架構）**：Oracle Cloud A1 (4 OCPU / 24GB RAM) 以 `docker compose --profile full` 同時運行 `cloudprint-backend` 主後端與 `orca-slicer` 切片微服務（容器內網 `http://orca:8000` 零延遲通訊）；樹莓派僅作為輕量網路橋接器（Cloudflare Tunnel），負責將指令轉發至區網 Moonraker (`:7125`) 與攝影機。
+3. **模式 C（OCI 雲端中樞全包 + RPi 純 Touch 代理，現行線上架構）**：Oracle Cloud A1 (4 OCPU / 24GB RAM) 以 `docker compose --profile full` 同時運行 `cloudprint-backend` 主後端、`orca-slicer` 切片微服務與 `cloudprint-tunnel`（容器內網零延遲通訊）；樹莓派僅作為輕量網路橋接器（Cloudflare Tunnel），負責將指令轉發至區網 Moonraker (`:7125`) 與攝影機。
+4. **雙環境隔離架構（`main` 正式版 vs `develop` 測試版）**：
+   - **Cloudflare 邊緣完全隔離**：`main` 部署為 `cloudprint` Worker（綁定正式 D1 `cloudprint-storage` + 正式 R2 `cloudprint-assets`）；`develop` 部署為 `cloudprint-develop` Worker（綁定測試 D1 `cloudprint-storage-dev` + 測試 R2 `cloudprint-assets-dev`，並由 `worker.js` 自動注入 `X-Robots-Tag: noindex, nofollow, noarchive`）。兩者皆關閉公開 `.workers.dev` 與 Preview URLs。
+   - **OCI A1 共用邊緣網路 (`cloudprint-edge`)**：為了省資源不重複跑切片引擎與 Tunnel，`develop` 在 OCI 上的獨立目錄 (`~/3godc-dev`) 僅啟動 `dev-cloudprint-backend`（`127.0.0.1:18000`、`ENVIRONMENT=development`），透過外部 Docker 網路 `cloudprint-edge` 與正式機共用的 `orca-slicer`（`http://orca-slicer:8000/slice`）及 `cloudprint-tunnel` 互通，再由 Cloudflare Tunnel 依 Hostname 分流至 `cloudprint-backend:8000` 或 `dev-cloudprint-backend:8000`。
 
 ```mermaid
 flowchart TD
     subgraph Client ["用戶端 (Browser)"]
-        User["使用者"]
+        User["使用者 / 開發者"]
         UI["Vue 3 SPA (Three.js 預覽器)"]
     end
 
     subgraph Edge ["邊緣層 (Cloudflare)"]
-        CF_Worker["Cloudflare Workers (前端託管 + 切片路由 + R2/D1 快取)"]
-        R2[("Cloudflare R2 (cloudprint-assets)<br>models/ & gcodes/")]
-        D1[("Cloudflare D1 (cloudprint-db)<br>slice_cache & orders")]
-        CF_Tunnel["Cloudflare Named Tunnels"]
+        CF_Prod["Worker: cloudprint (main)<br>cloudprint.quantumiceball.com"]
+        CF_Dev["Worker: cloudprint-develop (develop)<br>dev.cloudprint.quantumiceball.com"]
+        R2_Prod[("R2: cloudprint-assets<br>D1: cloudprint-storage")]
+        R2_Dev[("R2: cloudprint-assets-dev<br>D1: cloudprint-storage-dev")]
+        CF_Tunnel["Cloudflare Tunnel (cloudprint-tunnel)"]
     end
 
-    subgraph Cloud ["雲端運算 (Oracle Cloud A1 ARM64)"]
-        OCI_Orca["orca-slicer 切片微服務<br>(原生 aarch64 OrcaSlicer + Xvfb)"]
-        OCI_Backend["cloudprint-backend (選配 --profile full)<br>雲端主後端整合模式"]
+    subgraph Cloud ["Oracle Cloud A1 (Docker network: cloudprint-edge)"]
+        OCI_Orca["orca-slicer (:8000 / 127.0.0.1:8001)<br>共用原生 aarch64 切片微服務"]
+        OCI_Backend["cloudprint-backend (:8000 / 127.0.0.1:8000)<br>正式機主後端"]
+        OCI_DevBackend["dev-cloudprint-backend (:8000 / 127.0.0.1:18000)<br>測試機主後端"]
     end
 
     subgraph RPi ["邊緣硬體節點 (Raspberry Pi)"]
-        FastAPI["FastAPI 後端 或 純 Tunnel Bridge"]
+        RPiBridge["Cloudflare Tunnel Bridge"]
     end
 
     subgraph Hardware ["3D 列印硬體 (LAN)"]
@@ -94,28 +99,33 @@ flowchart TD
     end
 
     User --> UI
-    UI --> CF_Worker
-    CF_Worker -.-> D1
-    CF_Worker -.-> R2
-    CF_Worker --> CF_Tunnel
+    UI --> CF_Prod & CF_Dev
+    CF_Prod -.-> R2_Prod
+    CF_Dev -.-> R2_Dev
+    CF_Prod -->|"api.quantumiceball.com"| CF_Tunnel
+    CF_Dev -->|"dev-api.quantumiceball.com"| CF_Tunnel
+    CF_Prod & CF_Dev -->|"orca.quantumiceball.com"| CF_Tunnel
+    CF_Tunnel --> OCI_Backend
+    CF_Tunnel --> OCI_DevBackend
     CF_Tunnel --> OCI_Orca
-    CF_Tunnel -.-> OCI_Backend
-    OCI_Backend -.-> OCI_Orca
-    CF_Tunnel --> FastAPI
-    FastAPI --> Moonraker --> Klipper
+    OCI_Backend & OCI_DevBackend -.->|"http://orca-slicer:8000/slice"| OCI_Orca
+    OCI_Backend --> RPiBridge --> Moonraker --> Klipper
     Webcam -.-> UI
 ```
 
 ### 網域與服務對應表
 
-| 網域 | 服務用途 | 指向目標 | 安全防護機制 |
-| :--- | :--- | :--- | :--- |
-| `https://cloudprint.quantumiceball.com` | Vue 3 前端 SPA + 邊緣路由 (`PUBLIC_FRONTEND_URL`) | Cloudflare Workers Assets | Content-Length 限制、D1 IP 切片配額限流、`/admin` Zero Trust Access |
-| `https://api.quantumiceball.com` | FastAPI 主後端 API (`PUBLIC_BACKEND_URL`) | OCI A1 `http://backend:8000` (Tunnel) | CORS 白名單、`ADMIN_TOKEN` / Zero Trust JWT、`X-Order-Token`、ECPay `CheckMacValue` |
-| `https://orca.quantumiceball.com` | OrcaSlicer 雲端切片微服務 | OCI A1 `http://orca:8000` (Tunnel) | 強制驗證 `Authorization: Bearer <ORCA_API_KEY>` |
-| `https://moonraker.quantumiceball.com` | 家中印表機 Moonraker 橋接 | 樹莓派轉發 `http://192.168.0.156:7125` (Tunnel) | Cloudflare Zero Trust Access (`Service Auth`) + `X-Api-Key` |
-| `https://webcam.quantumiceball.com` | 家中印表機 Webcam 橋接 | 樹莓派轉發 `http://192.168.0.156:8080` (Tunnel) | Cloudflare Zero Trust Access (`Service Auth`) |
-| `https://assets.quantumiceball.com` | R2 公開 CDN | Cloudflare R2 Bucket | 12 碼隨機命定性 `job_id` 雜湊 |
+| 網域 | 環境 | 服務用途 | 指向目標 | 安全防護機制 |
+| :--- | :---: | :--- | :--- | :--- |
+| `https://cloudprint.quantumiceball.com` | Prod | Vue 3 前端 SPA + 邊緣路由 (`PUBLIC_FRONTEND_URL`) | Worker `cloudprint` (`main`) | Content-Length 限制、D1 IP 切片配額限流、`/admin` Zero Trust Access |
+| `https://dev.cloudprint.quantumiceball.com` | Dev | 測試版前端 SPA (`ENVIRONMENT=development`) | Worker `cloudprint-develop` (`develop`) | `X-Robots-Tag: noindex`、獨立 dev D1/R2、停用 `.workers.dev` |
+| `https://api.quantumiceball.com` | Prod | 正式版 FastAPI 主後端 (`PUBLIC_BACKEND_URL`) | OCI `http://cloudprint-backend:8000` (Tunnel) | CORS 白名單、`ADMIN_TOKEN` / Zero Trust JWT、`X-Order-Token`、ECPay `CheckMacValue` |
+| `https://dev-api.quantumiceball.com` | Dev | 測試版 FastAPI 主後端 | OCI `http://dev-cloudprint-backend:8000` (Tunnel) | 同上，`cloudprint-edge` 內網轉發至 dev 容器 |
+| `https://orca.quantumiceball.com` | 共用 | OrcaSlicer 雲端切片微服務 | OCI `http://orca-slicer:8000` (Tunnel) | 強制驗證 `Authorization: Bearer <ORCA_API_KEY>` |
+| `https://moonraker.quantumiceball.com` | 硬體 | 家中印表機 Moonraker 橋接 | 樹莓派轉發 `http://192.168.0.156:7125` (Tunnel) | Cloudflare Zero Trust Access (`Service Auth`) + `X-Api-Key` |
+| `https://webcam.quantumiceball.com` | 硬體 | 家中印表機 Webcam 橋接 | 樹莓派轉發 `http://192.168.0.156:8080` (Tunnel) | Cloudflare Zero Trust Access (`Service Auth`) |
+| `https://assets.quantumiceball.com` | Prod | 正式版 R2 公開網址（供 OCI 後端抓 G-code） | R2 `cloudprint-assets` | 12 碼隨機命定性 `job_id` 雜湊 |
+| `https://dev-assets.quantumiceball.com` | Dev | 測試版 R2 公開網址（供 OCI Dev 後端抓 G-code） | R2 `cloudprint-assets-dev` | 12 碼隨機命定性 `job_id` 雜湊 |
 
 ---
 
@@ -474,7 +484,8 @@ erDiagram
 - [ ] 綠界自動建立 7-11 C2C 物流託運單／寄件代碼 API
 
 ### Phase 5：通知、外網部署與上線營運
-- [x] OCI Ampere A1 (`--profile full`) + Cloudflare Workers/R2/D1 線上雲端架構部署
+- [x] OCI Ampere A1 (`--profile full`) + Cloudflare Workers/R2/D1 線上雲端架構部署（停用公開 `.workers.dev` 與 Preview URLs）
+- [x] `main`（正式）/ `develop`（測試）雙環境隔離與自動化部署（`deploy-frontend.yml` + `deploy-oci.yml` 經 `cloudprint-edge` 共用 `orca-slicer` 與 Tunnel）
 - [x] GitHub Actions 自動化測試與前端建置驗證流水線 (`ci.yml`)
 - [ ] Resend Email 通知自動化
 

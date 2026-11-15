@@ -68,7 +68,8 @@ cloudprint-frontend/src/
 │   ├── useStlViewer.js         ✅ Three.js STL 渲染器
 │   ├── useGcodeViewer.js       ✅ G-code 路徑渲染（逐層、支撐、播放）
 │   ├── useSliceEstimate.js     ✅ 切片 API + 前端快取
-│   └── usePrinterTelemetry.js  ✅ SSE 遙測（指數退避重連）
+│   ├── usePrinterTelemetry.js  ✅ SSE 遙測（指數退避重連）
+│   └── useOnceHint.js          ✅ 持久化一次性引導提示狀態（localStorage）
 │
 ├── components/
 │   ├── StlDropzone.vue         ✅ 拖曳上傳
@@ -370,5 +371,22 @@ cloudprint-frontend/src/
 
 ---
 
-*最後更新：2026-11-15*
+## 十一、雙環境隔離架構 (Production / Develop)、Workers CI/CD 與 OCI 共用邊緣網路（2026-11-16）
+
+### 1. Cloudflare Workers 雙環境隔離與安全收斂 ([`wrangler.json`](../cloudprint-frontend/wrangler.json), [`worker.js`](../cloudprint-frontend/worker.js), [`deploy-frontend.yml`](../.github/workflows/deploy-frontend.yml))
+- **雙環境完全隔離**：新增 `env.develop` 部署目標 `cloudprint-develop`（自訂網域 `dev.cloudprint.quantumiceball.com`），綁定獨立測試資料庫 `cloudprint-storage-dev`（D1）與物件儲存 `cloudprint-assets-dev`（R2），對接 `https://dev-api.quantumiceball.com` 與 `https://dev-assets.quantumiceball.com`，並與正式環境共用 `https://orca.quantumiceball.com/slice`。
+- **端點與搜尋防護**：`production` 與 `develop` 皆設定 `workers_dev: false` 與 `preview_urls: false` 關閉預設公開網址；`worker.js` 在 `ENVIRONMENT === 'development'` 時自動注入 `X-Robots-Tag: noindex, nofollow, noarchive` 標頭防止搜尋引擎收錄測試站。
+- **前端自動化部署**：新增 [`.github/workflows/deploy-frontend.yml`](../.github/workflows/deploy-frontend.yml)，改以 `npx --yes wrangler@4` 直接建置並依分支自動發布 `cloudprint`（`main`）或 `cloudprint-develop`（`develop`）。
+
+### 2. OCI 輕量 Dev 容器與共用邊緣網路 (`cloudprint-edge`) ([`docker-compose.yml`](../cloudprint-backend/docker-compose.yml), [`deploy-oci.yml`](../.github/workflows/deploy-oci.yml))
+- **外部共用網路 `cloudprint-edge`**：`docker-compose.yml` 導入外部網路 `cloudprint-edge` 與動態 `CONTAINER_PREFIX`，讓正式機既有的 `orca-slicer` 與 `cloudprint-tunnel` 能同時橋接測試後端 `dev-cloudprint-backend`。
+- **Develop 分支單容器後端部署**：`deploy-oci.yml` 支援 `develop` 部署至 `$HOME/3godc-dev`（`project=cloudprint-dev`、`prefix=dev-`），僅啟動 `dev-cloudprint-backend`（預設 `PORT=18000` 綁定 `127.0.0.1:18000`、預設 `ENVIRONMENT=development`、`REMOTE_SLICER_URL=http://orca-slicer:8000/slice`），避免在 OCI 上重複建置與運行大型切片引擎。
+- **權限與健康檢查強化**：修正 runner 建立 `data/profiles` 時因 `data` 已由 UID `10001` 擁有而觸發 `Permission denied` 的問題（改先以 `sudo -n` 建立並授權目錄），並為 `Verify service health` 加入重試機制 (`wait_healthy`)。
+
+### 3. 前端一次性引導提示持久化 ([`useOnceHint.js`](../cloudprint-frontend/src/composables/useOnceHint.js), [`HomeView.vue`](../cloudprint-frontend/src/views/HomeView.vue))
+- 新增 `useOnceHint` composable 以 `localStorage` 持久化首次切片擺放引導提示狀態，關閉或互動過一次後跨重新整理不再重複跳出。
+
+---
+
+*最後更新：2026-11-16*
 *CloudPrint Project — Development Changelog & Security Audit Tracker*
