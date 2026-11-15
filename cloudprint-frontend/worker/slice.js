@@ -324,34 +324,32 @@ export async function handleSliceEstimate(request, env, ctx) {
     const shippingCost = livePrice.shippingCost
     const totalPrice = livePrice.totalPrice
 
-    // 背景非同步抓取 G-code 存入 R2
+    // 同步將切片產出的 G-code 存入 R2 後再回傳，確保前端收到 job_id 後立即請求 /api/v1/gcode/:jobId 時必定命中 R2
     if (env.R2_STORAGE && remoteJobId) {
-      runBackground(ctx, async () => {
-        try {
-          const baseSlicer = env.REMOTE_SLICER_URL.replace(/\/slice\/?$/, '')
-          const downloadHeaders = env.ORCA_API_KEY ? { Authorization: `Bearer ${env.ORCA_API_KEY}` } : {}
-          const gcodeResp = await fetch(`${baseSlicer}/download/${remoteJobId}`, { headers: downloadHeaders })
-          if (gcodeResp.ok) {
-            await env.R2_STORAGE.put(`gcodes/${jobId}.gcode`, gcodeResp.body, {
-              httpMetadata: { contentType: 'text/plain; charset=utf-8' },
-              customMetadata: {
-                weightG: String(weightG),
-                timeSec: String(timeSec),
-                timeHuman,
-                materialCost: String(materialCost),
-                shippingCost: String(shippingCost),
-                totalPrice: String(totalPrice),
-                nozzleTarget: String(nozzleTarget),
-                bedTarget: String(bedTarget),
-                remoteJobId,
-              },
-            })
-            console.log(`[R2] G-code ${jobId}.gcode 成功存入 R2`)
-          }
-        } catch (err) {
-          console.warn('[R2 Gcode Save Error]:', err)
+      try {
+        const baseSlicer = env.REMOTE_SLICER_URL.replace(/\/slice\/?$/, '')
+        const downloadHeaders = env.ORCA_API_KEY ? { Authorization: `Bearer ${env.ORCA_API_KEY}` } : {}
+        const gcodeResp = await fetch(`${baseSlicer}/download/${remoteJobId}`, { headers: downloadHeaders })
+        if (gcodeResp.ok) {
+          await env.R2_STORAGE.put(`gcodes/${jobId}.gcode`, gcodeResp.body, {
+            httpMetadata: { contentType: 'text/plain; charset=utf-8' },
+            customMetadata: {
+              weightG: String(weightG),
+              timeSec: String(timeSec),
+              timeHuman,
+              materialCost: String(materialCost),
+              shippingCost: String(shippingCost),
+              totalPrice: String(totalPrice),
+              nozzleTarget: String(nozzleTarget),
+              bedTarget: String(bedTarget),
+              remoteJobId,
+            },
+          })
+          console.log(`[R2] G-code ${jobId}.gcode 成功存入 R2`)
         }
-      })
+      } catch (err) {
+        console.warn('[R2 Gcode Save Error]:', err)
+      }
     }
 
     // 背景非同步將切片數據存入 Cloudflare D1

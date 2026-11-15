@@ -33,25 +33,11 @@ self.onmessage = async (event) => {
 }
 
 async function fetchText(url) {
-  const delays = [0, 500, 1100, 2000]
-  let lastStatus = 0
-  for (let attempt = 0; attempt < delays.length; attempt++) {
-    if (delays[attempt] > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delays[attempt]))
-    }
-    const targetUrl =
-      attempt === 0 ? url : `${url}${url.includes('?') ? '&' : '?'}_retry=${attempt}`
-    const resp = await fetch(targetUrl, { cache: attempt === 0 ? 'default' : 'no-store' })
-    if (resp.ok) {
-      return resp.text()
-    }
-    lastStatus = resp.status
-    // 若非 404 / 5xx 暫時性狀態則不重試
-    if (resp.status !== 404 && resp.status < 500) {
-      break
-    }
+  const resp = await fetch(url)
+  if (!resp.ok) {
+    throw new Error(resp.status === 404 ? '找不到切片檔案，請重新上傳' : '切片檔案下載失敗，請稍後再試')
   }
-  throw new Error(lastStatus === 404 ? '找不到切片檔案，請重新上傳' : '切片檔案下載失敗，請稍後再試')
+  return resp.text()
 }
 
 function parseGcode(text, [cx, cy]) {

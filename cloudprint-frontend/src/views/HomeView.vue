@@ -47,19 +47,13 @@ const orientationMenuOpen = ref(false)
 const hasShownOrientationTip = ref(false)
 const showOrientationTip = ref(false)
 const jobId = computed(() => result.value?.job_id || '')
-const remoteJobId = computed(() => result.value?.remote_job_id || '')
 const gcodeState = computed(() => {
   if (gcodeReady.value) return 'ready'
   if (error.value || gcodeError.value) return 'failed'
   return 'pending' // 切片中或 G-code 載入中
 })
 const tabs = computed(() => [
-  {
-    key: 'gcode',
-    label: '切片預覽',
-    disabled: !jobId.value && !gcodeReady.value,
-    hint: loading.value ? '切片中…' : !gcodeReady.value && jobId.value ? '載入中…' : '',
-  },
+  { key: 'gcode', label: '切片預覽', disabled: !gcodeReady.value, hint: gcodeState.value === 'pending' ? '切片中…' : '' },
   { key: 'model', label: '模型預覽', disabled: false, hint: '' },
 ])
 const { estimate, loading, result, error, errorInfo, reset, hasCache } = useSliceEstimate()
@@ -120,8 +114,10 @@ function triggerSliceEstimate() {
 
   // 1. 若前端已有此 (files, scale, orientation) 組合的快取，立即套用，不等待防抖
   if (hasCache(expandedFiles.value, scalePercent.value, orientation.value)) {
-    userPickedTab.value = false
     estimate(expandedFiles.value, scalePercent.value, orientation.value)
+    if (gcodeReady.value && !userPickedTab.value) {
+      previewTab.value = 'gcode'
+    }
     return
   }
 
@@ -133,23 +129,11 @@ function triggerSliceEstimate() {
   }, SLICE_DEBOUNCE_MS)
 }
 
-watch([jobId, remoteJobId], ([newId, newRemoteId], [oldId]) => {
-  if (!newId) return
-  if (!hasShownOrientationTip.value) {
-    hasShownOrientationTip.value = true
-    showOrientationTip.value = true
-  }
-  if (gcodePreviewRef.value?.isJobLoaded(newId)) {
-    gcodeReady.value = true
-    gcodeError.value = ''
-    if (!userPickedTab.value) previewTab.value = 'gcode'
-    return
-  }
-  if (newId !== oldId) {
+watch(jobId, (newId, oldId) => {
+  if (newId && newId !== oldId) {
     gcodeReady.value = false
     gcodeError.value = ''
   }
-  gcodePreviewRef.value?.ensureLoaded(newId, newRemoteId)
 })
 
 // 拉動縮放拉桿時：3D 模型預覽即時縮放，若命中本機快取則即時更新報價，未命中則等放開滑鼠 (@change) 才送出切片
@@ -224,15 +208,15 @@ function selectTab(tab) {
   if (tab.disabled) return
   userPickedTab.value = true
   previewTab.value = tab.key
-  if (tab.key === 'gcode' && jobId.value && !gcodeReady.value) {
-    gcodeError.value = ''
-    gcodePreviewRef.value?.ensureLoaded(jobId.value, remoteJobId.value)
-  }
 }
 
 function onGcodeLoaded() {
   gcodeReady.value = true
   gcodeError.value = ''
+  if (!hasShownOrientationTip.value) {
+    hasShownOrientationTip.value = true
+    showOrientationTip.value = true
+  }
   // 使用者已手動切過分頁就不強制跳轉
   if (!userPickedTab.value) previewTab.value = 'gcode'
 }
@@ -496,7 +480,6 @@ function onReset() {
               v-show="previewTab === 'gcode'"
               :active="previewTab === 'gcode'"
               :job-id="jobId"
-              :remote-job-id="remoteJobId"
               @loaded="onGcodeLoaded"
               @error="onGcodeError"
             />
