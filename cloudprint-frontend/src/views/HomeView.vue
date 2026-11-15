@@ -7,6 +7,7 @@ import GcodePreview from '../components/GcodePreview.vue'
 import PriceCard from '../components/PriceCard.vue'
 import { useSliceEstimate } from '../composables/useSliceEstimate.js'
 import { loadSiteConfig, siteMeta, slicerConfig } from '../composables/useSiteConfig.js'
+import { useOnceHint } from '../composables/useOnceHint.js'
 
 onMounted(() => {
   loadSiteConfig()
@@ -44,8 +45,11 @@ const stlPreviewRef = ref(null)
 const gcodePreviewRef = ref(null)
 const orientationDropdownRef = ref(null)
 const orientationMenuOpen = ref(false)
-const hasShownOrientationTip = ref(false)
-const showOrientationTip = ref(false)
+const {
+  visible: showOrientationTip,
+  showIfFirst: showOrientationTipOnce,
+  dismiss: dismissOrientationTip,
+} = useOnceHint('slice_orientation')
 const jobId = computed(() => result.value?.job_id || '')
 const gcodeState = computed(() => {
   if (gcodeReady.value) return 'ready'
@@ -155,24 +159,20 @@ function onScaleInput() {
 
 function selectOrientation(idx) {
   orientationMenuOpen.value = false
-  showOrientationTip.value = false
+  dismissOrientationTip()
   if (orientationIndex.value === idx) return
   orientationIndex.value = idx
   triggerSliceEstimate()
 }
 
 function toggleOrientationMenu() {
-  showOrientationTip.value = false
+  dismissOrientationTip()
   orientationMenuOpen.value = !orientationMenuOpen.value
 }
 
 function openOrientationFromTip() {
-  showOrientationTip.value = false
+  dismissOrientationTip()
   orientationMenuOpen.value = true
-}
-
-function dismissOrientationTip() {
-  showOrientationTip.value = false
 }
 
 function onResetActiveCamera() {
@@ -213,10 +213,7 @@ function selectTab(tab) {
 function onGcodeLoaded() {
   gcodeReady.value = true
   gcodeError.value = ''
-  if (!hasShownOrientationTip.value) {
-    hasShownOrientationTip.value = true
-    showOrientationTip.value = true
-  }
+  showOrientationTipOnce()
   // 使用者已手動切過分頁就不強制跳轉
   if (!userPickedTab.value) previewTab.value = 'gcode'
 }
@@ -257,7 +254,6 @@ function onFilesSelected(files) {
   scalePercent.value = 100
   orientationIndex.value = 0 // 預設使用原始設計朝向
   orientationMenuOpen.value = false
-  hasShownOrientationTip.value = false
   showOrientationTip.value = false
   resetPreview()
   reset()
@@ -348,7 +344,6 @@ function onReset() {
   scalePercent.value = 100
   orientationIndex.value = 0
   orientationMenuOpen.value = false
-  hasShownOrientationTip.value = false
   showOrientationTip.value = false
   resetPreview()
   reset()
