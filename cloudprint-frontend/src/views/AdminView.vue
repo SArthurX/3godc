@@ -33,6 +33,9 @@ const profiles = ref([])
 const activeProfileId = ref('')
 const profilesLoading = ref(false)
 const switchingProfileId = ref('')
+const uploadingProfile = ref(false)
+const deletingProfileId = ref('')
+const profileUploadError = ref('')
 const savingConfig = ref(false)
 
 let refreshTimer = null
@@ -63,7 +66,7 @@ const displayMachineName = computed(
   () =>
     systemConfig.value?.site?.printer_display_name ||
     systemConfig.value?.active_profile?.machine_name ||
-    'Ender 3 V3 KE'
+    '雲端 3D 列印機台'
 )
 
 const activeProfile = computed(
@@ -344,6 +347,72 @@ async function activateProfile(profileId) {
     await Promise.all([fetchConfig(), loadSiteConfig(true)])
   } finally {
     switchingProfileId.value = ''
+  }
+}
+
+async function uploadProfile({ file, profileId, setActive }) {
+  if (!file) return
+  uploadingProfile.value = true
+  profileUploadError.value = ''
+  try {
+    const formData = new FormData()
+    formData.append('file', file)
+    if (profileId) {
+      formData.append('profile_id', profileId)
+    }
+    formData.append('set_active', setActive ? 'true' : 'false')
+
+    const resp = await fetch('/api/v1/admin/slicer/profiles', {
+      method: 'POST',
+      headers: buildHeaders(),
+      body: formData,
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      const msg = typeof data.detail === 'string' ? data.detail : data.detail?.detail || '上傳 3MF 設定檔失敗'
+      profileUploadError.value = msg
+      showBanner(msg, true)
+      return
+    }
+    profiles.value = data.profiles || profiles.value
+    if (data.active_profile_id !== undefined) {
+      activeProfileId.value = data.active_profile_id || ''
+    }
+    const baseMsg = data.message || `已上傳 ${data.profile?.profile_id || ''}.3mf`
+    const finalMsg = data.orca_sync_warning ? `${baseMsg}（注意：${data.orca_sync_warning}）` : baseMsg
+    showBanner(finalMsg, Boolean(data.orca_sync_warning))
+    await Promise.all([fetchConfig(), loadSiteConfig(true)])
+  } catch (err) {
+    const msg = `上傳時發生連線錯誤：${err?.message || '請稍後重試'}`
+    profileUploadError.value = msg
+    showBanner(msg, true)
+  } finally {
+    uploadingProfile.value = false
+  }
+}
+
+async function deleteProfile(profileId) {
+  deletingProfileId.value = profileId
+  try {
+    const resp = await fetch(`/api/v1/admin/slicer/profiles/${encodeURIComponent(profileId)}`, {
+      method: 'DELETE',
+      headers: buildHeaders(),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '刪除 3MF 設定檔失敗', true)
+      return
+    }
+    profiles.value = data.profiles || profiles.value
+    if (data.active_profile_id !== undefined) {
+      activeProfileId.value = data.active_profile_id || ''
+    }
+    const baseMsg = data.message || `已刪除 ${profileId}.3mf`
+    const finalMsg = data.orca_sync_warning ? `${baseMsg}（注意：${data.orca_sync_warning}）` : baseMsg
+    showBanner(finalMsg, Boolean(data.orca_sync_warning))
+    await Promise.all([fetchConfig(), loadSiteConfig(true)])
+  } finally {
+    deletingProfileId.value = ''
   }
 }
 
@@ -812,8 +881,13 @@ onUnmounted(() => {
         :active-profile-id="activeProfileId"
         :loading="profilesLoading"
         :switching-id="switchingProfileId"
+        :uploading="uploadingProfile"
+        :deleting-id="deletingProfileId"
+        :upload-error="profileUploadError"
         :orders="orders"
         @activate="activateProfile"
+        @upload="uploadProfile"
+        @delete="deleteProfile"
         @refresh="fetchProfiles"
       />
 

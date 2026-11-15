@@ -754,15 +754,15 @@ onUnmounted(() => {
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">列印材質：</span>
-                <span class="ml-1 text-charcoal font-medium">{{ orderData?.item?.material || `${slicerConfig.filamentType} · ${slicerConfig.filamentName}` }}</span>
+                <span class="ml-1 text-charcoal font-medium">{{ orderData?.item?.material || (slicerConfig.filamentType && slicerConfig.filamentName ? `${slicerConfig.filamentType} · ${slicerConfig.filamentName}` : slicerConfig.filamentName || '—') }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">精細度：</span>
-                <span class="ml-1">{{ orderData?.item?.layerHeight || `${slicerConfig.layerHeight}mm 標準層高` }}</span>
+                <span class="ml-1">{{ orderData?.item?.layerHeight || (slicerConfig.layerHeight ? `${slicerConfig.layerHeight}mm 標準層高` : '—') }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">內部結構：</span>
-                <span class="ml-1">{{ orderData?.item?.infill || `${slicerConfig.infillDensity} 幾何填充` }}</span>
+                <span class="ml-1">{{ orderData?.item?.infill || (slicerConfig.infillDensity ? `${slicerConfig.infillDensity} 幾何填充` : '—') }}</span>
               </div>
               <div class="pt-2 border-t border-clay/40 flex justify-between text-[11px] text-warm-gray">
                 <span>模型淨重：{{ orderData?.item?.weight || '68 g' }}</span>

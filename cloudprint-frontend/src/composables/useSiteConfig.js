@@ -9,33 +9,34 @@ export const pricingInfo = reactive({
   myshipShippingFee: 38,
   myshipCraftFee: 20,
   freeShippingThreshold: 0, // 滿額免運門檻 (0 = 不啟用)
-  material: 'PLA 工藝線材',
+  material: '',
 })
 
-// ── 聯絡資訊 ──
+// ── 聯絡資訊（由後端 /api/v1/site-config 動態同步） ──
 export const contactInfo = reactive({
   email: import.meta.env.VITE_CONTACT_EMAIL || '',
   phone: import.meta.env.VITE_CONTACT_PHONE || '',
-  hours: '週一至週五 10:00 – 18:00',
-  location: '台灣・台北市',
+  hours: '',
+  location: '',
 })
 
 // ── 當前啟用 3MF 切片機台與材質規格 ──
 export const slicerConfig = reactive({
+  configured: false,
   activeProfileId: '',
   configHash: '',
-  machineName: 'Creality Ender-3 V3 KE',
+  machineName: '',
   processName: '',
-  filamentName: 'PLA 工藝線材',
-  filamentType: 'PLA',
+  filamentName: '',
+  filamentType: '',
   filamentColor: '',
   filamentVendor: '',
-  layerHeight: 0.2,
-  infillDensity: '15%',
-  nozzleDiameter: 0.4,
-  nozzleTarget: 215,
-  bedTarget: 60,
-  buildVolume: { x: 220, y: 220, z: 240 },
+  layerHeight: null,
+  infillDensity: '',
+  nozzleDiameter: null,
+  nozzleTarget: null,
+  bedTarget: null,
+  buildVolume: null,
 })
 
 // ── 攝影機方向 ──
@@ -119,30 +120,56 @@ export function applySiteConfigPayload(data) {
 
   if (data.slicer && typeof data.slicer === 'object') {
     const s = data.slicer
-    if (s.active_profile_id !== undefined) slicerConfig.activeProfileId = s.active_profile_id || ''
-    if (s.config_hash !== undefined) slicerConfig.configHash = s.config_hash || ''
-    if (s.machine_name) slicerConfig.machineName = s.machine_name
-    if (s.process_name !== undefined) slicerConfig.processName = s.process_name || ''
+    slicerConfig.configured = Boolean(s.configured)
+    slicerConfig.activeProfileId = s.active_profile_id || ''
+    slicerConfig.configHash = s.config_hash || ''
+    slicerConfig.machineName = s.machine_name || ''
+    slicerConfig.processName = s.process_name || ''
+    slicerConfig.filamentName = s.filament_name || ''
+    slicerConfig.filamentType = s.filament_type || ''
+    slicerConfig.filamentColor = s.filament_color || ''
+    slicerConfig.filamentVendor = s.filament_vendor || ''
+
     if (s.filament_name) {
-      slicerConfig.filamentName = s.filament_name
       pricingInfo.material = s.filament_type && !s.filament_name.includes(s.filament_type)
         ? `${s.filament_type} · ${s.filament_name}`
         : s.filament_name
+    } else if (s.filament_type) {
+      pricingInfo.material = s.filament_type
+    } else {
+      pricingInfo.material = ''
     }
-    if (s.filament_type) slicerConfig.filamentType = s.filament_type
-    if (s.filament_color !== undefined) slicerConfig.filamentColor = s.filament_color || ''
-    if (s.filament_vendor !== undefined) slicerConfig.filamentVendor = s.filament_vendor || ''
-    if (Number.isFinite(Number(s.layer_height))) slicerConfig.layerHeight = Number(s.layer_height)
-    if (s.infill_density) slicerConfig.infillDensity = String(s.infill_density)
-    if (Number.isFinite(Number(s.nozzle_diameter))) slicerConfig.nozzleDiameter = Number(s.nozzle_diameter)
-    if (Number.isFinite(Number(s.nozzle_target))) slicerConfig.nozzleTarget = Number(s.nozzle_target)
-    if (Number.isFinite(Number(s.bed_target))) slicerConfig.bedTarget = Number(s.bed_target)
-    if (s.build_volume && Number.isFinite(Number(s.build_volume.x))) {
+
+    slicerConfig.layerHeight = Number.isFinite(Number(s.layer_height)) && s.layer_height !== null
+      ? Number(s.layer_height)
+      : null
+    slicerConfig.infillDensity = s.infill_density ? String(s.infill_density) : ''
+    slicerConfig.nozzleDiameter = Number.isFinite(Number(s.nozzle_diameter)) && s.nozzle_diameter !== null
+      ? Number(s.nozzle_diameter)
+      : null
+    slicerConfig.nozzleTarget = Number.isFinite(Number(s.nozzle_target)) && s.nozzle_target !== null
+      ? Number(s.nozzle_target)
+      : null
+    slicerConfig.bedTarget = Number.isFinite(Number(s.bed_target)) && s.bed_target !== null
+      ? Number(s.bed_target)
+      : null
+
+    if (
+      s.build_volume &&
+      Number.isFinite(Number(s.build_volume.x)) &&
+      Number.isFinite(Number(s.build_volume.y)) &&
+      Number.isFinite(Number(s.build_volume.z)) &&
+      Number(s.build_volume.x) > 0 &&
+      Number(s.build_volume.y) > 0 &&
+      Number(s.build_volume.z) > 0
+    ) {
       slicerConfig.buildVolume = {
-        x: Number(s.build_volume.x) || 220,
-        y: Number(s.build_volume.y) || 220,
-        z: Number(s.build_volume.z) || 240,
+        x: Number(s.build_volume.x),
+        y: Number(s.build_volume.y),
+        z: Number(s.build_volume.z),
       }
+    } else {
+      slicerConfig.buildVolume = null
     }
   }
 

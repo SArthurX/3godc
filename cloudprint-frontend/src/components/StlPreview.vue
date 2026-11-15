@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, toRef, onMounted, onUnmounted, watch } from 'vue'
 import { useStlViewer } from '../composables/useStlViewer.js'
 
 const props = defineProps({
@@ -25,6 +25,11 @@ const props = defineProps({
   slicing: {
     type: Boolean,
     default: false,
+  },
+  // 來自啟用 3MF 設定檔的成型範圍 { x, y, z }
+  buildVolume: {
+    type: Object,
+    default: null,
   },
 })
 const emit = defineEmits(['dimensions'])
@@ -61,7 +66,7 @@ const {
   isOversize,
   resetCamera,
   cleanup,
-} = useStlViewer()
+} = useStlViewer(toRef(props, 'buildVolume'))
 
 defineExpose({
   resetCamera,
@@ -228,7 +233,9 @@ onUnmounted(() => {
             clip-rule="evenodd"
           />
         </svg>
-        <span class="font-medium">尺寸超出成型範圍 (最大 220 × 220 × 240 mm)</span>
+        <span class="font-medium">
+          尺寸超出成型範圍<template v-if="buildVolume"> (最大 {{ buildVolume.x }} × {{ buildVolume.y }} × {{ buildVolume.z }} mm)</template>
+        </span>
       </div>
     </div>
 

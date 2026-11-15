@@ -51,7 +51,7 @@ const effectiveMirrorHorizontal = computed(() =>
   typeof props.mirrorHorizontal === 'boolean' ? props.mirrorHorizontal : cameraConfig.mirrorHorizontal
 )
 const effectiveMachineLabel = computed(
-  () => props.machineLabel || slicerConfig.machineName || 'Ender-3 V3 KE'
+  () => props.machineLabel || slicerConfig.machineName || '雲端 3D 列印機台'
 )
 const videoTransformClass = computed(() => [
   streamStatus.value === 'live' ? 'opacity-100' : 'opacity-0',

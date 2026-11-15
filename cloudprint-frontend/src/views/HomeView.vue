@@ -89,8 +89,8 @@ const orientationIndex = ref(0)
 const orientation = computed(() => ORIENTATION_OPTIONS[orientationIndex.value]?.value || 'original')
 const currentOrientationOption = computed(() => ORIENTATION_OPTIONS[orientationIndex.value] || ORIENTATION_OPTIONS[0])
 
-// 成型範圍 (mm)，同步後端當前啟用 3MF 設定檔內嵌成型尺寸
-const buildVolume = computed(() => slicerConfig.buildVolume || { x: 220, y: 220, z: 240 })
+// 成型範圍 (mm)，同步後端當前啟用 3MF 設定檔內嵌成型尺寸（未啟用時為 null）
+const buildVolume = computed(() => slicerConfig.buildVolume || null)
 const SLICE_DEBOUNCE_MS = 600
 const baseDims = ref(null)
 const SCALE_MIN = 10
@@ -100,11 +100,11 @@ const SCALE_MAX = 200
 const fitScale = computed(() => {
   const d = baseDims.value
   const v = buildVolume.value
-  if (!d) return 100
+  if (!d || !v || !(v.x > 0) || !(v.y > 0) || !(v.z > 0)) return 100
   const ratios = [v.x / d.x, v.y / d.y, v.z / d.z].filter(Number.isFinite)
   return Math.max(SCALE_MIN, Math.min(SCALE_MAX, Math.floor(Math.min(...ratios) * 99)))
 })
-const scaledOversize = computed(() => !!baseDims.value && scalePercent.value > fitScale.value)
+const scaledOversize = computed(() => !!baseDims.value && !!buildVolume.value && scalePercent.value > fitScale.value)
 
 let sliceTimer = null
 function onBaseDimensions(dims) {
@@ -373,16 +373,28 @@ function onReset() {
             <span>{{ siteMeta.announcement }}</span>
           </div>
           <div class="mt-4 inline-flex flex-wrap items-center justify-center lg:justify-start gap-2 text-[11px] text-warm-gray">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-linen border border-clay/70">
+            <span
+              v-if="slicerConfig.configured && (slicerConfig.filamentType || slicerConfig.filamentName)"
+              class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-linen border border-clay/70"
+            >
               <span
                 v-if="slicerConfig.filamentColor"
                 class="w-2.5 h-2.5 rounded-full border border-charcoal/20"
                 :style="{ backgroundColor: slicerConfig.filamentColor }"
               ></span>
-              目前線材：{{ slicerConfig.filamentType }}（{{ slicerConfig.filamentName }}）
+              目前線材：{{ slicerConfig.filamentType }}<template v-if="slicerConfig.filamentName">（{{ slicerConfig.filamentName }}）</template>
             </span>
-            <span class="px-2.5 py-1 rounded-full bg-linen border border-clay/70 font-mono">
+            <span
+              v-if="slicerConfig.configured && buildVolume"
+              class="px-2.5 py-1 rounded-full bg-linen border border-clay/70 font-mono"
+            >
               {{ buildVolume.x }}×{{ buildVolume.y }}×{{ buildVolume.z }}mm
+            </span>
+            <span
+              v-if="!slicerConfig.configured"
+              class="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-900"
+            >
+              尚未啟用 3MF 設定檔（請由管理後台上傳並啟用）
             </span>
           </div>
         </div>
@@ -468,6 +480,7 @@ function onReset() {
               :files="expandedFiles"
               :scale="scalePercent"
               :slicing="loading"
+              :build-volume="buildVolume"
               @dimensions="onBaseDimensions"
             />
             <GcodePreview

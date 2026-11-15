@@ -7,7 +7,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js'
  * Three.js STL Viewer Composable
  * CloudPrint — Japanese Atelier & Ceramic Craft Design System
  */
-export function useStlViewer() {
+export function useStlViewer(buildVolumeRef = null) {
   // 原始（100%）尺寸與目前縮放比例；dimensions 為縮放後尺寸
   const baseDimensions = ref({ x: 0, y: 0, z: 0 })
   const scalePercent = ref(100)
@@ -21,9 +21,11 @@ export function useStlViewer() {
     }
   })
 
-  // Ender 3 V3 KE build plate limits: 220 × 220 × 240 mm
+  // 依據目前啟用 3MF 設定檔之成型體積判定是否超限（未設定時不觸發誤報）
   const isOversize = computed(() => {
-    return dimensions.value.x > 220 || dimensions.value.y > 220 || dimensions.value.z > 240
+    const limit = buildVolumeRef?.value
+    if (!limit || !(limit.x > 0) || !(limit.y > 0) || !(limit.z > 0)) return false
+    return dimensions.value.x > limit.x || dimensions.value.y > limit.y || dimensions.value.z > limit.z
   })
 
   let scene = null
@@ -152,10 +154,13 @@ export function useStlViewer() {
     bottomLight.position.set(40, -220, 40)
     scene.add(bottomLight)
 
-    // ── Grid Floor (Build Plate 220 × 220 mm) ──────
+    // ── Grid Floor (同步啟用 3MF 熱床跨距) ──────
     // Center line: stone #C4B8A9, grid lines: clay #E0D5C8
     // 微微下移 0.1mm 避免與模型底面 (y=0) 發生 Z-fighting 閃爍
-    gridHelper = new THREE.GridHelper(220, 22, 0xC4B8A9, 0xE0D5C8)
+    const limit = buildVolumeRef?.value
+    const plateSize = Math.max(limit?.x || 220, limit?.y || 220)
+    const divisions = Math.max(10, Math.round(plateSize / 10))
+    gridHelper = new THREE.GridHelper(plateSize, divisions, 0xC4B8A9, 0xE0D5C8)
     gridHelper.position.y = -0.1
     scene.add(gridHelper)
 

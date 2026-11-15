@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { slicerConfig } from '../composables/useSiteConfig.js'
 
 const props = defineProps({
   nozzleTemp: {
@@ -50,7 +51,9 @@ const statusBadge = computed(() => {
     <div class="flex items-center justify-between px-1">
       <div class="flex items-center gap-2">
         <span class="w-1.5 h-1.5 rounded-full bg-stone"></span>
-        <span class="text-xs tracking-[0.15em] uppercase text-warm-gray font-body">Ender 3 V3 KE · 工房機台 #02</span>
+        <span class="text-xs tracking-[0.15em] uppercase text-warm-gray font-body">
+          {{ slicerConfig.machineName || '雲端 3D 列印機台' }}
+        </span>
       </div>
       <!-- Status Badge -->
       <span

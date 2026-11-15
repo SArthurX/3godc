@@ -1,5 +1,7 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+
+const MAX_3MF_BYTES = 25 * 1024 * 1024
 
 const props = defineProps({
   profiles: {
@@ -18,16 +20,57 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  uploading: {
+    type: Boolean,
+    default: false,
+  },
+  deletingId: {
+    type: String,
+    default: '',
+  },
+  uploadError: {
+    type: String,
+    default: '',
+  },
   orders: {
     type: Array,
     default: () => [],
   },
 })
 
-const emit = defineEmits(['activate', 'refresh'])
+const emit = defineEmits(['activate', 'upload', 'delete', 'refresh'])
+
+const fileInputRef = ref(null)
+const pendingFile = ref(null)
+const customProfileId = ref('')
+const setActiveAfterUpload = ref(false)
+const localError = ref('')
+const dragOver = ref(false)
+const confirmDeleteId = ref('')
 
 const activeProfile = computed(() =>
   props.profiles.find((p) => p.profile_id === props.activeProfileId || p.is_active) || null
+)
+
+watch(
+  () => props.profiles.length,
+  (len) => {
+    if (len === 0 && !pendingFile.value) {
+      setActiveAfterUpload.value = true
+    }
+  },
+  { immediate: true }
+)
+
+watch(
+  () => props.uploading,
+  (busy, prevBusy) => {
+    if (prevBusy && !busy && !props.uploadError) {
+      pendingFile.value = null
+      customProfileId.value = ''
+      if (fileInputRef.value) fileInputRef.value.value = ''
+    }
+  }
 )
 
 const queuedMismatchCount = computed(() => {
@@ -39,6 +82,82 @@ const queuedMismatchCount = computed(() => {
         (o.config_hash && o.config_hash !== activeProfile.value.config_hash))
   ).length
 })
+
+const effectiveUploadError = computed(() => localError.value || props.uploadError)
+
+function sanitizeProfileSlug(name) {
+  const stem = String(name || '').replace(/\.3mf$/i, '').trim()
+  const cleaned = stem
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64)
+  if (!cleaned || cleaned.toLowerCase() === 'active') return 'custom_profile'
+  return cleaned
+}
+
+function acceptCandidateFile(file) {
+  localError.value = ''
+  if (!file) return
+  if (!file.name.toLowerCase().endsWith('.3mf')) {
+    localError.value = '僅支援上傳副檔名為 .3mf 的 OrcaSlicer 專案設定檔。'
+    return
+  }
+  if (file.size <= 0) {
+    localError.value = '檔案內容為空，請重新匯出 .3mf 後再上傳。'
+    return
+  }
+  if (file.size > MAX_3MF_BYTES) {
+    localError.value = '3MF 設定檔不可超過 25MB。'
+    return
+  }
+  pendingFile.value = file
+  customProfileId.value = sanitizeProfileSlug(file.name)
+}
+
+function onFileChange(event) {
+  const f = event.target?.files?.[0] || null
+  acceptCandidateFile(f)
+}
+
+function onDropFile(event) {
+  dragOver.value = false
+  const f = event.dataTransfer?.files?.[0] || null
+  acceptCandidateFile(f)
+}
+
+function clearPendingFile() {
+  pendingFile.value = null
+  customProfileId.value = ''
+  localError.value = ''
+  if (fileInputRef.value) fileInputRef.value.value = ''
+}
+
+function submitUpload() {
+  localError.value = ''
+  if (!pendingFile.value) {
+    localError.value = '請先選擇欲上傳的 .3mf 設定檔。'
+    return
+  }
+  const cleanId = customProfileId.value.trim()
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cleanId) || cleanId.toLowerCase() === 'active') {
+    localError.value = '設定檔代號只允許 1～64 碼英數字、底線 (_) 與連字號 (-)，且不可為 active。'
+    return
+  }
+  emit('upload', {
+    file: pendingFile.value,
+    profileId: cleanId,
+    setActive: setActiveAfterUpload.value,
+  })
+}
+
+function requestDelete(profileId) {
+  if (confirmDeleteId.value === profileId) {
+    confirmDeleteId.value = ''
+    emit('delete', profileId)
+    return
+  }
+  confirmDeleteId.value = profileId
+}
 </script>
 
 <template>
@@ -50,7 +169,7 @@ const queuedMismatchCount = computed(() => {
           3MF 切片設定檔與材質管理
         </h3>
         <p class="text-xs text-warm-gray leading-relaxed">
-          從每個 <code class="px-1 py-0.5 bg-cream rounded border border-clay/60">.3mf</code> 的 <code class="px-1 py-0.5 bg-cream rounded border border-clay/60">Metadata/project_settings.config</code> 自動解析線材材質、顏色、溫度、層高與成型尺寸。切換後會永久寫入 <code class="px-1 py-0.5 bg-cream rounded border border-clay/60">data/runtime_config.json</code>，同步至首頁估價與邊緣切片快取。
+          可直接從管理網頁上傳 OrcaSlicer 匯出的 <code class="px-1 py-0.5 bg-cream rounded border border-clay/60">.3mf</code>（免跟著版控部署更新），儲存於持久化目錄 <code class="px-1 py-0.5 bg-cream rounded border border-clay/60">data/profiles/</code> 並自動解析機型、材質、溫度與成型範圍。
         </p>
       </div>
 
@@ -60,8 +179,93 @@ const queuedMismatchCount = computed(() => {
         :disabled="loading"
         class="px-3.5 py-2 rounded border border-clay bg-cream hover:border-terracotta text-xs text-charcoal cursor-pointer disabled:opacity-50 shrink-0"
       >
-        {{ loading ? '掃描設定檔中…' : '重新掃描 profiles/' }}
+        {{ loading ? '掃描設定檔中…' : '重新整理列表' }}
       </button>
+    </div>
+
+    <!-- 上傳 .3mf 卡片 -->
+    <div class="bg-cream border border-clay rounded-xl p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="text-sm font-medium text-charcoal">
+            上傳新 .3mf 切片設定檔
+          </h4>
+          <p class="text-[11px] text-warm-gray mt-0.5">
+            後端會強制檢查 ZIP 結構安全（限 25MB、防 Zip-bomb／路徑穿越／外部 <code class="font-mono">post_process</code> 腳本注入）並核驗完整溫度與熱床尺寸欄位。
+          </p>
+        </div>
+      </div>
+
+      <div
+        class="border-2 border-dashed rounded-xl p-5 text-center transition-colors cursor-pointer"
+        :class="dragOver ? 'border-terracotta bg-terracotta/5' : 'border-clay hover:border-stone bg-linen/50'"
+        @dragover.prevent="dragOver = true"
+        @dragleave.prevent="dragOver = false"
+        @drop.prevent="onDropFile"
+        @click="fileInputRef?.click()"
+      >
+        <input
+          ref="fileInputRef"
+          type="file"
+          accept=".3mf"
+          class="hidden"
+          @change="onFileChange"
+        />
+        <p v-if="!pendingFile" class="text-xs text-charcoal">
+          點擊選擇或拖曳 <span class="font-mono font-medium">.3mf</span> 專案設定檔到此處（最大 25MB）
+        </p>
+        <div v-else class="flex flex-wrap items-center justify-center gap-3 text-xs">
+          <span class="font-mono font-medium text-charcoal">{{ pendingFile.name }}</span>
+          <span class="text-warm-gray">({{ (pendingFile.size / 1024).toFixed(1) }} KB)</span>
+          <button
+            type="button"
+            @click.stop="clearPendingFile"
+            class="px-2 py-0.5 rounded border border-clay bg-cream text-[11px] text-warm-gray hover:text-charcoal cursor-pointer"
+          >
+            重新選擇
+          </button>
+        </div>
+      </div>
+
+      <div v-if="pendingFile" class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+        <label class="sm:col-span-5 block space-y-1">
+          <span class="text-[11px] text-warm-gray block">設定檔代號 (英數字 / _ / -)</span>
+          <input
+            v-model="customProfileId"
+            type="text"
+            maxlength="64"
+            placeholder="例如 petg_matte_02"
+            class="w-full px-3 py-2 rounded border border-clay bg-linen text-xs font-mono text-charcoal focus:outline-none focus:border-terracotta"
+          />
+        </label>
+
+        <label class="sm:col-span-4 flex items-center gap-2 text-xs text-charcoal py-2 cursor-pointer select-none">
+          <input
+            v-model="setActiveAfterUpload"
+            type="checkbox"
+            class="accent-terracotta w-4 h-4 rounded"
+          />
+          <span>上傳驗證後立即設為預設</span>
+        </label>
+
+        <div class="sm:col-span-3 flex justify-end">
+          <button
+            type="button"
+            :disabled="uploading"
+            @click="submitUpload"
+            class="w-full sm:w-auto px-4 py-2 rounded bg-terracotta text-cream hover:bg-copper text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {{ uploading ? '安全檢查並上傳中…' : '驗證並上傳 3MF' }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="effectiveUploadError"
+        class="p-3 rounded-lg border border-rose/30 bg-rose/10 text-xs text-rose"
+      >
+        {{ effectiveUploadError }}
+      </div>
     </div>
 
     <!-- 排隊訂單 Hash 不一致警告 -->
@@ -77,7 +281,7 @@ const queuedMismatchCount = computed(() => {
       v-if="!loading && profiles.length === 0"
       class="bg-linen border border-clay rounded-xl p-10 text-center text-xs text-warm-gray"
     >
-      目前在 <code class="px-1 py-0.5 bg-cream rounded">cloudprint-backend/orca/profiles/</code> 中找不到任何 <code class="px-1 py-0.5 bg-cream rounded">.3mf</code> 設定檔。
+      目前尚未設定任何 <code class="px-1 py-0.5 bg-cream rounded">.3mf</code> 切片設定檔，請先於上方區塊上傳從 OrcaSlicer 匯出的 <code class="px-1 py-0.5 bg-cream rounded">.3mf</code>。
     </div>
 
     <!-- 設定檔卡片列表 -->
@@ -112,7 +316,13 @@ const queuedMismatchCount = computed(() => {
                     {{ prof.profile_id }}.3mf
                   </span>
                   <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border border-terracotta/30 bg-terracotta/10 text-terracotta">
-                    {{ prof.filament_type || 'PLA' }}
+                    {{ prof.filament_type || '未標示' }}
+                  </span>
+                  <span
+                    class="px-2 py-0.5 rounded-full text-[10px] border"
+                    :class="prof.source === 'uploaded' ? 'border-copper/30 bg-copper/10 text-copper' : 'border-clay bg-linen text-warm-gray'"
+                  >
+                    {{ prof.source === 'uploaded' ? '後台上傳' : '內建基底' }}
                   </span>
                   <span
                     v-if="prof.is_active || prof.profile_id === activeProfileId"
@@ -162,7 +372,7 @@ const queuedMismatchCount = computed(() => {
             <div class="rounded bg-cream/90 border border-clay/60 px-2.5 py-2">
               <span class="block text-light-gray">層高 / 填充</span>
               <span class="font-mono font-medium text-charcoal">
-                {{ prof.layer_height ?? 0.2 }}mm · {{ prof.infill_density || '15%' }}
+                {{ prof.layer_height ?? '—' }}mm · {{ prof.infill_density || '—' }}
               </span>
             </div>
             <div class="rounded bg-cream/90 border border-clay/60 px-2.5 py-2">
@@ -174,16 +384,16 @@ const queuedMismatchCount = computed(() => {
           </div>
 
           <div class="flex flex-wrap items-center gap-3 text-[11px] text-warm-gray">
-            <span>噴嘴直徑：Ø{{ prof.nozzle_diameter ?? 0.4 }} mm</span>
+            <span>噴嘴直徑：Ø{{ prof.nozzle_diameter ?? '—' }} mm</span>
             <span class="text-clay">·</span>
-            <span>線材密度：{{ prof.filament_density ?? 1.24 }} g/cm³</span>
+            <span>線材密度：{{ prof.filament_density ?? '—' }} g/cm³</span>
             <span v-if="prof.filament_color" class="text-clay">·</span>
             <span v-if="prof.filament_color" class="font-mono">色票：{{ prof.filament_color }}</span>
           </div>
         </div>
 
-        <!-- Switch Button -->
-        <div class="pt-3 border-t border-clay/60 flex items-center justify-between gap-3">
+        <!-- Switch & Delete Actions -->
+        <div class="pt-3 border-t border-clay/60 flex flex-wrap items-center justify-between gap-2">
           <span class="text-[11px] text-warm-gray">
             {{
               prof.is_active || prof.profile_id === activeProfileId
@@ -192,25 +402,57 @@ const queuedMismatchCount = computed(() => {
             }}
           </span>
 
-          <button
-            type="button"
-            :disabled="prof.is_active || prof.profile_id === activeProfileId || switchingId === prof.profile_id"
-            @click="emit('activate', prof.profile_id)"
-            class="px-4 py-1.5 rounded text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default shrink-0"
-            :class="
-              prof.is_active || prof.profile_id === activeProfileId
-                ? 'bg-sage/15 text-sage border border-sage/30'
-                : 'bg-terracotta text-cream hover:bg-copper'
-            "
-          >
-            {{
-              switchingId === prof.profile_id
-                ? '切換中…'
-                : prof.is_active || prof.profile_id === activeProfileId
-                  ? '啟用中'
-                  : '啟用此設定檔'
-            }}
-          </button>
+          <div class="flex items-center gap-2 shrink-0">
+            <template v-if="prof.deletable && !(prof.is_active || prof.profile_id === activeProfileId)">
+              <button
+                v-if="confirmDeleteId === prof.profile_id"
+                type="button"
+                @click="confirmDeleteId = ''"
+                class="px-2.5 py-1.5 rounded border border-clay bg-linen text-[11px] text-warm-gray hover:text-charcoal cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                :disabled="deletingId === prof.profile_id"
+                @click="requestDelete(prof.profile_id)"
+                class="px-3 py-1.5 rounded border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                :class="
+                  confirmDeleteId === prof.profile_id
+                    ? 'border-rose bg-rose text-cream'
+                    : 'border-rose/30 bg-rose/5 text-rose hover:bg-rose/10'
+                "
+              >
+                {{
+                  deletingId === prof.profile_id
+                    ? '刪除中…'
+                    : confirmDeleteId === prof.profile_id
+                      ? '確認刪除'
+                      : '刪除'
+                }}
+              </button>
+            </template>
+
+            <button
+              type="button"
+              :disabled="prof.is_active || prof.profile_id === activeProfileId || switchingId === prof.profile_id"
+              @click="emit('activate', prof.profile_id)"
+              class="px-4 py-1.5 rounded text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default shrink-0"
+              :class="
+                prof.is_active || prof.profile_id === activeProfileId
+                  ? 'bg-sage/15 text-sage border border-sage/30'
+                  : 'bg-terracotta text-cream hover:bg-copper'
+              "
+            >
+              {{
+                switchingId === prof.profile_id
+                  ? '切換中…'
+                  : prof.is_active || prof.profile_id === activeProfileId
+                    ? '啟用中'
+                    : '啟用此設定檔'
+              }}
+            </button>
+          </div>
         </div>
       </div>
     </div>
