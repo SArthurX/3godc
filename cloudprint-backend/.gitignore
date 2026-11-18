@@ -22,6 +22,9 @@ env/
 # Environment
 .env
 .env.commerce
+.env.mailer
+mailer/.env
+mailer/.env.mailer
 
 # Upload & output directories
 uploads/

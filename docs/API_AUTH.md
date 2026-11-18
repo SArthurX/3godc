@@ -14,6 +14,8 @@
 | **`camera ticket`** | 呼叫 `POST /api/v1/printer/camera/ticket` 動態簽發 | `ws://.../api/v1/printer/camera/ws?ticket=<ticket>` | **攝影機 WebSocket 一次性連線票券**。60 秒內有效且單次消費即銷毀 (`_consume_camera_ticket`)，解決瀏覽器 WebSocket 無法自訂 Header 的問題，同時避免 `access_token` 暴露於網址 Log。 |
 | **`ECPAY_MERCHANT_ID`<br>`ECPAY_HASH_KEY` / `ECPAY_HASH_IV`** | `cloudprint-backend/.env.commerce`（或 `.env`） | 伺服器端計算 SHA256 `CheckMacValue` | **綠界金流 (AioCheckOut V5) 與 7-11 C2C 物流 (`ECPAY_LOGISTICS_*`) 金鑰**。當 `ECPAY_TEST_MODE=true` 時自動採用綠界 Stage 測試特店金鑰；正式環境 (`false`) 驗證背景 Webhook `CheckMacValue` 與 `TradeAmt`。 |
 | **`ORCA_API_KEY`** | OCI `.env` + Cloudflare Worker Secret (`npx wrangler secret put ORCA_API_KEY`) | `Authorization: Bearer <ORCA_API_KEY>` | **雲端切片微服務內部通訊金鑰**。OCI `orca-slicer` 強制要求設定此金鑰，防止外部路人直接打免費切片算力。因 `wrangler.json` 設有 `"keep_vars": true`，Worker 端只需設定一次即永久保留。 |
+| **`MAILER_API_KEY`** | OCI 主後端 `.env` + `.env.mailer` | `Authorization: Bearer <MAILER_API_KEY>` | **獨立郵件通知微服務 (`cloudprint-mailer`) 內部驗證金鑰**。常數時間比對保護 `/send/*` 端點，防止未授權濫發郵件；該微服務僅掛載於 `cloudprint-edge` 內網，不對外公開 Port。 |
+| **`RESEND_API_KEY` / `SMTP_PASSWORD`** | 僅存於 `cloudprint-backend/.env.mailer`（已列入 `.gitignore`） | 由 `cloudprint-mailer` 內部對外呼叫 Resend HTTPS API 或 SMTP | **實際寄信供應商機密金鑰**。採最小暴露隔離原則，主後端與前端完全不接觸發信金鑰，僅透過 `MAILER_URL` + `MAILER_API_KEY` 請求微服務代發。 |
 | **`MOONRAKER_API_KEY`** | OCI 後端 `.env` + 印表機 Moonraker (`/access/api_key`) | `X-Api-Key: <MOONRAKER_API_KEY>` | **Moonraker 跨網控制金鑰**。當 OCI 主後端透過 Cloudflare Tunnel (`moonraker.quantumiceball.com`) 跨網連回家中印表機時，因帶有外網 `X-Forwarded-For` 標頭，需附帶此金鑰通過 Moonraker 授權校驗。 |
 | **`CF_ACCESS_CLIENT_ID`<br>`CF_ACCESS_CLIENT_SECRET`** | OCI 後端 `.env` + Cloudflare Zero Trust -> Service Auth | `CF-Access-Client-Id`<br>`CF-Access-Client-Secret` | **Cloudflare Zero Trust 機器通行證 (Service Token)**。用於鎖定家中暴露的硬體通道（`moonraker.quantumiceball.com` 與 `webcam.quantumiceball.com`），阻擋一切外網路人存取，僅放行持有此 Token 的 OCI 主後端。 |
 | **`CF_TUNNEL_TOKEN`** | OCI 後端 `.env` + Cloudflare Zero Trust -> Tunnels | 容器啟動參數 `--token` | **Cloudflare Named Tunnel 連線權杖**。供 `cloudprint-tunnel` 容器主動建立加密通道，將 `api.quantumiceball.com` 與 `orca.quantumiceball.com` 路由至 OCI 內部容器 (`backend:8000` / `orca:8000`)，主機完全免開防火牆 Port。 |
@@ -35,6 +37,8 @@
 | `GET` | `/api/v1/admin/orders` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 取得所有狀態（含 `pending_payment`、`queued`、`printing` 等）訂單列表、統計數與即時機台遙測 | 回傳 `401 Unauthorized` |
 | `POST` | `/api/v1/admin/orders/{order_id}/approve` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員手動將待付款／失敗／已取消訂單放行進入 `queued` 排隊佇列（併同步 D1） | 回傳 `401`（若已開印/完工回 `409`） |
 | `POST` | `/api/v1/admin/orders/{order_id}/sync-payment` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員主動呼叫綠界 `QueryTradeInfo/V5` API 查詢最近嘗試單號並驗章補單，避免背景輪詢遭綠界限流 (HTTP 403) | 回傳 `401`（金額異常回 `409`） |
+| `POST` | `/api/v1/admin/orders/{order_id}/resend-email` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員強制補寄訂單確認信 (`order_confirmed`) 或列印完工縮時信 (`order_completed`) | 回傳 `401`（未設 `MAILER_URL` 回 `503`） |
+| `POST` | `/api/v1/admin/notifications/test` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員發送測試信驗證 `cloudprint-mailer` 連線與發信驅動設定 | 回傳 `401`（未設 `MAILER_URL` 回 `503`） |
 | `POST` | `/api/v1/admin/orders/{order_id}/cancel` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員取消尚未開印之訂單並清理無其他佇列引用的 G-code（併同步 D1） | 回傳 `401`（若正在列印回 `409`） |
 | `DELETE` | `/api/v1/admin/orders/{order_id}` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 永久刪除測試或已終止訂單紀錄（併同步 D1） | 回傳 `401`（若正在列印回 `409`） |
 | `POST` | `/api/v1/admin/printer/dispatch` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 在互斥鎖保護下開印指定訂單或 FIFO 佇列下一筆（共用 `execute_dispatch_next`） | 回傳 `401` |
@@ -94,6 +98,15 @@
 | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/commerce/webhook/{provider}` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 接收金流商 Server-to-Server 付款通知。直接以 UTF-8 解析表單主體後驗證 SHA256 `CheckMacValue`（`secrets.compare_digest`），支援 `CustomField1` 與 `MerchantTradeNo`/`trade_attempts` 反查訂單；核對 `TradeAmt >= expected_total`（不符回 `400 "0|Amount Mismatch"`）、於正式模式過濾 `SimulatePaid=1`，並忽略過期重試單號的失敗回呼，驗證通過方將訂單由 `pending_payment`/`payment_failed` 升級為 `queued` |
 | `POST` | `/api/v1/commerce/logistics/map/callback` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 接收綠界 7-11 電子地圖門市選取回傳，透過 `json.dumps` + `html.escape` 輸出 `window.opener.postMessage` HTML 回傳門市資料至結帳頁 |
+
+#### C. 獨立微服務內網端點（`cloudprint-mailer`，僅限內網 `Authorization: Bearer <MAILER_API_KEY>`）
+
+| 方法 | 路徑 | 所在檔案 | 說明與防護機制 |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 供 Docker healthcheck 使用，僅回傳非機密狀態（`provider`、`provider_configured`、`ffmpeg_available`、`max_attachment_mb`） |
+| `POST` | `/send/order-confirmed` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 需帶 `Authorization: Bearer <MAILER_API_KEY>`（未設回 `503`、未帶回 `401`、帶錯回 `403`）；驗證信箱防 Header Injection 並對 HTML 樣板全面 `html.escape` |
+| `POST` | `/send/order-completed` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 同上；接收 `multipart/form-data`（`payload` JSON + 選填 `timelapse` `.mp4`，上限 `MAILER_MAX_UPLOAD_MB`），必要時以 `ffmpeg` 壓縮至 `MAILER_MAX_ATTACHMENT_MB` 內並於 `finally` 立即清除暫存 |
+| `POST` | `/send/test` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 同上；供管理後台發送連線測試信 |
 
 ---
 

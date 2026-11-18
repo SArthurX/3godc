@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 async def _order_status_sync():
     """單一背景排程：每 5 秒向 Moonraker 查詢一次狀態，廣播給所有遙測 SSE 並同步 printing 訂單完工狀態。"""
+    from app.services.notifications.mailer import schedule_order_completed_email
     from app.services.printer.moonraker import moonraker, PrinterState, telemetry_broadcaster
     from app.services.orders.store import order_store
 
@@ -55,12 +56,14 @@ async def _order_status_sync():
                 transitioned = False
                 if mine and t.state == PrinterState.COMPLETE:
                     order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                    schedule_order_completed_email(oid)
                     transitioned = True
                 elif mine and t.state in (PrinterState.ERROR, PrinterState.CANCELLED):
                     order_store.update(oid, {"status": "failed", "finished_at": now_iso})
                     transitioned = True
                 elif not mine and t.is_connected:
                     order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                    schedule_order_completed_email(oid)
                     transitioned = True
 
                 if transitioned and order_file:

@@ -18,6 +18,12 @@ from app.commerce.providers.ecpay import ecpay_settings
 from app.config import settings
 from app.commerce.router import apply_verified_payment_result, get_payment_gateway
 from app.services.core.admin_auth import require_admin
+from app.services.notifications.mailer import (
+    schedule_order_confirmed_email,
+    send_order_completed_email,
+    send_order_confirmed_email,
+    send_test_email,
+)
 from app.services.printer.camera_auth import CAMERA_TICKET_TTL_SEC, issue_camera_ticket
 from app.services.printer.moonraker import PrinterState, moonraker
 from app.services.orders.store import order_store
@@ -50,6 +56,14 @@ class AdminOrderActionRequest(BaseModel):
 class AdminConfirmRequest(BaseModel):
     confirm: bool = Field(..., description="必須明確帶入 confirm=true 以確認機台操作")
     reason: str = Field(default="", max_length=200, description="選填操作原因")
+
+
+class AdminResendEmailRequest(BaseModel):
+    event: str = Field(..., pattern=r"^(order_confirmed|order_completed)$", description="重寄事件：order_confirmed 或 order_completed")
+
+
+class AdminTestEmailRequest(BaseModel):
+    to_email: str = Field(..., min_length=3, max_length=254, description="接收測試信的電子郵件地址")
 
 
 class PricingConfigPatch(BaseModel):
@@ -171,7 +185,60 @@ async def admin_approve_order(
 
     updated = order_store.update(order_id, updates)
     logger.info(f"✅ 管理員 ({identity}) 已放行訂單 {order_id} 進入排隊佇列 (queued)")
+    schedule_order_confirmed_email(order_id)
     return {"success": True, "order": updated}
+
+
+@router.post("/orders/{order_id}/resend-email", summary="管理員手動重寄訂單通知信（含縮時攝影完工信）")
+async def admin_resend_order_email(
+    order_id: str,
+    req: AdminResendEmailRequest,
+    identity: str = Depends(require_admin),
+):
+    order = order_store.get(order_id)
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到訂單: {order_id}")
+    if not settings.mailer_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="尚未設定 MAILER_URL，請先啟用 Email 微服務。",
+        )
+
+    if req.event == "order_confirmed":
+        res = await send_order_confirmed_email(order_id, force=True)
+    else:
+        res = await send_order_completed_email(order_id, force=True)
+
+    if res.get("skipped"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"無法寄送通知信 ({res.get('reason')})，請確認訂單是否填有有效顧客信箱。",
+        )
+    if not res.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"寄信失敗: {res.get('error')}",
+        )
+    logger.info(f"📧 管理員 ({identity}) 手動補寄 {req.event} 通知信: {order_id}")
+    return {"success": True, "order_id": order_id, "result": res, "order": order_store.get(order_id)}
+
+
+@router.post("/notifications/test", summary="管理員測試 Email 微服務寄信連線")
+async def admin_send_test_email(
+    req: AdminTestEmailRequest,
+    identity: str = Depends(require_admin),
+):
+    if not settings.mailer_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="尚未設定 MAILER_URL，請先啟用 Email 微服務。",
+        )
+    try:
+        res = await send_test_email(req.to_email)
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+    logger.info(f"📧 管理員 ({identity}) 觸發 Email 微服務測試信成功 (provider={res.get('provider')})")
+    return {"success": True, **res}
 
 
 @router.post("/orders/{order_id}/sync-payment", summary="向金流商主動查詢付款狀態並補單")
@@ -603,6 +670,8 @@ def _build_admin_config_response(identity: str) -> dict:
             "public_backend_url": settings.public_backend_url,
             "r2_public_domain": settings.r2_public_domain,
             "moonraker_configured": bool(settings.moonraker_host),
+            "mailer_configured": bool(settings.mailer_url),
+            "timelapse_enabled": settings.timelapse_enabled,
         },
         "security": {
             "admin_token_configured": bool(settings.admin_token),

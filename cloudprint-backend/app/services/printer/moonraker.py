@@ -14,7 +14,9 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
+import urllib.parse
 
 import httpx
 
@@ -275,6 +277,95 @@ class MoonrakerClient:
             return True
         except Exception as e:
             logger.warning(f"Moonraker G-code 清理失敗 ({safe_name}): {e}")
+            return False
+
+    # ── moonraker-timelapse 縮時影片查詢與下載 ────────
+
+    async def list_timelapse_files(self) -> Optional[list[dict[str, Any]]]:
+        """
+        向 Moonraker 查詢 moonraker-timelapse 產出的縮時檔案清單。
+
+        呼叫 Moonraker:
+            GET /server/files/list?root=timelapse
+
+        Returns:
+            檔案字典列表；若 Moonraker 回傳 400/404（代表未安裝/未啟用 timelapse root）則回傳 None。
+        """
+        try:
+            client = await self._get_client()
+            resp = await client.get("/server/files/list", params={"root": "timelapse"})
+            if resp.status_code in (400, 404):
+                logger.info(f"ℹ️  Moonraker 未啟用 timelapse 目錄 (HTTP {resp.status_code})")
+                return None
+            resp.raise_for_status()
+            items = resp.json().get("result", [])
+            return items if isinstance(items, list) else []
+        except Exception as e:
+            logger.warning(f"⚠️  查詢 Moonraker 縮時檔案清單失敗: {e}")
+            return []
+
+    async def download_timelapse(
+        self,
+        remote_path: str,
+        dest_path: Path,
+        *,
+        max_bytes: int = 100 * 1024 * 1024,
+    ) -> bool:
+        """
+        串流下載 Moonraker timelapse 檔案至本機暫存路徑（防記憶體溢出與容量上限保護）。
+
+        呼叫 Moonraker:
+            GET /server/files/timelapse/{remote_path}
+        """
+        clean_rel = (remote_path or "").strip().lstrip("/")
+        if not clean_rel or ".." in Path(clean_rel).parts:
+            logger.warning(f"⚠️  非法的縮時檔案路徑: {remote_path!r}")
+            return False
+
+        encoded = urllib.parse.quote(clean_rel, safe="/")
+        total = 0
+        try:
+            client = await self._get_client()
+            async with client.stream(
+                "GET",
+                f"/server/files/timelapse/{encoded}",
+                timeout=120.0,
+            ) as resp:
+                if resp.status_code != 200:
+                    logger.warning(f"⚠️  下載 Moonraker 縮時失敗 (HTTP {resp.status_code}): {clean_rel}")
+                    return False
+                with open(dest_path, "wb") as fp:
+                    async for chunk in resp.aiter_bytes(chunk_size=256 * 1024):
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise ValueError(f"縮時檔案超過下載上限 ({max_bytes // 1024 // 1024} MB)")
+                        fp.write(chunk)
+            if total <= 0:
+                dest_path.unlink(missing_ok=True)
+                return False
+            logger.info(f"🎬  已從 Moonraker 下載縮時影片: {clean_rel} ({total / 1024 / 1024:.2f} MB)")
+            return True
+        except Exception as e:
+            dest_path.unlink(missing_ok=True)
+            logger.warning(f"⚠️  下載 Moonraker 縮時失敗 ({clean_rel}): {e}")
+            return False
+
+    async def delete_timelapse(self, remote_path: str) -> bool:
+        """從 Moonraker 刪除已寄出的縮時檔案（僅在啟用 TIMELAPSE_DELETE_AFTER_SEND 時呼叫）。"""
+        clean_rel = (remote_path or "").strip().lstrip("/")
+        if not clean_rel or ".." in Path(clean_rel).parts:
+            return False
+        encoded = urllib.parse.quote(clean_rel, safe="/")
+        try:
+            client = await self._get_client()
+            resp = await client.delete(f"/server/files/timelapse/{encoded}")
+            if resp.status_code == 404:
+                return True
+            resp.raise_for_status()
+            logger.info(f"🗑️  已清理 Moonraker 縮時影片: {clean_rel}")
+            return True
+        except Exception as e:
+            logger.warning(f"Moonraker 縮時影片清理失敗 ({clean_rel}): {e}")
             return False
 
     # ── 列印控制與緊急停止 ────────────────────────────

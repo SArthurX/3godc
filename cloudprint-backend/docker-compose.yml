@@ -87,7 +87,31 @@ services:
       retries: 3
 
   # ──────────────────────────────────────────────────────────
-  # 3. Cloudflare Tunnel (同一個 Tunnel 可同時暴露 http://orca:8000 與 http://backend:8000)
+  # 3. Email 通知與縮時影片壓縮微服務 (隨 --profile full 或 --profile mailer 啟動；dev/prod 可共用)
+  # ──────────────────────────────────────────────────────────
+  mailer:
+    profiles: ["full", "mailer"]
+    build:
+      context: ./mailer
+      dockerfile: Dockerfile
+    container_name: ${CONTAINER_PREFIX:-}cloudprint-mailer
+    restart: unless-stopped
+    networks:
+      - default
+      - edge
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.mailer
+        required: false
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ──────────────────────────────────────────────────────────
+  # 4. Cloudflare Tunnel (同一個 Tunnel 可同時暴露 http://orca:8000 與 http://backend:8000)
   # ──────────────────────────────────────────────────────────
   cloudflared:
     image: cloudflare/cloudflared:latest

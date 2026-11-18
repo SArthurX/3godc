@@ -58,14 +58,14 @@
 
 ### 網路拓撲與彈性部署模式
 
-系統將「**切片 (Slicer)**」、「**主後端 (Backend)**」與「**印表機橋接 (Touch)**」解耦為三個可自由組合的模組，透過 Docker Compose Profiles 與環境變數支援三種部署拓撲，並在線上支援 **正式 (`main`) / 開發 (`develop`) 雙環境隔離**：
+系統將「**切片 (Slicer)**」、「**主後端 (Backend)**」、「**郵件通知與縮時壓縮 (Mailer)**」與「**印表機橋接 (Touch)**」解耦為可自由組合的模組，透過 Docker Compose Profiles 與環境變數支援三種部署拓撲，並在線上支援 **正式 (`main`) / 開發 (`develop`) 雙環境隔離**：
 
 1. **模式 A（本機全包開發）**：Mac/PC 同時運行 FastAPI 後端、本機 OrcaSlicer CLI，並透過區網直連印表機 Moonraker。
 2. **模式 B（OCI 切片 + RPi 後端與 Touch）**：Oracle Cloud Ampere A1 常駐運行無頭 OrcaSlicer 切片微服務（零冷啟動）；樹莓派 Zero 2W 運行主後端並直連區網印表機。
-3. **模式 C（OCI 雲端中樞全包 + RPi 純 Touch 代理，現行線上架構）**：Oracle Cloud A1 (4 OCPU / 24GB RAM) 以 `docker compose --profile full` 同時運行 `cloudprint-backend` 主後端、`orca-slicer` 切片微服務與 `cloudprint-tunnel`（容器內網零延遲通訊）；樹莓派僅作為輕量網路橋接器（Cloudflare Tunnel），負責將指令轉發至區網 Moonraker (`:7125`) 與攝影機。
+3. **模式 C（OCI 雲端中樞全包 + RPi 純 Touch 代理，現行線上架構）**：Oracle Cloud A1 (4 OCPU / 24GB RAM) 以 `docker compose --profile full` 同時運行 `cloudprint-backend` 主後端、`orca-slicer` 切片微服務、`cloudprint-mailer` 郵件通知微服務與 `cloudprint-tunnel`（容器內網零延遲通訊）；樹莓派僅作為輕量網路橋接器（Cloudflare Tunnel），負責將指令轉發至區網 Moonraker (`:7125`) 與攝影機。
 4. **雙環境隔離架構（`main` 正式版 vs `develop` 測試版）**：
    - **Cloudflare 邊緣完全隔離**：`main` 部署為 `cloudprint` Worker（綁定正式 D1 `cloudprint-storage` + 正式 R2 `cloudprint-assets`）；`develop` 部署為 `cloudprint-develop` Worker（綁定測試 D1 `cloudprint-storage-dev` + 測試 R2 `cloudprint-assets-dev`，並由 `worker.js` 自動注入 `X-Robots-Tag: noindex, nofollow, noarchive`）。兩者皆關閉公開 `.workers.dev` 與 Preview URLs。
-   - **OCI A1 共用邊緣網路 (`cloudprint-edge`)**：為了省資源不重複跑切片引擎與 Tunnel，`develop` 在 OCI 上的獨立目錄 (`~/3godc-dev`) 僅啟動 `dev-cloudprint-backend`（`127.0.0.1:18000`、`ENVIRONMENT=development`），透過外部 Docker 網路 `cloudprint-edge` 與正式機共用的 `orca-slicer`（`http://orca-slicer:8000/slice`）及 `cloudprint-tunnel` 互通，再由 Cloudflare Tunnel 依 Hostname 分流至 `cloudprint-backend:8000` 或 `dev-cloudprint-backend:8000`。
+   - **OCI A1 共用邊緣網路 (`cloudprint-edge`)**：為了省資源不重複跑切片引擎、郵件服務與 Tunnel，`develop` 在 OCI 上的獨立目錄 (`~/3godc-dev`) 僅啟動 `dev-cloudprint-backend`（`127.0.0.1:18000`、`ENVIRONMENT=development`），透過外部 Docker 網路 `cloudprint-edge` 與正式機共用的 `orca-slicer`（`http://orca-slicer:8000/slice`）、`cloudprint-mailer`（`http://cloudprint-mailer:8000`）及 `cloudprint-tunnel` 互通，再由 Cloudflare Tunnel 依 Hostname 分流至 `cloudprint-backend:8000` 或 `dev-cloudprint-backend:8000`。
 
 ```mermaid
 flowchart TD
@@ -84,8 +84,13 @@ flowchart TD
 
     subgraph Cloud ["Oracle Cloud A1 (Docker network: cloudprint-edge)"]
         OCI_Orca["orca-slicer (:8000 / 127.0.0.1:8001)<br>共用原生 aarch64 切片微服務"]
+        OCI_Mailer["cloudprint-mailer (:8000 內網)<br>共用郵件與 ffmpeg 縮時壓縮微服務"]
         OCI_Backend["cloudprint-backend (:8000 / 127.0.0.1:8000)<br>正式機主後端"]
         OCI_DevBackend["dev-cloudprint-backend (:8000 / 127.0.0.1:18000)<br>測試機主後端"]
+    end
+
+    subgraph External ["外部郵件傳輸"]
+        EmailProvider["Resend HTTPS API / SMTP Server"]
     end
 
     subgraph RPi ["邊緣硬體節點 (Raspberry Pi)"]
@@ -93,7 +98,7 @@ flowchart TD
     end
 
     subgraph Hardware ["3D 列印硬體 (LAN)"]
-        Moonraker["Moonraker REST API (Port 7125)"]
+        Moonraker["Moonraker REST API (Port 7125)<br>含 moonraker-timelapse"]
         Klipper["Klipper + Ender-3 V3 KE"]
         Webcam["攝影機"]
     end
@@ -109,7 +114,9 @@ flowchart TD
     CF_Tunnel --> OCI_DevBackend
     CF_Tunnel --> OCI_Orca
     OCI_Backend & OCI_DevBackend -.->|"http://orca-slicer:8000/slice"| OCI_Orca
-    OCI_Backend --> RPiBridge --> Moonraker --> Klipper
+    OCI_Backend & OCI_DevBackend -.->|"http://cloudprint-mailer:8000"| OCI_Mailer
+    OCI_Mailer --> EmailProvider
+    OCI_Backend & OCI_DevBackend --> RPiBridge --> Moonraker --> Klipper
     Webcam -.-> UI
 ```
 
@@ -179,6 +186,45 @@ flowchart TD
   - 金流模式 (`none` / `ecpay`)、綠界測試/正式環境切換、物流模式 (`mock` / `ecpay`)。
   - 首頁頂部商店公告 (`announcement`)、客服信箱/電話/營業時間，以及單次上傳大小上限 (`max_upload_size_mb`) 與切片逾時秒數 (`slice_timeout_sec`)。
 
+#### 4.4 獨立郵件通知與縮時攝影微服務架構 (`cloudprint-backend/mailer/`)
+比照 `orca/` 切片微服務的獨立容器與金鑰隔離原則，郵件發送與縮時影片壓縮獨立拆為 **`cloudprint-mailer`** 容器（隨 `docker compose --profile full` 或 `--profile mailer` 啟動，不對外暴露公網 Port，僅供 `cloudprint-edge` 內網以 `Authorization: Bearer <MAILER_API_KEY>` 呼叫）：
+
+- **三種可插拔發信驅動 (`MAILER_PROVIDER`)**：
+  - `resend`（推薦）：走 HTTPS API（`api.resend.com`），免受 OCI 等雲端主機封鎖對外 SMTP Port 25 限制，內建 429/5xx 指數退避重試。
+  - `smtp`：通用標準 SMTP（STARTTLS `587` / SSL `465`），相容 Gmail 應用程式密碼、企業信箱與自架郵件伺服器，開源／自架不綁定單一廠商。
+  - `mock`：僅記錄脫敏日誌，不實際發信，供本地與測試環境驗證。
+- **零殘留縮時攝影壓縮交付**：
+  - 列印完工時由主後端非同步向印表機 `moonraker-timelapse` 抓取對應 `.mp4` 並傳給 `cloudprint-mailer`。
+  - 檔案若超過 `MAILER_MAX_ATTACHMENT_MB`（預設 `8 MB`），由容器內建 `ffmpeg` 自動執行兩階段目標碼率壓縮（Pass 1 `1280p` → Pass 2 `854p`，H.264 `yuv420p` + `-movflags +faststart`，受並行信號量 `MAX_CONCURRENT_ENCODES` 保護）並隨信夾帶寄出；**寄出後主後端與 `mailer` 雙方均在 `finally` 立即刪除暫存檔，完全不額外佔用 R2 或本機磁碟**。
+- **白標友善與零耦合金鑰**：發信憑證（`RESEND_API_KEY`、`SMTP_PASSWORD`）集中存放於 `.env.mailer`，主後端僅需 `MAILER_URL` 與 `MAILER_API_KEY`；未設定 `MAILER_URL` 時主後端完全靜默略過。
+
+```mermaid
+sequenceDiagram
+    participant Backend as cloudprint-backend / dev
+    participant Moonraker as Moonraker (moonraker-timelapse)
+    participant Mailer as cloudprint-mailer (:8000 內網)
+    participant Provider as Resend API / SMTP
+
+    Note over Backend: 1. 訂單確認進入 queued（免金流／綠界入帳／後台放行）
+    Backend->>Mailer: POST /send/order-confirmed (Bearer MAILER_API_KEY)
+    Mailer->>Provider: 寄送訂單確認信（含 #token 追蹤連結）
+    Mailer-->>Backend: 200 OK (寫入 order.notifications 冪等標記)
+
+    Note over Backend: 2. 偵測到列印完工 (printing -> completed)
+    loop 輪詢轉檔完成與檔案大小穩定（上限 TIMELAPSE_WAIT_TIMEOUT_SEC）
+        Backend->>Moonraker: GET /server/files/list?root=timelapse
+    end
+    Backend->>Moonraker: GET /server/files/timelapse/{file}.mp4 (串流至暫存)
+    Backend->>Mailer: POST /send/order-completed (multipart JSON + .mp4)
+    Note over Backend: finally 立即刪除主後端暫存 .mp4
+    opt 原檔 > MAILER_MAX_ATTACHMENT_MB
+        Mailer->>Mailer: ffmpeg 壓縮為 <= 8MB H.264 MP4 (+faststart)
+    end
+    Mailer->>Provider: 寄送完工通知信 + MP4 附件
+    Note over Mailer: finally 立即刪除 /tmp/mailer_jobs 暫存目錄
+    Mailer-->>Backend: 200 OK (記錄 timelapse_attached 與 bytes)
+```
+
 ### 動態切片安全原則与多模型自動排盤
 
 切片請求讀取當前啟用的 `{profile_id}.3mf` 後，由 `ProfileManager` 提取 `Metadata/project_settings.config`，並自動附帶 `--arrange 1` 由 OrcaSlicer 執行多模型熱床自動排盤（若同盤模型總面積超出單一熱床導致溢出至 `plate_2.gcode`，後端立即攔截並回傳 HTTP 422 `MODEL_OVERSIZE`）：
@@ -195,11 +241,12 @@ OrcaSlicer \
 
 ### 後端服務領域分層架構 (`app/services/` PEP 420 Namespace Packages)
 
-為保持程式碼隨功能擴展依然整潔高內聚，後端 `app/services/` 採用 Python 3.3+ 原生 **PEP 420 隱式命名空間套件**（免維護冗餘 `__init__.py`），依領域拆分為四大子資料夾：
+為保持程式碼隨功能擴展依然整潔高內聚，後端 `app/services/` 依領域拆分為五大子資料夾：
 - `app/services/core/`：`admin_auth.py`（雙軌管理員驗證）、`runtime_config.py`（後台動態設定持久化）
 - `app/services/orders/`：`store.py`（訂單狀態機與 SSE 推播）、`coupons.py`（優惠碼核銷與動態清單）
 - `app/services/slicing/`：`slicer.py`（三層快取與 CLI/遠端調度）、`profiles.py`（`.3mf` 規格解析與切換）、`gcode_metadata.py`（G-code 解析與動態計價）、`gcode_utils.py`（G-code 安全掃描）、`stl_utils.py`、`threemf_utils.py`、`printables.py`
-- `app/services/printer/`：`moonraker.py`（Moonraker 客戶端與控制指令）、`camera.py`（WebSocket 影像廣播）、`camera_auth.py`（攝影機權限與一次性 ticket 簽發）、`dispatcher.py`（派工鎖、溫和終止／急停與 G-code 下載）
+- `app/services/printer/`：`moonraker.py`（Moonraker 客戶端、控制指令與 `moonraker-timelapse` 查詢／下載）、`camera.py`（WebSocket 影像廣播）、`camera_auth.py`（攝影機權限與一次性 ticket 簽發）、`dispatcher.py`（派工鎖、溫和終止／急停與 G-code 下載）
+- `app/services/notifications/`：`mailer.py`（冪等訂單確認信、完工縮時輪詢下載與呼叫獨立 `cloudprint-mailer` 微服務）
 
 ---
 
@@ -347,6 +394,8 @@ erDiagram
 | `GET` | `/api/v1/admin/orders` | 查詢所有狀態訂單、各狀態統計數與即時機台狀態 |
 | `POST` | `/api/v1/admin/orders/{order_id}/approve` | 手動放行訂單進入 `queued` 排隊佇列 |
 | `POST` | `/api/v1/admin/orders/{order_id}/sync-payment` | 主動呼叫綠界 `QueryTradeInfo/V5` 對帳查詢並驗章補單 |
+| `POST` | `/api/v1/admin/orders/{order_id}/resend-email` | 管理員手動補寄指定訂單之確認信 (`order_confirmed`) 或完工縮時信 (`order_completed`) |
+| `POST` | `/api/v1/admin/notifications/test` | 管理員發送測試信，驗證 `cloudprint-mailer` 微服務連線與發信驅動設定 |
 | `POST` | `/api/v1/admin/orders/{order_id}/cancel` | 取消尚未開印訂單並清理未引用 G-code |
 | `DELETE` | `/api/v1/admin/orders/{order_id}` | 刪除測試或已終止訂單紀錄 |
 | `POST` | `/api/v1/admin/printer/dispatch` | 開印指定訂單或 FIFO 佇列下一筆 |
@@ -376,6 +425,17 @@ erDiagram
 | `POST` | `/api/v1/commerce/webhook/{provider}` | 接收金流背景付款通知（驗證 `CheckMacValue` 與金額後升級為 `queued`） |
 | `POST` | `/api/v1/commerce/logistics/map` | 產生 7-11 C2C 超商電子地圖選店表單 |
 | `POST` | `/api/v1/commerce/logistics/map/callback` | 接收選店結果並透過 `postMessage` 回傳結帳頁 |
+
+### 郵件通知微服務端點 (`cloudprint-mailer`，內網專用，已實作)
+
+僅供 `cloudprint-edge` 內網呼叫，所有 `/send/*` 端點皆強制驗證 `Authorization: Bearer <MAILER_API_KEY>`：
+
+| 方法 | 路徑 | 說明 |
+| :--- | :--- | :--- |
+| `GET` | `/health` | 檢查微服務狀態、目前 `MAILER_PROVIDER`、`ffmpeg_available` 與 `max_attachment_mb` |
+| `POST` | `/send/order-confirmed` | 寄送訂單確認信（JSON `OrderEmailPayload`，含追蹤連結與門市資訊） |
+| `POST` | `/send/order-completed` | 寄送完工通知信（`multipart/form-data`：`payload` JSON + 選填 `timelapse` `.mp4`，自動壓縮並寄完即刪） |
+| `POST` | `/send/test` | 發送連線測試信件 |
 
 ### 後台動態設定與前台選項端點 (規劃中)
 
@@ -427,7 +487,7 @@ erDiagram
 
 ## 八、環境變數說明
 
-完整設定請見 [`cloudprint-backend/.env.example`](../cloudprint-backend/.env.example) 與 [`cloudprint-backend/app/commerce/.env.commerce.example`](../cloudprint-backend/app/commerce/.env.commerce.example)
+完整設定請見 [`cloudprint-backend/.env.example`](../cloudprint-backend/.env.example)、[`cloudprint-backend/app/commerce/.env.commerce.example`](../cloudprint-backend/app/commerce/.env.commerce.example) 與 [`cloudprint-backend/mailer/.env.mailer.example`](../cloudprint-backend/mailer/.env.mailer.example)
 
 | 變數 | 預設值 | 說明 |
 |------|--------|------|
@@ -455,7 +515,17 @@ erDiagram
 | `ECPAY_TEST_MODE` | `true` | `.env.commerce`：是否使用綠界 Stage 測試環境金鑰 |
 | `ECPAY_PAYMENT_METHODS` | `Credit` | `.env.commerce`：綠界允許之付款方式（`Credit` / `ALL` 等）|
 | `ORCA_API_KEY` | — | OrcaSlicer 切片微服務 Bearer 驗證金鑰 |
-| `OCI_DEPLOY_MODE` | `orca-only` | OCI 容器編排模式（`orca-only` 僅跑切片；`full` 同時啟動主後端 + 切片） |
+| `MAILER_URL` | `""` | 主後端 `.env`：郵件微服務內網網址（例 `http://cloudprint-mailer:8000`；留空則靜默略過寄信） |
+| `MAILER_API_KEY` | `""` | 主後端 `.env` 與 `.env.mailer`：郵件微服務 Bearer 驗證金鑰（兩端須一致） |
+| `MAILER_BRAND_NAME` | `CloudPrint 3D` | 主後端 `.env`：信件標題與頁尾顯示之品牌名稱 |
+| `TIMELAPSE_ENABLED` | `true` | 主後端 `.env`：列印完工時是否自動向 `moonraker-timelapse` 抓取縮時影片隨信附上 |
+| `TIMELAPSE_WAIT_TIMEOUT_SEC` | `90` | 主後端 `.env`：完工後輪詢等待 Moonraker 轉檔之最長秒數 |
+| `TIMELAPSE_DELETE_AFTER_SEND` | `false` | 主後端 `.env`：縮時影片寄出後是否順手刪除印表機端原縮時檔 |
+| `MAILER_PROVIDER` | `mock` | `.env.mailer`：發信驅動（`resend` \| `smtp` \| `mock`） |
+| `MAILER_FROM_NAME` / `MAILER_FROM_EMAIL` | — | `.env.mailer`：寄件者名稱與已驗證之寄件信箱 |
+| `RESEND_API_KEY` / `SMTP_*` | — | `.env.mailer`：Resend API Key 或 SMTP 主機／帳號／應用程式密碼 |
+| `MAILER_MAX_ATTACHMENT_MB` | `8` | `.env.mailer`：單封郵件 MP4 附件上限（MB），超過自動以 `ffmpeg` 壓縮 |
+| `OCI_DEPLOY_MODE` | `orca-only` | OCI 容器編排模式（`orca-only` 僅跑切片；`full` 同時啟動主後端 + 切片 + 郵件微服務） |
 | `MAX_CONCURRENT_SLICES` | `2` | 單機最大同時切片並行數 |
 | `CF_TUNNEL_TOKEN` | — | Cloudflare Named Tunnel 容器連線權杖 |
 | `GITHUB_WEBHOOK_SECRET` | — | GitHub Webhook HMAC 金鑰 |

@@ -26,6 +26,7 @@ from app.commerce.base import PaymentGateway, LogisticsGateway, WebhookVerifyRes
 from app.commerce.providers.ecpay import ECPayPaymentGateway, ECPayLogisticsGateway
 from app.config import settings
 from app.services.orders.coupons import validate_coupon
+from app.services.notifications.mailer import schedule_order_confirmed_email
 from app.services.slicing.gcode_utils import scan_gcode_safety
 from app.services.orders.store import order_store
 from app.services.core.runtime_config import calculate_order_pricing, runtime_config
@@ -264,6 +265,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
 
     # 情况 A：未啟用外部金流（直接進入 queued 排隊佇列）
     if not gateway:
+        schedule_order_confirmed_email(order_id)
         return {
             "success": True,
             "action": "direct",
@@ -370,6 +372,7 @@ def apply_verified_payment_result(
             updates["status"] = "queued"
         order_store.update(order_id, updates)
         logger.info(f"💰 訂單 {order_id} 付款成功 (交易號: {result.trade_no})，已排入待印佇列 (queued)！")
+        schedule_order_confirmed_email(order_id)
         return True, "Paid and queued"
 
     if result.is_pending:

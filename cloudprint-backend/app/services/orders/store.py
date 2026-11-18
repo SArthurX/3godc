@@ -66,10 +66,11 @@ def mask_email(email: str | None) -> str:
 def sanitize_order_for_public(order_dict: dict[str, Any]) -> dict[str, Any]:
     """回傳去識別化後的公開訂單資料副本，防止任何 PII 個資與敏感 token 直接暴露。"""
     sanitized = dict(order_dict)
-    # 永遠不向公開端點洩漏專屬 access_token 或原始 JSON
+    # 永遠不向公開端點洩漏專屬 access_token、原始 JSON 或內部通知歷程
     sanitized.pop("access_token", None)
     sanitized.pop("token", None)
     sanitized.pop("raw_order_json", None)
+    sanitized.pop("notifications", None)
 
     if "customer" not in sanitized or not isinstance(sanitized["customer"], dict):
         sanitized["customer"] = {

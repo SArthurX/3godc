@@ -1,0 +1,20 @@
+services:
+  mailer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cloudprint-mailer
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-8002}:8000"
+    env_file:
+      - path: .env
+        required: false
+      - path: .env.mailer
+        required: false
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+

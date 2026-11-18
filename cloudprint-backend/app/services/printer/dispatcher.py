@@ -315,6 +315,8 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
                 detail=str(e),
             )
         logger.info(f"📋 訂單 {order_id} 已成功加入排隊佇列 (排隊順位: 第 {queue_position} 位)")
+        from app.services.notifications.mailer import schedule_order_confirmed_email
+        schedule_order_confirmed_email(order_id)
         return {
             "success": True,
             "order_id": order_id,

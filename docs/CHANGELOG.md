@@ -36,15 +36,21 @@ cloudprint-backend/
 │   │   ├── moonraker.py     ✅ MoonrakerClient（支援 X-Api-Key 與 CF Zero Trust Service Token）
 │   │   ├── orders.py        ✅ LocalOrderStore（access_token、防覆寫、SSE 狀態推播訂閲）
 │   │   ├── coupons.py       ✅ 伺服器端優惠碼核銷
-│   │   └── gcode_utils.py   ✅ G-code 安全掃描器（指令白名單與溫度限制）
+│   │   ├── gcode_utils.py   ✅ G-code 安全掃描器（指令白名單與溫度限制）
+│   │   └── notifications/
+│   │       └── mailer.py    ✅ 冪等訂單確認信、moonraker-timelapse 輪詢抓取與郵件微服務派送
 │   └── schemas/
 │       └── slice.py         ✅ Pydantic models
-└── orca/
-    ├── main.py              ✅ 雲端無頭切片微服務（僅載入容器內建受信任 .3mf 設定檔）
-    ├── Dockerfile           ✅ 自動偵測 x86_64 / ARM64 (aarch64) 封裝 OrcaSlicer AppImage + profiles/
-    └── profiles/
-        ├── active.json      ✅ 明確指定預設啟用之 .3mf 設定檔 ID
-        └── ke.3mf           ✅ OrcaSlicer 完整專案設定檔（Metadata/project_settings.config）
+├── orca/
+│   ├── main.py              ✅ 雲端無頭切片微服務（僅載入容器內建受信任 .3mf 設定檔）
+│   ├── Dockerfile           ✅ 自動偵測 x86_64 / ARM64 (aarch64) 封裝 OrcaSlicer AppImage + profiles/
+│   └── profiles/
+│       ├── active.json      ✅ 明確指定預設啟用之 .3mf 設定檔 ID
+│       └── ke.3mf           ✅ OrcaSlicer 完整專案設定檔（Metadata/project_settings.config）
+└── mailer/
+    ├── main.py              ✅ 獨立郵件通知微服務（Resend / SMTP / Mock + ffmpeg 縮時自動壓縮與暫存清除）
+    ├── Dockerfile           ✅ python:3.12-slim + ffmpeg（非 root uid 10001）
+    └── .env.mailer.example  ✅ 郵件驅動金鑰與附件上限設定範本
 ```
 
 **已驗證功能**：
@@ -414,5 +420,23 @@ cloudprint-frontend/src/
 
 ---
 
-*最後更新：2026-11-16*
+## 十二、獨立 Email 通知微服務與縮時攝影自動附檔交付（2026-11-19）
+
+### 1. 獨立郵件與縮時壓縮微服務 (`cloudprint-backend/mailer/`)
+- 新增獨立容器服務 [`mailer/main.py`](../cloudprint-backend/mailer/main.py)、[`mailer/Dockerfile`](../cloudprint-backend/mailer/Dockerfile)（內建 `ffmpeg` 與非 root `uid 10001`）、[`mailer/docker-compose.yml`](../cloudprint-backend/mailer/docker-compose.yml)、[`mailer/.env.mailer.example`](../cloudprint-backend/mailer/.env.mailer.example) 與 [`mailer/README.md`](../cloudprint-backend/mailer/README.md)。
+- 支援 **`resend`**（HTTPS API，含暫時性錯誤指數退避重試）、**`smtp`**（STARTTLS 587 / SSL 465）與 **`mock`** 三種可插拔發信驅動，所有 `/send/*` 端點受 `Authorization: Bearer <MAILER_API_KEY>` 保護，且對 HTML 樣板全面 `html.escape` 並防範 Email Header Injection。
+- 收到完工縮時 `.mp4` 時自動檢查容量上限（預設 `MAILER_MAX_ATTACHMENT_MB=8`）：超標時透過 `ffmpeg` 自動兩階段壓縮（1280p → 854p H.264 `+faststart`）後以附件寄出；寄送完成（或失敗）均於 `finally` 立即清除 `/tmp/mailer_jobs/<job_id>` 暫存，不額外佔用 R2 或本機空間。
+- 更新 [`docker-compose.yml`](../cloudprint-backend/docker-compose.yml) 加入 `mailer` 服務（`profiles: ["full", "mailer"]`、掛入 `cloudprint-edge` 內網供 `prod` 與 `dev` 共用），並將 `.env.mailer` 加入 [`.gitignore`](../cloudprint-backend/.gitignore)。
+
+### 2. 主後端通知派送與 `moonraker-timelapse` 整合
+- [`moonraker.py`](../cloudprint-backend/app/services/printer/moonraker.py) 新增 `list_timelapse_files()`（`GET /server/files/list?root=timelapse`）、`download_timelapse()`（串流寫入與上限保護）與選用 `delete_timelapse()`。
+- [`notifications/mailer.py`](../cloudprint-backend/app/services/notifications/mailer.py) 實作冪等非同步通知服務（以訂單 `notifications` 欄位＋記憶體 `_inflight` 集合防止重複寄信；未設 `MAILER_URL` 靜默略過）：
+  - 訂單進入 `queued`（[`commerce/router.py`](../cloudprint-backend/app/commerce/router.py)、[`admin.py`](../cloudprint-backend/app/api/v1/admin.py)、[`dispatcher.py`](../cloudprint-backend/app/services/printer/dispatcher.py)）時寄出「訂單確認信」（附 `#token=` 專屬追蹤連結）。
+  - 訂單進入 `completed`（[`main.py`](../cloudprint-backend/app/main.py) 與 [`orders.py`](../cloudprint-backend/app/api/v1/orders.py)）時於背景輪詢等待 `moonraker-timelapse` 轉檔完成並確認檔案大小穩定後串流下載、呼叫 `cloudprint-mailer` 壓縮夾帶寄出並立刻清除暫存；若印表機未裝外掛或逾時則降級照常寄出完工信。
+- [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) 新增 `POST /api/v1/admin/notifications/test` 與 `POST /api/v1/admin/orders/{order_id}/resend-email`；[`store.py`](../cloudprint-backend/app/services/orders/store.py) 公開脫敏移除 `notifications`；[`AdminSettingsTab.vue`](../cloudprint-frontend/src/components/admin/AdminSettingsTab.vue) 顯示 Email 微服務連線狀態。
+- **自動化測試與建置驗證**：新增 [`tests/test_mailer.py`](../cloudprint-backend/tests/test_mailer.py)，執行 `tests/test_smoke.py` + `tests/test_mailer.py` 全部 22 項測試通過（`Ran 22 tests in 0.275s OK`），前端 `npm run build` 建置成功。
+
+---
+
+*最後更新：2026-11-19*
 *CloudPrint Project — Development Changelog & Security Audit Tracker*

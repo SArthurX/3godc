@@ -114,6 +114,15 @@ class Settings(BaseSettings):
     public_frontend_url: str = "https://cloudprint.quantumiceball.com"
     public_backend_url: str = "https://api.quantumiceball.com"
 
+    # ── Email 通知微服務與縮時攝影設定（未設定 MAILER_URL 時自動靜默略過）──
+    mailer_url: str = ""                 # 例: "http://mailer:8000" 或 "http://cloudprint-mailer:8000"
+    mailer_api_key: str = ""             # 需與 mailer 容器的 MAILER_API_KEY 一致
+    mailer_brand_name: str = "CloudPrint 3D"
+    timelapse_enabled: bool = True       # 列印完工時是否自動向 moonraker-timelapse 抓取縮時附於信件
+    timelapse_wait_timeout_sec: int = 90 # 完工後等待 Moonraker 轉檔完成之最長秒數
+    timelapse_poll_interval_sec: float = 5.0
+    timelapse_delete_after_send: bool = False  # 寄出縮時附件後是否順手刪除印表機端縮時檔
+
     @property
     def cf_access_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}

@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Header, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.services.notifications.mailer import schedule_order_completed_email
 from app.services.orders.store import order_store, sanitize_order_for_public
 from app.services.printer.moonraker import moonraker, PrinterState
 from app.config import settings
@@ -126,6 +127,7 @@ async def _resolve_and_authorize_order(
                 order_store.update(oid, {"status": "completed", "finished_at": now_iso})
                 order["status"] = "completed"
                 order["finished_at"] = now_iso
+                schedule_order_completed_email(oid)
         elif is_mine and telemetry.state in (PrinterState.ERROR, PrinterState.CANCELLED):
             now_iso = datetime.now(timezone.utc).isoformat()
             enriched["status"] = "failed"
@@ -143,6 +145,7 @@ async def _resolve_and_authorize_order(
                 order_store.update(oid, {"status": "completed", "finished_at": now_iso})
                 order["status"] = "completed"
                 order["finished_at"] = now_iso
+                schedule_order_completed_email(oid)
     elif order.get("status") == "completed":
         enriched["progress"] = 100
 

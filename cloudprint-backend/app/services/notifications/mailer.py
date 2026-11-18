@@ -1,0 +1,411 @@
+"""
+CloudPrint Backend — 訂單郵件通知與 Moonraker 縮時攝影派送服務
+
+職責：
+1. 訂單確認排隊 (queued) 時非同步呼叫獨立 mailer 微服務寄出「訂單確認信」
+2. 列印完工 (completed) 時於背景等待 moonraker-timelapse 完成轉檔、串流下載 .mp4 至暫存目錄，
+   傳送給 mailer 微服務壓縮並隨信夾帶寄出，寄完立即於 finally 清除暫存檔
+3. 透過訂單記錄的 notifications 欄位與記憶體 inflight 集合保證每筆訂單同一事件最多只寄一次（冪等）
+4. 未設定 MAILER_URL 時完全靜默略過，不影響無郵件環境之既有運作
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import json
+import logging
+from pathlib import Path
+import tempfile
+import time
+from typing import Any
+
+import httpx
+
+from app.config import settings
+from app.services.core.runtime_config import runtime_config
+from app.services.orders.store import order_store
+from app.services.printer.moonraker import moonraker
+
+logger = logging.getLogger(__name__)
+
+_background_tasks: set[asyncio.Task[Any]] = set()
+_inflight: set[tuple[str, str]] = set()
+
+
+def _mailer_base_url() -> str:
+    return (settings.mailer_url or "").strip().rstrip("/")
+
+
+def _mailer_headers() -> dict[str, str]:
+    api_key = (settings.mailer_api_key or "").strip()
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
+def _parse_iso_ts(raw: Any) -> float | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _extract_customer_email(order: dict[str, Any]) -> str:
+    customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
+    email = str(customer.get("email") or order.get("customer_email") or "").strip()
+    return email if ("@" in email and "\r" not in email and "\n" not in email) else ""
+
+
+def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
+    order_id = str(order.get("id") or order.get("orderId") or "")
+    access_token = str(order.get("access_token") or "")
+    frontend_base = (settings.public_frontend_url or "").strip().rstrip("/")
+    tracking_url = ""
+    if frontend_base and order_id:
+        suffix = f"#token={access_token}" if access_token else ""
+        tracking_url = f"{frontend_base}/order/{order_id}{suffix}"
+
+    customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
+    shipping = order.get("shipping") if isinstance(order.get("shipping"), dict) else {}
+    pricing = order.get("pricing") if isinstance(order.get("pricing"), dict) else {}
+    site_cfg = runtime_config.get_site()
+
+    payment_provider = str(order.get("payment_provider") or "none").lower()
+    payment_label = "綠界線上信用卡已付款" if payment_provider == "ecpay" else "訂單已確認"
+
+    total_val = pricing.get("total_price")
+    if total_val is None:
+        total_val = pricing.get("total")
+
+    return {
+        "order_id": order_id,
+        "to_email": _extract_customer_email(order),
+        "customer_name": str(customer.get("name") or order.get("customer_name") or "貴賓"),
+        "brand_name": (settings.mailer_brand_name or "CloudPrint 3D").strip(),
+        "contact_email": str(site_cfg.get("email") or "").strip(),
+        "tracking_url": tracking_url,
+        "queue_position": order.get("queue_position"),
+        "weight_g": pricing.get("weight_g"),
+        "material_cost": pricing.get("material_cost"),
+        "shipping_cost": pricing.get("shipping_cost"),
+        "discount": int(pricing.get("discount") or 0),
+        "total_price": int(total_val) if total_val is not None else None,
+        "shipping_method": str(shipping.get("method") or "7-ELEVEN 店到店門市取貨"),
+        "store_name": str(shipping.get("storeName") or ""),
+        "store_id": str(shipping.get("storeId") or ""),
+        "store_address": str(shipping.get("storeAddress") or ""),
+        "payment_label": payment_label,
+        "finished_at": str(order.get("finished_at") or ""),
+    }
+
+
+def _record_notification_state(order_id: str, event: str, state: dict[str, Any]) -> None:
+    current = order_store.get(order_id)
+    if not current:
+        return
+    notifications = dict(current.get("notifications") or {})
+    notifications[event] = state
+    order_store.update(order_id, {"notifications": notifications})
+
+
+def _select_matching_timelapse(
+    files: list[dict[str, Any]],
+    *,
+    gcode_stem: str,
+    started_ts: float | None,
+    finished_ts: float | None,
+) -> dict[str, Any] | None:
+    """
+    從 Moonraker `root=timelapse` 檔案清單中挑選最符合此筆訂單的 .mp4：
+    1. 優先比對檔名包含訂單專屬 gcode_stem（12 碼 job_id），且修改時間不早於開印前 60 秒
+    2. 次選（若機台自訂縮時檔名不含 gcode 名稱）：修改時間落於完工時間前後（>= finished_ts - 30s）之最新 .mp4
+    """
+    mp4s: list[dict[str, Any]] = []
+    for item in files:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "").strip()
+        if not path.lower().endswith(".mp4"):
+            continue
+        size = int(item.get("size") or 0)
+        if size <= 0:
+            continue
+        modified = float(item.get("modified") or 0.0)
+        mp4s.append({"path": path, "size": size, "modified": modified})
+
+    if not mp4s:
+        return None
+
+    min_ts = (started_ts - 60.0) if started_ts else ((finished_ts - 3600.0) if finished_ts else 0.0)
+    clean_stem = (gcode_stem or "").strip().lower()
+    if clean_stem:
+        # gcode_stem 為每筆切片任務專屬之 12 碼隨機 job_id，不受樹莓派系統時鐘偏差影響
+        stem_matches = [f for f in mp4s if clean_stem in f["path"].lower()]
+        if stem_matches:
+            stem_matches.sort(key=lambda x: x["modified"], reverse=True)
+            return stem_matches[0]
+
+    fallback_min_ts = (finished_ts - 30.0) if finished_ts else min_ts
+    recent = [f for f in mp4s if f["modified"] >= fallback_min_ts]
+    if recent:
+        recent.sort(key=lambda x: x["modified"], reverse=True)
+        return recent[0]
+
+    return None
+
+
+async def _wait_and_download_timelapse(
+    order: dict[str, Any],
+    dest_dir: Path,
+) -> tuple[Path | None, str]:
+    """
+    輪詢等待 moonraker-timelapse 完成轉檔並確認檔案大小穩定後下載至暫存目錄。
+    回傳 (local_mp4_path_or_none, remote_moonraker_path)
+    """
+    if not settings.timelapse_enabled:
+        return None, ""
+
+    gcode_name = str(order.get("gcode_filename") or order.get("filename") or "")
+    gcode_stem = Path(gcode_name).stem
+    started_ts = _parse_iso_ts(order.get("started_at")) or _parse_iso_ts(order.get("created_at"))
+    finished_ts = _parse_iso_ts(order.get("finished_at")) or time.time()
+
+    timeout_sec = max(0.0, float(settings.timelapse_wait_timeout_sec))
+    poll_interval = max(0.01, float(settings.timelapse_poll_interval_sec))
+    deadline = time.monotonic() + timeout_sec
+
+    last_path = ""
+    last_size = -1
+
+    while True:
+        files = await moonraker.list_timelapse_files()
+        if files is None:
+            # Moonraker 未啟用 timelapse 目錄，不浪費時間輪詢
+            return None, ""
+
+        match = _select_matching_timelapse(
+            files,
+            gcode_stem=gcode_stem,
+            started_ts=started_ts,
+            finished_ts=finished_ts,
+        )
+        now_mono = time.monotonic()
+        if match:
+            cur_path = match["path"]
+            cur_size = match["size"]
+            is_stable = (cur_path == last_path and cur_size == last_size and cur_size > 0)
+            if is_stable or now_mono >= deadline:
+                dest_file = dest_dir / Path(cur_path).name
+                ok = await moonraker.download_timelapse(cur_path, dest_file)
+                if ok and dest_file.is_file():
+                    return dest_file, cur_path
+                return None, ""
+            last_path = cur_path
+            last_size = cur_size
+
+        remaining = deadline - now_mono
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(poll_interval, remaining))
+
+    logger.info(f"ℹ️ 訂單 {order.get('id') or order.get('orderId')} 等待縮時影片逾時 ({timeout_sec:g}s)，將僅寄送純文字/HTML 完工通知。")
+    return None, ""
+
+
+async def send_order_confirmed_email(order_id: str, *, force: bool = False) -> dict[str, Any]:
+    """呼叫 mailer 微服務寄送「訂單已確認排入佇列」通知信。"""
+    base_url = _mailer_base_url()
+    if not base_url:
+        return {"skipped": True, "reason": "MAILER_URL not configured"}
+
+    order = order_store.get(order_id)
+    if not order:
+        return {"skipped": True, "reason": "order_not_found"}
+
+    existing_notif = (order.get("notifications") or {}).get("order_confirmed") or {}
+    if not force and existing_notif.get("sent"):
+        return {"skipped": True, "reason": "already_sent"}
+
+    to_email = _extract_customer_email(order)
+    if not to_email:
+        return {"skipped": True, "reason": "missing_customer_email"}
+
+    key = (order_id, "order_confirmed")
+    if key in _inflight:
+        return {"skipped": True, "reason": "in_flight"}
+
+    _inflight.add(key)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        payload = _build_order_payload(order)
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{base_url}/send/order-confirmed",
+                headers=_mailer_headers(),
+                json=payload,
+            )
+        if resp.status_code >= 400:
+            err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            _record_notification_state(order_id, "order_confirmed", {"sent": False, "last_attempt_at": now_iso, "error": err})
+            logger.warning(f"⚠️ 訂單 {order_id} 確認信寄送失敗: {err}")
+            return {"success": False, "error": err}
+
+        data = resp.json()
+        _record_notification_state(
+            order_id,
+            "order_confirmed",
+            {
+                "sent": True,
+                "sent_at": now_iso,
+                "provider": data.get("provider", ""),
+                "message_id": data.get("message_id", ""),
+            },
+        )
+        logger.info(f"📧 已寄出訂單確認信: {order_id} (provider={data.get('provider')})")
+        return {"success": True, **data}
+    except Exception as e:
+        err = str(e)[:200]
+        _record_notification_state(order_id, "order_confirmed", {"sent": False, "last_attempt_at": now_iso, "error": err})
+        logger.warning(f"⚠️ 訂單 {order_id} 確認信連線異常: {e}")
+        return {"success": False, "error": err}
+    finally:
+        _inflight.discard(key)
+
+
+async def send_order_completed_email(order_id: str, *, force: bool = False) -> dict[str, Any]:
+    """向 Moonraker 取得縮時攝影 .mp4 並呼叫 mailer 微服務壓縮附檔寄出完工通知，寄完立即刪除暫存檔。"""
+    base_url = _mailer_base_url()
+    if not base_url:
+        return {"skipped": True, "reason": "MAILER_URL not configured"}
+
+    order = order_store.get(order_id)
+    if not order:
+        return {"skipped": True, "reason": "order_not_found"}
+
+    existing_notif = (order.get("notifications") or {}).get("order_completed") or {}
+    if not force and existing_notif.get("sent"):
+        return {"skipped": True, "reason": "already_sent"}
+
+    to_email = _extract_customer_email(order)
+    if not to_email:
+        return {"skipped": True, "reason": "missing_customer_email"}
+
+    key = (order_id, "order_completed")
+    if key in _inflight:
+        return {"skipped": True, "reason": "in_flight"}
+
+    _inflight.add(key)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        payload = _build_order_payload(order)
+        with tempfile.TemporaryDirectory(prefix="cloudprint_tl_") as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            local_mp4, remote_path = await _wait_and_download_timelapse(order, tmp_dir)
+
+            async with httpx.AsyncClient(timeout=180.0) as client:
+                if local_mp4 and local_mp4.is_file():
+                    with open(local_mp4, "rb") as fp:
+                        resp = await client.post(
+                            f"{base_url}/send/order-completed",
+                            headers=_mailer_headers(),
+                            data={"payload": json.dumps(payload, ensure_ascii=False)},
+                            files={"timelapse": (local_mp4.name, fp, "video/mp4")},
+                        )
+                else:
+                    resp = await client.post(
+                        f"{base_url}/send/order-completed",
+                        headers=_mailer_headers(),
+                        data={"payload": json.dumps(payload, ensure_ascii=False)},
+                    )
+            # 離開 with TemporaryDirectory 後本機暫存縮時檔案即刻自動清除
+
+        if resp.status_code >= 400:
+            err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            _record_notification_state(order_id, "order_completed", {"sent": False, "last_attempt_at": now_iso, "error": err})
+            logger.warning(f"⚠️ 訂單 {order_id} 完工通知信寄送失敗: {err}")
+            return {"success": False, "error": err}
+
+        data = resp.json()
+        _record_notification_state(
+            order_id,
+            "order_completed",
+            {
+                "sent": True,
+                "sent_at": now_iso,
+                "provider": data.get("provider", ""),
+                "message_id": data.get("message_id", ""),
+                "timelapse_attached": bool(data.get("timelapse_attached")),
+                "timelapse_compressed": bool(data.get("timelapse_compressed")),
+                "attachment_bytes": int(data.get("attachment_bytes") or 0),
+                "timelapse_remote_path": remote_path or "",
+            },
+        )
+        if remote_path and data.get("timelapse_attached") and settings.timelapse_delete_after_send:
+            await moonraker.delete_timelapse(remote_path)
+
+        logger.info(
+            f"📧 已寄出完工通知信: {order_id} (provider={data.get('provider')}, "
+            f"timelapse_attached={data.get('timelapse_attached')}, bytes={data.get('attachment_bytes', 0)})"
+        )
+        return {"success": True, **data}
+    except Exception as e:
+        err = str(e)[:200]
+        _record_notification_state(order_id, "order_completed", {"sent": False, "last_attempt_at": now_iso, "error": err})
+        logger.warning(f"⚠️ 訂單 {order_id} 完工通知信連線異常: {e}")
+        return {"success": False, "error": err}
+    finally:
+        _inflight.discard(key)
+
+
+async def send_test_email(to_email: str) -> dict[str, Any]:
+    """供管理後台發送測試信，驗證 mailer 微服務連線與發信驅動設定。"""
+    base_url = _mailer_base_url()
+    if not base_url:
+        raise RuntimeError("尚未設定 MAILER_URL，請先啟用 Email 微服務。")
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            f"{base_url}/send/test",
+            headers=_mailer_headers(),
+            json={
+                "to_email": to_email.strip(),
+                "brand_name": (settings.mailer_brand_name or "CloudPrint 3D").strip(),
+            },
+        )
+    if resp.status_code >= 400:
+        detail = resp.text[:250]
+        try:
+            detail = str(resp.json().get("detail") or detail)
+        except Exception:
+            pass
+        raise RuntimeError(f"Email 微服務回傳錯誤 (HTTP {resp.status_code}): {detail}")
+    return resp.json()
+
+
+def _schedule_coro(coro: Any) -> asyncio.Task[Any] | None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        coro.close()
+        return None
+    task = loop.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+def schedule_order_confirmed_email(order_id: str) -> asyncio.Task[Any] | None:
+    """於背景排程寄送訂單確認信（不阻塞 API 或 Webhook 回應）。"""
+    if not _mailer_base_url() or not order_id:
+        return None
+    return _schedule_coro(send_order_confirmed_email(order_id))
+
+
+def schedule_order_completed_email(order_id: str) -> asyncio.Task[Any] | None:
+    """於背景排程抓取縮時影片並寄送完工通知信（不阻塞 5 秒遙測排程或訂單查詢）。"""
+    if not _mailer_base_url() or not order_id:
+        return None
+    return _schedule_coro(send_order_completed_email(order_id))

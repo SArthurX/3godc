@@ -167,6 +167,13 @@ job_id = hashlib.sha256(
    * **分級機台控制 (`/api/v1/admin/printer/*`)**：支援 `/pause`（Klipper `PAUSE` 暫停，不重啟韌體）、`/resume`（`RESUME` 續印）、`/cancel`（`CANCEL_PRINT` 溫和終止並退料降溫，正在列印的訂單標記為 `stopped`）、`/emergency-stop`（`M112` 硬體急停）與 `/firmware-restart`（`FIRMWARE_RESTART` 解除 `M112` 鎖死狀態）。
 6. **即時遙測與狀態同步 (SSE)**：
    * `_order_status_sync()` 每 5 秒向 Moonraker 查詢遙測，廣播至 `/api/v1/printer/telemetry/stream`（上限 50 條並行 SSE），並在偵測到作品完工/失敗後自動更新訂單狀態並清理不再被佇列引用的 G-code。
+7. **非同步 Email 通知與縮時攝影交付 (`notifications/mailer.py` → `cloudprint-mailer`)**：
+   * **訂單確認信（進入 `queued` 時觸發）**：免金流下單 (`POST /api/v1/commerce/checkout`)、綠界付款驗章入隊 (`apply_verified_payment_result`)、管理員放行 (`POST /api/v1/admin/orders/{id}/approve`) 與直印排隊 (`execute_print_local`) 皆透過 `schedule_order_confirmed_email()` 非同步呼叫 `POST {MAILER_URL}/send/order-confirmed`，隨信附上含 `#token=` 的專屬追蹤連結、金額與 7-11 取件門市資訊；並透過訂單 `notifications` 欄位＋記憶體 `_inflight` 集合確保每筆訂單同一事件僅寄送一次（冪等）。
+   * **列印完工與縮時攝影通知（進入 `completed` 時觸發）**：當 `_order_status_sync()` 或 `orders.py` 查詢同步將訂單由 `printing` 轉為 `completed` 時，由 `schedule_order_completed_email()` 於背景執行：
+     1. 輪詢 Moonraker `GET /server/files/list?root=timelapse`（上限 `TIMELAPSE_WAIT_TIMEOUT_SEC`，預設 90 秒）；優先以該訂單專屬 12 碼 `gcode_stem` 精準匹配 `.mp4`（不受樹莓派時鐘偏差影響），其次才退回比對完工時間前後之最新 `.mp4`；並待連續兩次輪詢檔案大小穩定後才開始下載，避免抓到轉檔未完成的半成品。若印表機未啟用 `timelapse` root（Moonraker 回傳 `400/404`），立即停止輪詢並直接寄送純文字／HTML 完工信。
+     2. 以串流方式下載 `.mp4` 至主後端暫存目錄並透過 `multipart/form-data` 送至 `POST {MAILER_URL}/send/order-completed`，離開 `TemporaryDirectory` 後立即刪除主後端暫存檔。
+     3. `cloudprint-mailer` 收到後檢查大小：若超過 `MAILER_MAX_ATTACHMENT_MB`（預設 8 MB），以內建 `ffmpeg` 自動執行兩階段壓縮（1280p → 854p H.264 `+faststart`）並附檔寄出；無論成功或略過，均於 `finally` 立即清除 `/tmp/mailer_jobs/<job_id>` 暫存目錄，不額外佔用 R2 或本機磁碟。若主後端啟用 `TIMELAPSE_DELETE_AFTER_SEND=true`，確認附檔寄出成功後亦會順手呼叫 Moonraker 刪除機台端原縮時檔。
+   * **未設定安全降級與手動補寄**：未設定 `MAILER_URL` 時靜默略過不影響下單與列印；管理員可透過 `POST /api/v1/admin/notifications/test` 測試連線，或以 `POST /api/v1/admin/orders/{order_id}/resend-email` 手動強制補寄。
 
 ---
 
