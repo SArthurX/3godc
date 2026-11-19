@@ -84,6 +84,10 @@ jobs:
       - name: Rebuild and reload Docker services (${{ steps.target.outputs.env }})
         run: |
           cd "${{ steps.target.outputs.dir }}/cloudprint-backend"
+          # 自動將最新的 .env.example / .env.mailer.example 欄位排版同步至既有 .env（保留全部既有值與舊欄位，絕不覆蓋機密）
+          if [ -f .env ] && [ -f scripts/sync_env.py ]; then
+            python3 scripts/sync_env.py || true
+          fi
           DIRS="data data/profiles data/fulfillment orca/custom_profiles uploads gcodes"
           if sudo -n true 2>/dev/null; then
             sudo -n mkdir -p $DIRS

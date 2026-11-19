@@ -23,8 +23,10 @@ env/
 .env
 .env.commerce
 .env.mailer
+.env*.bak
 mailer/.env
 mailer/.env.mailer
+mailer/.env*.bak
 
 # Upload & output directories
 uploads/
