@@ -31,6 +31,14 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  printerId: {
+    type: String,
+    default: '',
+  },
+  capabilities: {
+    type: Object,
+    default: () => ({}),
+  },
 })
 
 const emit = defineEmits(['close', 'pause', 'resume', 'cancel', 'estop'])
@@ -103,6 +111,7 @@ onUnmounted(() => {
             v-if="open"
             :admin-mode="true"
             :admin-token="adminToken"
+            :printer-id="printerId"
             :status="printer?.state || 'standby'"
             :flip-vertical="cameraFlipVertical"
             :mirror-horizontal="cameraMirrorHorizontal"
@@ -118,7 +127,7 @@ onUnmounted(() => {
 
           <div class="flex flex-wrap items-center gap-2">
             <button
-              v-if="printer?.state === 'printing'"
+              v-if="capabilities?.supports_pause_resume !== false && printer?.state === 'printing'"
               type="button"
               :disabled="!!actionBusyId"
               @click="emit('pause')"
@@ -127,7 +136,7 @@ onUnmounted(() => {
               ⏸ 暫停列印
             </button>
             <button
-              v-if="printer?.state === 'paused'"
+              v-if="capabilities?.supports_pause_resume !== false && printer?.state === 'paused'"
               type="button"
               :disabled="!!actionBusyId"
               @click="emit('resume')"
@@ -136,7 +145,7 @@ onUnmounted(() => {
               ▶ 繼續列印
             </button>
             <button
-              v-if="printer?.state === 'printing' || printer?.state === 'paused'"
+              v-if="capabilities?.supports_cancel !== false && (printer?.state === 'printing' || printer?.state === 'paused')"
               type="button"
               :disabled="!!actionBusyId"
               @click="emit('cancel')"
@@ -145,6 +154,7 @@ onUnmounted(() => {
               ⏹ 溫和終止
             </button>
             <button
+              v-if="capabilities?.supports_emergency_stop !== false"
               type="button"
               :disabled="!!actionBusyId"
               @click="emit('estop')"

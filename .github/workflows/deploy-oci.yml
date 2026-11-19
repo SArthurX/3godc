@@ -84,7 +84,7 @@ jobs:
       - name: Rebuild and reload Docker services (${{ steps.target.outputs.env }})
         run: |
           cd "${{ steps.target.outputs.dir }}/cloudprint-backend"
-          DIRS="data data/profiles orca/custom_profiles uploads gcodes"
+          DIRS="data data/profiles data/fulfillment orca/custom_profiles uploads gcodes"
           if sudo -n true 2>/dev/null; then
             sudo -n mkdir -p $DIRS
             sudo -n chown -R 10001:10001 $DIRS
@@ -155,4 +155,5 @@ jobs:
           PREFIX="${{ steps.target.outputs.prefix }}"
           wait_healthy "${PREFIX}orca-slicer"
           wait_healthy "${PREFIX}cloudprint-backend"
+          wait_healthy "${PREFIX}cloudprint-mailer"
 

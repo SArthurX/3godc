@@ -19,6 +19,19 @@ logger = logging.getLogger(__name__)
 
 DATA_DIR = Path("./data")
 ORDERS_FILE = DATA_DIR / "orders.json"
+FULFILLMENT_DIR = DATA_DIR / "fulfillment"
+
+
+def cleanup_fulfillment_artifact(order_id: str) -> None:
+    """清理指定訂單對應的外部多色 .3mf 工單檔案（若存在）。"""
+    safe_id = Path(str(order_id or "")).name
+    if not safe_id:
+        return
+    target = FULFILLMENT_DIR / f"{safe_id}.3mf"
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 # ── 個資去識別化（脫敏）輔助函式 ──────────────────────────────────────
@@ -171,6 +184,20 @@ class LocalOrderStore:
     def get(self, order_id: str) -> Optional[dict[str, Any]]:
         """依 order_id 取得單一訂單原始數據。"""
         return self._orders.get(order_id)
+
+    def find_by_external_id(self, source_app: str, external_order_id: str) -> Optional[dict[str, Any]]:
+        """依外部品牌站 (source_app, external_order_id) 查找既有訂單（保障冪等建單與查單）。"""
+        clean_app = (source_app or "").strip().lower()
+        clean_ext = (external_order_id or "").strip()
+        if not clean_app or not clean_ext:
+            return None
+        for record in self._orders.values():
+            if (
+                str(record.get("source_app") or "").strip().lower() == clean_app
+                and str(record.get("external_order_id") or "").strip() == clean_ext
+            ):
+                return record
+        return None
 
     def get_by_token(self, token: str) -> Optional[dict[str, Any]]:
         """依 access_token 取得單一訂單。"""

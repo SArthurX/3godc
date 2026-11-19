@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field
 
 from app.services.notifications.mailer import schedule_order_completed_email
 from app.services.orders.store import order_store, sanitize_order_for_public
-from app.services.printer.moonraker import moonraker, PrinterState
+from app.services.printer.moonraker import PrinterState
+from app.services.printer.registry import printer_registry
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -91,65 +92,86 @@ async def _resolve_and_authorize_order(
             detail="找不到指定的訂單紀錄，或驗證資訊（Token / 電話號碼）不相符。",
         )
 
-    # 4. 組合實時資訊（脫敏內部檔案名稱與內網 IP）
-    telemetry = await moonraker.get_telemetry()
+    # 4. 依訂單綁定之列印機驅動組合實時資訊（脫敏內部檔案名稱與內網 IP）
+    driver = printer_registry.resolve_for_order(order)
     enriched = dict(order)
-    enriched["is_printer_connected"] = telemetry.is_connected
-    enriched["nozzle_temp"] = telemetry.nozzle_temp
-    enriched["nozzle_target"] = (
-        telemetry.nozzle_target
-        if telemetry.nozzle_target > 0
-        else order.get("nozzle_target", 205.0)
-    )
-    enriched["bed_temp"] = telemetry.bed_temp
-    enriched["bed_target"] = (
-        telemetry.bed_target
-        if telemetry.bed_target > 0
-        else order.get("bed_target", 60.0)
-    )
-    enriched["printer_state"] = telemetry.state.value
+    if driver:
+        enriched["printer_id"] = driver.printer_id
+        enriched["printer_name"] = driver.name
+        enriched["printer_capabilities"] = driver.capabilities.to_dict()
 
-    oid = order.get("id") or order.get("orderId")
-    order_file = Path(order.get("gcode_filename") or order.get("filename") or "").name
-    current_file = Path(telemetry.filename or "").name
-    is_mine = bool(order_file and order_file == current_file)
+    if driver and driver.capabilities.supports_telemetry:
+        telemetry = await driver.get_telemetry()
+        enriched["is_printer_connected"] = telemetry.is_connected
+        enriched["nozzle_temp"] = telemetry.nozzle_temp
+        enriched["nozzle_target"] = (
+            telemetry.nozzle_target
+            if telemetry.nozzle_target > 0
+            else order.get("nozzle_target", 205.0)
+        )
+        enriched["bed_temp"] = telemetry.bed_temp
+        enriched["bed_target"] = (
+            telemetry.bed_target
+            if telemetry.bed_target > 0
+            else order.get("bed_target", 60.0)
+        )
+        enriched["printer_state"] = telemetry.state.value
 
-    if order.get("status") == "printing":
-        if is_mine and telemetry.state in (PrinterState.PRINTING, PrinterState.PAUSED):
-            enriched["status"] = "printing"
-            enriched["progress"] = round(telemetry.progress * 100, 1)
-        elif is_mine and telemetry.state == PrinterState.COMPLETE:
-            now_iso = datetime.now(timezone.utc).isoformat()
-            enriched["status"] = "completed"
-            enriched["progress"] = 100
-            enriched["finished_at"] = now_iso
-            if oid:
-                order_store.update(oid, {"status": "completed", "finished_at": now_iso})
-                order["status"] = "completed"
-                order["finished_at"] = now_iso
-                schedule_order_completed_email(oid)
-        elif is_mine and telemetry.state in (PrinterState.ERROR, PrinterState.CANCELLED):
-            now_iso = datetime.now(timezone.utc).isoformat()
-            enriched["status"] = "failed"
-            enriched["finished_at"] = now_iso
-            if oid:
-                order_store.update(oid, {"status": "failed", "finished_at": now_iso})
-                order["status"] = "failed"
-                order["finished_at"] = now_iso
-        elif not is_mine and telemetry.is_connected:
-            now_iso = datetime.now(timezone.utc).isoformat()
-            enriched["status"] = "completed"
-            enriched["progress"] = 100
-            enriched["finished_at"] = now_iso
-            if oid:
-                order_store.update(oid, {"status": "completed", "finished_at": now_iso})
-                order["status"] = "completed"
-                order["finished_at"] = now_iso
-                schedule_order_completed_email(oid)
-    elif order.get("status") == "completed":
+        oid = order.get("id") or order.get("orderId")
+        order_file = Path(order.get("gcode_filename") or order.get("filename") or "").name
+        current_file = Path(telemetry.filename or "").name
+        is_mine = bool(order_file and order_file == current_file)
+
+        if order.get("status") == "printing":
+            if is_mine and telemetry.state in (PrinterState.PRINTING, PrinterState.PAUSED):
+                enriched["status"] = "printing"
+                enriched["progress"] = round(telemetry.progress * 100, 1)
+            elif is_mine and telemetry.state == PrinterState.COMPLETE:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                enriched["status"] = "completed"
+                enriched["progress"] = 100
+                enriched["finished_at"] = now_iso
+                if oid:
+                    order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                    order["status"] = "completed"
+                    order["finished_at"] = now_iso
+                    schedule_order_completed_email(oid)
+            elif is_mine and telemetry.state in (PrinterState.ERROR, PrinterState.CANCELLED):
+                now_iso = datetime.now(timezone.utc).isoformat()
+                enriched["status"] = "failed"
+                enriched["finished_at"] = now_iso
+                if oid:
+                    order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                    order["status"] = "failed"
+                    order["finished_at"] = now_iso
+            elif not is_mine and telemetry.is_connected:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                enriched["status"] = "completed"
+                enriched["progress"] = 100
+                enriched["finished_at"] = now_iso
+                if oid:
+                    order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                    order["status"] = "completed"
+                    order["finished_at"] = now_iso
+                    schedule_order_completed_email(oid)
+    else:
+        enriched["is_printer_connected"] = bool(driver)
+        enriched["printer_state"] = "manual" if driver else "unknown"
+
+    if order.get("status") == "completed":
         enriched["progress"] = 100
 
-    enriched["stream_url"] = "/api/v1/printer/camera/ws"
+    default_pid = printer_registry.get_default_id()
+    cam_suffix = (
+        f"?printer_id={driver.printer_id}"
+        if (driver and default_pid and driver.printer_id != default_pid)
+        else ""
+    )
+    enriched["stream_url"] = (
+        f"/api/v1/printer/camera/ws{cam_suffix}"
+        if (not driver or driver.capabilities.supports_camera)
+        else ""
+    )
     if "filename" in enriched and enriched["filename"]:
         enriched["filename"] = "model_print.gcode"
 

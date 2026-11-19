@@ -6,27 +6,37 @@ CloudPrint Backend — 管理後台 API (/api/v1/admin/*)
 - 或 Cloudflare Zero Trust Access JWT (Cf-Access-Jwt-Assertion)
 """
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
 import httpx
 from pydantic import BaseModel, Field
 
 from app.commerce.providers.ecpay import ecpay_settings
 from app.config import settings
-from app.commerce.router import apply_verified_payment_result, get_payment_gateway
+from app.commerce.router import (
+    apply_verified_payment_result,
+    get_payment_gateway,
+    schedule_partner_status_callback,
+)
 from app.services.core.admin_auth import require_admin
 from app.services.notifications.mailer import (
+    schedule_order_completed_email,
     schedule_order_confirmed_email,
     send_order_completed_email,
     send_order_confirmed_email,
     send_test_email,
 )
+from app.services.printer.base import PrinterConfig, SENSITIVE_DRIVER_OPTION_KEYS
 from app.services.printer.camera_auth import CAMERA_TICKET_TTL_SEC, issue_camera_ticket
-from app.services.printer.moonraker import PrinterState, moonraker
-from app.services.orders.store import order_store
+from app.services.printer.drivers import build_printer_driver
+from app.services.printer.moonraker import PrinterState, PrinterTelemetry
+from app.services.printer.registry import printer_registry
+from app.services.orders.store import FULFILLMENT_DIR, cleanup_fulfillment_artifact, order_store
 from app.services.printer.dispatcher import (
     DispatchNextRequest,
     EmergencyStopRequest,
@@ -56,6 +66,42 @@ class AdminOrderActionRequest(BaseModel):
 class AdminConfirmRequest(BaseModel):
     confirm: bool = Field(..., description="必須明確帶入 confirm=true 以確認機台操作")
     reason: str = Field(default="", max_length=200, description="選填操作原因")
+    printer_id: str | None = Field(default=None, description="目標列印機 ID（選填，預設為系統預設機台）")
+
+
+class AdminPrinterActionRequest(BaseModel):
+    printer_id: str | None = Field(default=None, description="目標列印機 ID（選填，預設為系統預設機台）")
+
+
+class AdminAssignPrinterRequest(BaseModel):
+    printer_id: str = Field(..., min_length=2, max_length=32, description="目標列印機 ID")
+
+
+class AdminPrinterPayload(BaseModel):
+    id: str | None = Field(default=None, min_length=2, max_length=32, description="機台唯一代號（小寫英數/底線/連字號）")
+    name: str = Field(..., min_length=1, max_length=80, description="顯示名稱")
+    driver: str = Field(default="moonraker", description="驅動類型：moonraker 或 manual")
+    enabled: bool = True
+    is_default: bool = False
+    artifact_format: str = Field(default="", description="檔案格式：gcode 或 3mf（留空自動依驅動決定）")
+    max_colors: int = Field(default=1, ge=1, le=16)
+    profile_ids: list[str] = Field(default_factory=list, description="綁定之 .3mf 切片設定檔 ID 清單")
+    tags: list[str] = Field(default_factory=list, description="機台標籤（例：klipper, bambu_ams）")
+    host: str = Field(default="", max_length=512, description="列印機連線位址（如 http://192.168.0.156:7125）")
+    timeout_sec: float = Field(default=10.0, ge=2.0, le=60.0)
+    webcam_stream_url: str = Field(default="", max_length=512)
+    webcam_snapshot_url: str = Field(default="", max_length=512)
+    camera_flip_vertical: bool = True
+    camera_mirror_horizontal: bool = False
+    timelapse_enabled: bool = True
+    use_global_auth: bool = True
+    api_key: str | None = Field(default=None, max_length=256)
+    cf_access_client_id: str | None = Field(default=None, max_length=256)
+    cf_access_client_secret: str | None = Field(default=None, max_length=256)
+    clear_api_key: bool = False
+    clear_cf_access: bool = False
+    clear_driver_secret: bool = False
+    driver_options: dict[str, str] | None = None
 
 
 class AdminResendEmailRequest(BaseModel):
@@ -64,6 +110,11 @@ class AdminResendEmailRequest(BaseModel):
 
 class AdminTestEmailRequest(BaseModel):
     to_email: str = Field(..., min_length=3, max_length=254, description="接收測試信的電子郵件地址")
+
+
+class AdminMarkStatusRequest(BaseModel):
+    status: str = Field(..., pattern=r"^(printing|completed)$", description="目標狀態：printing 或 completed")
+    send_completion_email: bool = Field(default=True, description="標記為 completed 時是否自動寄送完工通知信")
 
 
 class PricingConfigPatch(BaseModel):
@@ -112,9 +163,79 @@ class AdminConfigUpdateRequest(BaseModel):
     operations: OperationsConfigPatch | None = None
 
 
-@router.get("/orders", summary="管理員取得所有訂單與機台狀態")
+async def _build_fleet_status_list(all_orders: list[dict]) -> list[dict]:
+    """並行查詢群組中所有已註冊列印機之即時狀態、佇列數與能力宣告（憑證欄位已遮罩）。"""
+    drivers = printer_registry.list_printers(include_disabled=True)
+
+    async def _fetch_one(drv) -> tuple[str, PrinterTelemetry]:
+        if not drv.config.enabled:
+            return drv.printer_id, PrinterTelemetry(error_message="機台已停用")
+        try:
+            return drv.printer_id, await drv.get_telemetry()
+        except Exception as e:
+            logger.warning(f"查詢機台即時狀態失敗 ({drv.printer_id}): {e}")
+            return drv.printer_id, PrinterTelemetry(error_message=str(e))
+
+    pairs = await asyncio.gather(*(_fetch_one(d) for d in drivers)) if drivers else []
+    telemetry_map = dict(pairs)
+
+    queue_counts: dict[str, int] = {}
+    printing_orders: dict[str, str] = {}
+    for o in all_orders:
+        st = o.get("status")
+        if st not in ("queued", "printing"):
+            continue
+        assigned = printer_registry.resolve_for_order(o)
+        if not assigned:
+            continue
+        pid = assigned.printer_id
+        if st == "queued":
+            queue_counts[pid] = queue_counts.get(pid, 0) + 1
+        elif st == "printing" and pid not in printing_orders:
+            printing_orders[pid] = str(o.get("id") or o.get("orderId") or "")
+
+    fleet: list[dict] = []
+    for drv in drivers:
+        t = telemetry_map.get(drv.printer_id) or PrinterTelemetry()
+        t_dict = telemetry_to_dict(t, driver=drv)
+        t_dict["raw_filename"] = Path(t.filename or "").name if t.filename else None
+        entry = drv.config.to_admin_dict(capabilities=drv.capabilities)
+        entry["telemetry"] = t_dict
+        entry["queue_count"] = queue_counts.get(drv.printer_id, 0)
+        entry["printing_order_id"] = printing_orders.get(drv.printer_id)
+        fleet.append(entry)
+    return fleet
+
+
+def _enrich_admin_order(order: dict) -> dict:
+    """為後台訂單清單附掛正向解析之機台 ID、名稱、驅動與能力，讓前端不需硬編碼機種特例。"""
+    enriched = dict(order)
+    drv = printer_registry.resolve_for_order(order)
+    if drv:
+        enriched["resolved_printer_id"] = drv.printer_id
+        enriched["printer_name"] = drv.name
+        enriched["printer_driver"] = drv.driver_type
+        enriched["printer_capabilities"] = drv.capabilities.to_dict()
+    else:
+        enriched["resolved_printer_id"] = str(order.get("printer_id") or "")
+        enriched["printer_name"] = str(order.get("printer_id") or order.get("printer_tag") or "未指派機台")
+        enriched["printer_driver"] = "manual"
+        enriched["printer_capabilities"] = {
+            "supports_remote_dispatch": False,
+            "supports_telemetry": False,
+            "supports_camera": False,
+            "supports_timelapse": False,
+            "supports_manual_status": True,
+            "artifact_format": "3mf" if order.get("source_3mf_filename") else "gcode",
+            "max_colors": 1,
+        }
+    return enriched
+
+
+@router.get("/orders", summary="管理員取得所有訂單與多機台群組即時狀態")
 async def admin_list_orders(
     status_filter: str | None = Query(default=None, alias="status", description="依訂單狀態篩選"),
+    printer_id: str | None = Query(default=None, description="依指派列印機 ID 篩選（選填）"),
     limit: int = Query(default=200, ge=1, le=500),
     identity: str = Depends(require_admin),
 ):
@@ -135,15 +256,23 @@ async def admin_list_orders(
         if st in counts:
             counts[st] += 1
 
-    filtered = (
-        [o for o in all_orders if o.get("status") == status_filter]
-        if status_filter and status_filter != "all"
-        else all_orders
-    )[:limit]
+    enriched_all = [_enrich_admin_order(o) for o in all_orders]
+    filtered = enriched_all
+    if status_filter and status_filter != "all":
+        filtered = [o for o in filtered if o.get("status") == status_filter]
+    if printer_id and printer_id != "all":
+        clean_pid = printer_id.strip().lower()
+        filtered = [o for o in filtered if (o.get("resolved_printer_id") or "").lower() == clean_pid]
+    filtered = filtered[:limit]
 
-    telemetry = await moonraker.get_telemetry()
-    printer_info = telemetry_to_dict(telemetry)
-    printer_info["raw_filename"] = Path(telemetry.filename or "").name if telemetry.filename else None
+    fleet = await _build_fleet_status_list(all_orders)
+    default_pid = printer_registry.get_default_id()
+    default_entry = next((p for p in fleet if p["id"] == default_pid), fleet[0] if fleet else None)
+    printer_info = (
+        default_entry["telemetry"]
+        if default_entry
+        else telemetry_to_dict(PrinterTelemetry(error_message="尚未新增列印機"))
+    )
 
     return {
         "success": True,
@@ -151,6 +280,8 @@ async def admin_list_orders(
         "counts": counts,
         "orders": filtered,
         "printer": printer_info,
+        "printers": fleet,
+        "default_printer_id": default_pid,
     }
 
 
@@ -369,9 +500,304 @@ async def admin_delete_order(
     order_store.delete(order_id)
     if gcode_name:
         cleanup_gcode_if_unreferenced(Path(gcode_name).name, exclude_order_id=order_id)
+    cleanup_fulfillment_artifact(order_id)
 
     logger.info(f"🗑️ 管理員 ({identity}) 已刪除訂單紀錄 {order_id}")
     return {"success": True, "deleted_order_id": order_id}
+
+
+@router.get("/orders/{order_id}/artifact-3mf", summary="管理員下載訂單附帶之 .3mf 工程檔")
+async def admin_download_order_artifact_3mf(
+    order_id: str,
+    identity: str = Depends(require_admin),
+):
+    order = order_store.get(order_id)
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到訂單: {order_id}")
+
+    artifact_name = Path(str(order.get("source_3mf_filename") or "")).name
+    if not artifact_name:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="此訂單未附帶 .3mf 工程檔。")
+
+    target_path = (FULFILLMENT_DIR / artifact_name).resolve()
+    fulfillment_root = FULFILLMENT_DIR.resolve()
+    if fulfillment_root not in target_path.parents or not target_path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到對應的 .3mf 檔案，可能已被清理。")
+
+    ext_id = str(order.get("external_order_id") or order_id).strip()
+    safe_dl_name = f"{Path(ext_id).name}.3mf"
+    logger.info(f"⬇️ 管理員 ({identity}) 下載訂單 .3mf: {order_id} ({artifact_name})")
+    return FileResponse(
+        path=target_path,
+        filename=safe_dl_name,
+        media_type="model/3mf",
+    )
+
+
+@router.post("/orders/{order_id}/assign-printer", summary="管理員將未開印訂單指派至指定列印機")
+async def admin_assign_order_printer(
+    order_id: str,
+    req: AdminAssignPrinterRequest,
+    identity: str = Depends(require_admin),
+):
+    order = order_store.get(order_id)
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到訂單: {order_id}")
+
+    cur_status = str(order.get("status") or "")
+    if cur_status in ("printing", "completed", "shipped"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"訂單目前為 '{cur_status}'，無法在列印中或完工後更換指派機台。",
+        )
+
+    driver = printer_registry.get(req.printer_id)
+    if not driver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到指定的列印機: {req.printer_id}")
+    if not driver.config.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台「{driver.name}」目前為停用狀態，請先啟用再指派訂單。",
+        )
+
+    updated = order_store.update(
+        order_id,
+        {
+            "printer_id": driver.printer_id,
+            "updated_by": identity,
+        },
+    )
+    logger.info(f"🔀 管理員 ({identity}) 將訂單 {order_id} 改派至機台 {driver.printer_id} ({driver.name})")
+    return {
+        "success": True,
+        "order": _enrich_admin_order(updated or order),
+        "message": f"已將訂單 {order_id} 指派至「{driver.name}」。",
+    }
+
+
+@router.post("/orders/{order_id}/mark-status", summary="管理員手動更新手動履約型機台工單狀態")
+async def admin_mark_manual_order_status(
+    order_id: str,
+    req: AdminMarkStatusRequest,
+    identity: str = Depends(require_admin),
+):
+    order = order_store.get(order_id)
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到訂單: {order_id}")
+
+    driver = printer_registry.resolve_for_order(order)
+    if driver and not driver.capabilities.supports_manual_status:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"機台「{driver.name}」支援自動化遙測與遠端派工，請透過「開印此筆」與機台狀態自動流轉，無需手動標記。",
+        )
+
+    cur_status = str(order.get("status") or "")
+    if req.status == "printing" and cur_status not in ("queued", "failed", "stopped"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"訂單目前狀態為 '{cur_status}'，僅排隊中工單可標記為列印中。",
+        )
+    if req.status == "completed" and cur_status not in ("queued", "printing"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"訂單目前狀態為 '{cur_status}'，無法標記為已完工。",
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updates: dict = {"status": req.status, "updated_by": identity}
+    if driver and not order.get("printer_id"):
+        updates["printer_id"] = driver.printer_id
+    if req.status == "printing":
+        updates["started_at"] = order.get("started_at") or now_iso
+        updates["progress"] = 5
+    else:
+        updates["finished_at"] = now_iso
+        updates["progress"] = 100
+
+    updated = order_store.update(order_id, updates)
+    logger.info(
+        f"🏷️ 管理員 ({identity}) 手動標記工單 {order_id} "
+        f"(printer={driver.printer_id if driver else (order.get('printer_id') or 'unassigned')}) -> {req.status}"
+    )
+
+    if req.status == "completed" and req.send_completion_email:
+        schedule_order_completed_email(order_id)
+    if updated:
+        schedule_partner_status_callback(updated, f"order_{req.status}")
+
+    return {"success": True, "order": _enrich_admin_order(updated or order)}
+
+
+# ── 多印表機群組管理 API (/api/v1/admin/printers/*) ────────────────
+
+
+@router.get("/printers", summary="管理員取得所有已註冊列印機、能力與即時狀態")
+async def admin_list_printers(identity: str = Depends(require_admin)):
+    all_orders = order_store.list_all(limit=500)
+    fleet = await _build_fleet_status_list(all_orders)
+    return {
+        "success": True,
+        "identity": identity,
+        "default_printer_id": printer_registry.get_default_id(),
+        "printers": fleet,
+    }
+
+
+@router.post("/printers/test-connection", summary="管理員測試草稿或既有列印機連線（支援未儲存前驗證）")
+async def admin_test_printer_draft(
+    req: AdminPrinterPayload,
+    identity: str = Depends(require_admin),
+):
+    raw = req.model_dump()
+    if not raw.get("id"):
+        raw["id"] = "probe_draft"
+
+    # 若針對既有已儲存機台進行測試且未重填機密欄位，補回既有機密以利真實測試
+    existing = runtime_config.get_printer(raw["id"]) if req.id else None
+    if existing:
+        if not raw.get("clear_api_key") and not raw.get("api_key"):
+            raw["api_key"] = existing.get("api_key", "")
+        if not raw.get("clear_cf_access"):
+            if not raw.get("cf_access_client_id"):
+                raw["cf_access_client_id"] = existing.get("cf_access_client_id", "")
+            if not raw.get("cf_access_client_secret"):
+                raw["cf_access_client_secret"] = existing.get("cf_access_client_secret", "")
+        if not raw.get("clear_driver_secret") and existing.get("driver_options"):
+            merged_opts = dict(raw.get("driver_options") or {})
+            for sk in SENSITIVE_DRIVER_OPTION_KEYS:
+                if not merged_opts.get(sk) and existing["driver_options"].get(sk):
+                    merged_opts[sk] = existing["driver_options"][sk]
+            raw["driver_options"] = merged_opts
+
+    try:
+        cfg = PrinterConfig.from_dict(raw)
+        if cfg.driver == "moonraker" and not cfg.host:
+            raise ValueError("Moonraker 機台必須填寫主機網址（host）才能測試連線")
+        ephemeral_drv = build_printer_driver(cfg)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    try:
+        result = await ephemeral_drv.test_connection()
+    finally:
+        await ephemeral_drv.close()
+
+    return {
+        "success": bool(result.get("connected")),
+        "printer_id": cfg.id,
+        "driver": cfg.driver,
+        **result,
+    }
+
+
+@router.post("/printers", summary="管理員新增列印機至群組（持久化寫入 data/runtime_config.json）")
+async def admin_create_printer(
+    req: AdminPrinterPayload,
+    identity: str = Depends(require_admin),
+):
+    if not (req.id or "").strip():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="新增列印機必須提供機台代號 (id)")
+    try:
+        saved = runtime_config.upsert_printer(req.model_dump(), is_create=True)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    printer_registry.reload()
+    all_orders = order_store.list_all(limit=500)
+    fleet = await _build_fleet_status_list(all_orders)
+    created_entry = next((p for p in fleet if p["id"] == saved["id"]), None)
+    logger.info(f"🖨️ 管理員 ({identity}) 新增列印機: {saved['id']} ({saved['driver']} / {saved['name']})")
+    return {
+        "success": True,
+        "printer": created_entry,
+        "printers": fleet,
+        "default_printer_id": printer_registry.get_default_id(),
+        "message": f"已新增列印機「{saved['name']}」({saved['id']}) 並即時套用！",
+    }
+
+
+@router.put("/printers/{printer_id}", summary="管理員更新既有列印機設定（含 IP、鏡頭、綁定設定檔與憑證）")
+async def admin_update_printer(
+    printer_id: str,
+    req: AdminPrinterPayload,
+    identity: str = Depends(require_admin),
+):
+    payload = req.model_dump()
+    payload["id"] = printer_id
+    try:
+        saved = runtime_config.upsert_printer(payload, is_create=False)
+    except KeyError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    printer_registry.reload()
+    all_orders = order_store.list_all(limit=500)
+    fleet = await _build_fleet_status_list(all_orders)
+    updated_entry = next((p for p in fleet if p["id"] == saved["id"]), None)
+    logger.info(f"🖨️ 管理員 ({identity}) 更新列印機: {saved['id']} ({saved['driver']} / {saved['name']})")
+    return {
+        "success": True,
+        "printer": updated_entry,
+        "printers": fleet,
+        "default_printer_id": printer_registry.get_default_id(),
+        "message": f"已儲存列印機「{saved['name']}」設定並熱重載完成！",
+    }
+
+
+@router.delete("/printers/{printer_id}", summary="管理員自群組移除列印機")
+async def admin_delete_printer(
+    printer_id: str,
+    identity: str = Depends(require_admin),
+):
+    clean_id = printer_id.strip().lower()
+    all_orders = order_store.list_all(limit=500)
+    for o in all_orders:
+        if o.get("status") != "printing":
+            continue
+        assigned = printer_registry.resolve_for_order(o)
+        if assigned and assigned.printer_id == clean_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"機台 '{clean_id}' 目前有進行中的列印訂單 ({o.get('id') or o.get('orderId')})，無法移除。",
+            )
+
+    try:
+        runtime_config.delete_printer(clean_id)
+    except KeyError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+    printer_registry.reload()
+    fleet = await _build_fleet_status_list(all_orders)
+    logger.info(f"🗑️ 管理員 ({identity}) 已移除列印機: {clean_id}")
+    return {
+        "success": True,
+        "deleted_printer_id": clean_id,
+        "printers": fleet,
+        "default_printer_id": printer_registry.get_default_id(),
+        "message": f"已移除列印機「{clean_id}」。",
+    }
+
+
+@router.post("/printers/{printer_id}/test", summary="管理員測試指定已儲存列印機連線")
+async def admin_test_saved_printer(
+    printer_id: str,
+    identity: str = Depends(require_admin),
+):
+    drv = printer_registry.get(printer_id)
+    if not drv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到列印機: {printer_id}")
+    result = await drv.test_connection()
+    return {
+        "success": bool(result.get("connected")),
+        "printer_id": drv.printer_id,
+        "driver": drv.driver_type,
+        **result,
+    }
+
+
+# ── 機台即時控制 API (/api/v1/admin/printer/*，皆支援指定 printer_id) ────
 
 
 @router.post("/printer/dispatch", summary="管理員開印下一筆或指定訂單")
@@ -379,52 +805,82 @@ async def admin_dispatch_print(
     req: DispatchNextRequest | None = None,
     identity: str = Depends(require_admin),
 ):
-    logger.info(f"🚀 管理員 ({identity}) 觸發開印調度 (order_id={req.order_id if req else None})")
-    return await execute_dispatch_next(req.order_id if req else None)
+    logger.info(
+        f"🚀 管理員 ({identity}) 觸發開印調度 "
+        f"(order_id={req.order_id if req else None}, printer_id={req.printer_id if req else None})"
+    )
+    return await execute_dispatch_next(
+        req.order_id if req else None,
+        printer_id=req.printer_id if req else None,
+    )
 
 
 @router.post("/printer/pause", summary="管理員暫停目前列印任務（不關閉韌體）")
-async def admin_pause_print(identity: str = Depends(require_admin)):
-    telemetry = await moonraker.get_telemetry()
+async def admin_pause_print(
+    req: AdminPrinterActionRequest | None = None,
+    printer_id: str | None = Query(default=None, description="目標列印機 ID（選填）"),
+    identity: str = Depends(require_admin),
+):
+    target_pid = (req.printer_id if req and req.printer_id else None) or printer_id
+    driver = printer_registry.get(target_pid)
+    if not driver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到列印機: {target_pid}")
+    if not driver.capabilities.supports_pause_resume:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"機台「{driver.name}」不支援遠端暫停指令。")
+
+    telemetry = await driver.get_telemetry()
     if not telemetry.is_connected:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="機台目前未連線，無法暫停。")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"機台「{driver.name}」目前未連線，無法暫停。")
     if telemetry.state != PrinterState.PRINTING:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"機台目前為 '{telemetry.state.value}'，僅列印中狀態可執行暫停。",
+            detail=f"機台「{driver.name}」目前為 '{telemetry.state.value}'，僅列印中狀態可執行暫停。",
         )
-    ok = await moonraker.pause_print()
+    ok = await driver.pause_print()
     if not ok:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Moonraker 暫停指令發送失敗。")
-    logger.info(f"⏸️ 管理員 ({identity}) 已暫停目前列印任務")
-    return {"success": True, "message": "已發送暫停指令，熱床與噴頭保持待命狀態（不會重啟韌體）。"}
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"「{driver.name}」暫停指令發送失敗。")
+    logger.info(f"⏸️ 管理員 ({identity}) 已暫停機台 {driver.printer_id} 之目前列印任務")
+    return {"success": True, "printer_id": driver.printer_id, "message": f"已對「{driver.name}」發送暫停指令，熱床與噴頭保持待命狀態。"}
 
 
 @router.post("/printer/resume", summary="管理員繼續已暫停的列印任務")
-async def admin_resume_print(identity: str = Depends(require_admin)):
-    telemetry = await moonraker.get_telemetry()
+async def admin_resume_print(
+    req: AdminPrinterActionRequest | None = None,
+    printer_id: str | None = Query(default=None, description="目標列印機 ID（選填）"),
+    identity: str = Depends(require_admin),
+):
+    target_pid = (req.printer_id if req and req.printer_id else None) or printer_id
+    driver = printer_registry.get(target_pid)
+    if not driver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到列印機: {target_pid}")
+    if not driver.capabilities.supports_pause_resume:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"機台「{driver.name}」不支援遠端繼續指令。")
+
+    telemetry = await driver.get_telemetry()
     if not telemetry.is_connected:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="機台目前未連線，無法繼續列印。")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"機台「{driver.name}」目前未連線，無法繼續列印。")
     if telemetry.state != PrinterState.PAUSED:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"機台目前為 '{telemetry.state.value}'，僅暫停狀態可繼續列印。",
+            detail=f"機台「{driver.name}」目前為 '{telemetry.state.value}'，僅暫停狀態可繼續列印。",
         )
-    ok = await moonraker.resume_print()
+    ok = await driver.resume_print()
     if not ok:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Moonraker 繼續列印指令發送失敗。")
-    logger.info(f"▶️ 管理員 ({identity}) 已繼續列印任務")
-    return {"success": True, "message": "已發送繼續列印指令！"}
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"「{driver.name}」繼續列印指令發送失敗。")
+    logger.info(f"▶️ 管理員 ({identity}) 已繼續機台 {driver.printer_id} 列印任務")
+    return {"success": True, "printer_id": driver.printer_id, "message": f"已對「{driver.name}」發送繼續列印指令！"}
 
 
 @router.post("/printer/cancel", summary="管理員溫和終止目前列印任務（CANCEL_PRINT，不重啟韌體）")
 async def admin_cancel_print(
     req: AdminConfirmRequest | None = None,
+    printer_id: str | None = Query(default=None, description="目標列印機 ID（選填）"),
     identity: str = Depends(require_admin),
 ):
     reason = req.reason.strip() if req and req.reason else ""
-    logger.warning(f"⏹️ 管理員 ({identity}) 觸發溫和終止列印 (CANCEL_PRINT)")
-    return await execute_cancel_print(identity=identity, reason=reason)
+    target_pid = (req.printer_id if req and req.printer_id else None) or printer_id
+    logger.warning(f"⏹️ 管理員 ({identity}) 觸發溫和終止列印 (CANCEL_PRINT, printer={target_pid})")
+    return await execute_cancel_print(identity=identity, reason=reason, printer_id=target_pid)
 
 
 @router.post("/printer/firmware-restart", summary="管理員執行 Klipper 韌體重啟（M112 後復歸用）")
@@ -434,18 +890,28 @@ async def admin_firmware_restart(
 ):
     if not req.confirm:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="必須帶入 confirm: true 才能重啟韌體。")
-    telemetry = await moonraker.get_telemetry()
+    driver = printer_registry.get(req.printer_id)
+    if not driver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到列印機: {req.printer_id}")
+    if not driver.capabilities.supports_firmware_restart:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"機台「{driver.name}」不支援韌體重啟指令。")
+
+    telemetry = await driver.get_telemetry()
     if telemetry.state == PrinterState.PRINTING:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="機台目前正在列印中，請先暫停或終止列印後再重啟韌體。",
+            detail=f"機台「{driver.name}」目前正在列印中，請先暫停或終止列印後再重啟韌體。",
         )
-    ok = await moonraker.firmware_restart()
+    ok = await driver.firmware_restart()
     if not ok:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Moonraker 韌體重啟指令發送失敗。")
-    await mark_active_printing_orders("stopped", mark_all_printing=True)
-    logger.warning(f"🔄 管理員 ({identity}) 已執行 Klipper FIRMWARE_RESTART")
-    return {"success": True, "message": "已發送 FIRMWARE_RESTART 指令，Klipper MCU 將於數秒內重新就緒。"}
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"「{driver.name}」韌體重啟指令發送失敗。")
+    await mark_active_printing_orders("stopped", mark_all_printing=True, printer_id=driver.printer_id)
+    logger.warning(f"🔄 管理員 ({identity}) 已執行 {driver.printer_id} FIRMWARE_RESTART")
+    return {
+        "success": True,
+        "printer_id": driver.printer_id,
+        "message": f"已對「{driver.name}」發送 FIRMWARE_RESTART 指令，MCU 將於數秒內重新就緒。",
+    }
 
 
 @router.post("/printer/emergency-stop", summary="管理員觸發機台緊急停止 (M112)")
@@ -458,14 +924,20 @@ async def admin_emergency_stop(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="必須帶入 confirm: true 才能觸發緊急停止。",
         )
-    logger.warning(f"🚨 管理員 ({identity}) 觸發機台緊急停止 (M112)！")
-    return await execute_emergency_stop(mark_all_printing=True)
+    logger.warning(f"🚨 管理員 ({identity}) 觸發機台緊急停止 (M112, printer={req.printer_id})！")
+    return await execute_emergency_stop(mark_all_printing=True, printer_id=req.printer_id)
 
 
-@router.post("/printer/camera/ticket", summary="管理員不限狀態隨時取得即時攝影機連線票券")
-async def admin_camera_ticket(identity: str = Depends(require_admin)):
+@router.post("/printer/camera/ticket", summary="管理員不限狀態隨時取得指定機台即時攝影機連線票券")
+async def admin_camera_ticket(
+    printer_id: str | None = Query(default=None, description="目標列印機 ID（選填，預設為系統預設機台）"),
+    identity: str = Depends(require_admin),
+):
+    driver = printer_registry.get(printer_id)
+    resolved_pid = driver.printer_id if driver else printer_id
     return {
-        "ticket": issue_camera_ticket(),
+        "ticket": issue_camera_ticket(resolved_pid),
+        "printer_id": resolved_pid,
         "expires_in": int(CAMERA_TICKET_TTL_SEC),
         "identity": identity,
     }
@@ -649,6 +1121,9 @@ def _build_admin_config_response(identity: str) -> dict:
     except SlicerProfileError:
         pass
 
+    fleet_drivers = printer_registry.list_printers(include_disabled=True)
+    has_moonraker = any(d.driver_type == "moonraker" and bool(d.config.host) for d in fleet_drivers)
+
     return {
         "success": True,
         "identity": identity,
@@ -659,6 +1134,7 @@ def _build_admin_config_response(identity: str) -> dict:
         "coupons": all_cfg["coupons"],
         "site": all_cfg["site"],
         "operations": all_cfg["operations"],
+        "printers": all_cfg.get("printers") or [],
         "updated_at": all_cfg["updated_at"],
         "slicer": {
             "mock_slicer": settings.mock_slicer,
@@ -669,9 +1145,11 @@ def _build_admin_config_response(identity: str) -> dict:
             "public_frontend_url": settings.public_frontend_url,
             "public_backend_url": settings.public_backend_url,
             "r2_public_domain": settings.r2_public_domain,
-            "moonraker_configured": bool(settings.moonraker_host),
+            "moonraker_configured": has_moonraker or bool(settings.moonraker_host),
+            "printers_count": len(fleet_drivers),
             "mailer_configured": bool(settings.mailer_url),
             "timelapse_enabled": settings.timelapse_enabled,
+            "partner_api_configured": bool(settings.partner_api_key),
         },
         "security": {
             "admin_token_configured": bool(settings.admin_token),

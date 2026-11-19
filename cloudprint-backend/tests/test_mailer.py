@@ -364,9 +364,16 @@ class TestBackendNotificationIntegration(unittest.TestCase):
 
             fake_delete = mock.AsyncMock(return_value=True)
 
+            rc_file = Path(tmpdir) / "runtime_config.json"
+            from app.services.core.runtime_config import RuntimeConfigStore
+            rc_store = RuntimeConfigStore(file_path=rc_file)
+
             with (
                 mock.patch.object(backend_mailer, "order_store", store),
                 mock.patch.object(admin_router_mod, "order_store", store),
+                mock.patch.object(backend_mailer, "runtime_config", rc_store),
+                mock.patch("app.services.core.runtime_config.runtime_config", rc_store),
+                mock.patch.object(settings, "moonraker_host", "http://192.168.0.156:7125"),
                 mock.patch.object(settings, "mailer_url", "http://cloudprint-mailer:8000"),
                 mock.patch.object(settings, "mailer_api_key", "key-123"),
                 mock.patch.object(settings, "public_frontend_url", "https://shop.example.com"),

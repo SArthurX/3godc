@@ -25,7 +25,8 @@ from app.config import settings
 from app.services.orders.coupons import validate_coupon
 from app.services.slicing.gcode_metadata import calculate_price, parse_gcode_metadata
 from app.services.slicing.gcode_utils import scan_gcode_safety
-from app.services.printer.moonraker import PrinterState, moonraker
+from app.services.printer.moonraker import PrinterState, PrinterTelemetry, moonraker
+from app.services.printer.registry import printer_registry
 from app.services.orders.store import order_store
 from app.services.core.runtime_config import runtime_config
 from app.services.slicing.slicer import slicer_service
@@ -58,13 +59,17 @@ def mask_internal_text(text: str | None) -> str | None:
     return t
 
 
-def telemetry_to_dict(t) -> dict:
+def telemetry_to_dict(t, *, printer_id: str | None = None, driver=None) -> dict:
     """將 PrinterTelemetry 轉為前端用的 JSON dict，遮蔽內網 IP、敏感檔名與伺服器路徑。"""
     display_filename = None
     if t.filename:
         display_filename = "model_print.gcode" if str(t.filename).endswith(".gcode") else "model_job"
 
-    return {
+    eff_pid = printer_id or (driver.printer_id if driver is not None else None)
+    default_pid = printer_registry.get_default_id()
+    suffix = f"?printer_id={eff_pid}" if (eff_pid and default_pid and eff_pid != default_pid) else ""
+
+    out = {
         "nozzle_temp": t.nozzle_temp,
         "nozzle_target": t.nozzle_target,
         "bed_temp": t.bed_temp,
@@ -76,10 +81,18 @@ def telemetry_to_dict(t) -> dict:
         "print_duration_sec": int(t.print_duration),
         "is_connected": t.is_connected,
         "error_message": mask_internal_text(t.error_message),
-        "stream_url": "/api/v1/printer/camera/ws",
-        "snapshot_url": "/api/v1/printer/snapshot",
+        "stream_url": f"/api/v1/printer/camera/ws{suffix}",
+        "snapshot_url": f"/api/v1/printer/snapshot{suffix}",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    if driver is not None:
+        out["printer_id"] = driver.printer_id
+        out["printer_name"] = driver.name
+        out["driver"] = driver.driver_type
+        out["capabilities"] = driver.capabilities.to_dict()
+    elif eff_pid:
+        out["printer_id"] = eff_pid
+    return out
 
 
 _mask_internal_text = mask_internal_text
@@ -166,6 +179,7 @@ class PrintLocalRequest(BaseModel):
         description="要列印的切片產物檔名，格式為 `{job_id}.gcode`",
     )
     order_id: str | None = Field(default=None, description="可選（後端強制覆蓋為伺服器生成）")
+    printer_id: str | None = Field(default=None, description="目標列印機 ID（選填，預設使用預設機台）")
     customer_name: str | None = Field(default="本地用戶")
     customer_phone: str | None = Field(default="")
     customer_email: str | None = Field(default="")
@@ -176,10 +190,12 @@ class PrintLocalRequest(BaseModel):
 
 class DispatchNextRequest(BaseModel):
     order_id: str | None = Field(default=None, description="指定訂單編號（選填），未指定則以 FIFO 佇列自動取下一筆")
+    printer_id: str | None = Field(default=None, description="目標列印機 ID（選填，預設依訂單綁定或系統預設機台）")
 
 
 class EmergencyStopRequest(BaseModel):
     confirm: bool = Field(..., description="必須明確帶入 confirm=true 確認觸發 M112 緊急中斷")
+    printer_id: str | None = Field(default=None, description="目標列印機 ID（選填，預設為系統預設機台）")
 
 
 # ── 本地直印與佇列調度核心 ──────────────────────────────
@@ -271,6 +287,11 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
     except SlicerProfileError:
         pass
 
+    resolved_pid = printer_registry.resolve_printer_id_for_new_order(
+        printer_id=req.printer_id or "",
+        profile_id=active_profile_id or "",
+    )
+
     order_record = {
         "id": order_id,
         "orderId": order_id,
@@ -284,6 +305,7 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
         "gcode_filename": target_path.name,
         "profile_id": active_profile_id,
         "config_hash": active_config_hash,
+        "printer_id": resolved_pid,
         "created_at": now.isoformat(),
         "customer": {
             "name": req.customer_name or "本地用戶",
@@ -314,12 +336,13 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
                 status_code=status.HTTP_409_CONFLICT,
                 detail=str(e),
             )
-        logger.info(f"📋 訂單 {order_id} 已成功加入排隊佇列 (排隊順位: 第 {queue_position} 位)")
+        logger.info(f"📋 訂單 {order_id} 已成功加入排隊佇列 (機台: {resolved_pid or 'default'}, 排隊順位: 第 {queue_position} 位)")
         from app.services.notifications.mailer import schedule_order_confirmed_email
         schedule_order_confirmed_email(order_id)
         return {
             "success": True,
             "order_id": order_id,
+            "printer_id": resolved_pid,
             "access_token": access_token,
             "tracking_url": f"/order/{order_id}#token={access_token}",
             "filename": target_path.name,
@@ -339,20 +362,33 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
             },
         }
 
-    async with _print_lock:
-        telemetry = await moonraker.get_telemetry()
+    driver = printer_registry.get(req.printer_id or resolved_pid)
+    if not driver:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="目前尚未設定任何可用列印機，請先至管理後台「印表機管理」新增機台。",
+        )
+    if not driver.capabilities.supports_remote_dispatch:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台「{driver.name}」({driver.driver_type}) 不支援遠端直接開印。",
+        )
+
+    async with printer_registry.get_dispatch_lock(driver.printer_id):
+        telemetry = await driver.get_telemetry()
         if not telemetry.is_connected:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="無法連線到列印機，請確認 Ender 3 V3 KE 已開機並連上區域網路。",
+                detail=f"無法連線到列印機「{driver.name}」，請確認機台已開機並連上網路。",
             )
 
         if telemetry.state not in PRINT_READY_STATES:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"機台目前狀態為 '{telemetry.state.value}'（非待機空閒），無法啟動新列印工作。",
+                detail=f"機台「{driver.name}」目前狀態為 '{telemetry.state.value}'（非待機空閒），無法啟動新列印工作。",
             )
 
+        order_record["printer_id"] = driver.printer_id
         try:
             order_store.create(order_record)
         except ValueError as e:
@@ -361,30 +397,27 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
                 detail=str(e),
             )
 
-        upload_success = await moonraker.upload_gcode(str(target_path), print_immediately=True)
-        if not upload_success:
-            logger.warning("直接列印上傳失敗，嘗試分步啟動...")
-            step1 = await moonraker.upload_gcode(str(target_path), print_immediately=False)
-            step2 = await moonraker.start_print(target_path.name) if step1 else False
-            if not (step1 and step2):
-                order_record["status"] = "failed"
-                order_store.update(order_id, {"status": "failed"})
-                cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台狀態。",
-                )
+        dispatched = await driver.dispatch_artifact(target_path, order=order_record)
+        if not dispatched:
+            order_record["status"] = "failed"
+            order_store.update(order_id, {"status": "failed"})
+            cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"向「{driver.name}」上傳或啟動列印時失敗，請檢查機台狀態。",
+            )
 
     cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
 
     return {
         "success": True,
         "order_id": order_id,
+        "printer_id": driver.printer_id,
         "access_token": access_token,
         "tracking_url": f"/order/{order_id}#token={access_token}",
         "filename": target_path.name,
         "status": "printing",
-        "message": f"檔案 {target_path.name} 已成功發送至 Ender-3 V3 KE，機台已開始運作！",
+        "message": f"檔案 {target_path.name} 已成功發送至 {driver.name}，機台已開始運作！",
         "printer_state": "printing",
         "nozzle_target": nozzle_target,
         "bed_target": bed_target,
@@ -399,19 +432,76 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
     }
 
 
-async def execute_dispatch_next(target_order_id: str | None = None) -> dict:
-    """共用開印調度核心（供 /printer/dispatch-next 與 /admin/printer/dispatch 共用）。"""
-    async with _print_lock:
-        telemetry = await moonraker.get_telemetry()
+def _order_belongs_to_printer(order: dict, target_printer_id: str) -> bool:
+    drv = printer_registry.resolve_for_order(order)
+    return bool(drv and drv.printer_id == target_printer_id)
+
+
+async def execute_dispatch_next(
+    target_order_id: str | None = None,
+    printer_id: str | None = None,
+) -> dict:
+    """共用多機台開印調度核心（供 /printer/dispatch-next 與 /admin/printer/dispatch 共用）。"""
+    # 1. 先解析目標機台與目標訂單（若指定 order_id，直接透過機台驅動能力檢核，避免誤觸其他機台）
+    preloaded_order: dict | None = None
+    if target_order_id:
+        preloaded_order = order_store.get(target_order_id)
+        if not preloaded_order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"找不到指定的訂單紀錄: {target_order_id}",
+            )
+        if preloaded_order.get("status") != "queued":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"訂單 {target_order_id} 當前狀態為 '{preloaded_order.get('status')}'，非排隊中 (queued) 狀態，無法調度開印。",
+            )
+        driver = printer_registry.get(printer_id) if printer_id else printer_registry.resolve_for_order(preloaded_order)
+    else:
+        driver = printer_registry.get(printer_id)
+
+    if not driver:
+        if printer_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"找不到指定的列印機: {printer_id}",
+            )
+        if target_order_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="此訂單指派的列印機尚未註冊或未支援遠端派工，請先至「印表機群組管理」新增機台或將訂單改派至可用機台。",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="目前尚未設定任何可用列印機，請先至管理後台「印表機管理」新增機台。",
+        )
+
+    if not driver.config.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台「{driver.name}」目前已停用，無法執行開印調度。",
+        )
+
+    if not driver.capabilities.supports_remote_dispatch:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"機台「{driver.name}」({driver.driver_type}) 採手動／檔案匯出履約模式，"
+                f"不支援遠端自動派工，請於後台下載 .{driver.capabilities.artifact_format} 檔案操作。"
+            ),
+        )
+
+    async with printer_registry.get_dispatch_lock(driver.printer_id):
+        telemetry = await driver.get_telemetry()
         if not telemetry.is_connected:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="無法連線到列印機，請確認機台已開機並連上網路。",
+                detail=f"無法連線到列印機「{driver.name}」，請確認機台已開機並連上網路。",
             )
         if telemetry.state not in PRINT_READY_STATES:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"機台目前狀態為 '{telemetry.state.value}'（非空閒就緒狀態），無法調度新任務。",
+                detail=f"機台「{driver.name}」目前狀態為 '{telemetry.state.value}'（非空閒就緒狀態），無法調度新任務。",
             )
 
         all_orders = order_store.list_all(limit=500)
@@ -425,43 +515,49 @@ async def execute_dispatch_next(target_order_id: str | None = None) -> dict:
                     target_order = o
                     break
             if not target_order:
-                existing = order_store.get(target_order_id)
-                if not existing:
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail=f"找不到指定的訂單紀錄: {target_order_id}",
-                    )
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"訂單 {target_order_id} 當前狀態為 '{existing.get('status')}'，非排隊中 (queued) 狀態，無法調度開印。",
+                    detail=f"訂單 {target_order_id} 狀態已變更，無法調度開印。",
                 )
-        elif queued_orders:
-            target_order = queued_orders[0]
+        else:
+            printer_queued = [o for o in queued_orders if _order_belongs_to_printer(o, driver.printer_id)]
+            if printer_queued:
+                target_order = printer_queued[0]
 
         if not target_order:
             return {
                 "success": False,
                 "dispatched": False,
-                "message": "目前排隊佇列中無待印訂單 (Queue is empty)。",
+                "printer_id": driver.printer_id,
+                "printer_name": driver.name,
+                "message": f"機台「{driver.name}」目前排隊佇列中無待印訂單 (Queue is empty)。",
                 "remaining_queue_count": 0,
             }
 
         actual_order_id = target_order.get("id") or target_order.get("orderId")
         gcode_filename = target_order.get("filename") or target_order.get("gcode_filename") or f"{actual_order_id}.gcode"
 
-        try:
-            current_prof = load_3mf_profile(None)
-            order_prof_id = target_order.get("profile_id")
-            order_cfg_hash = target_order.get("config_hash")
-            if (order_prof_id and order_prof_id != current_prof.profile_id) or (
-                order_cfg_hash and order_cfg_hash != current_prof.config_hash
-            ):
+        # 切片設定檔相容性檢查：若機台有綁定 profile_ids 則依機台綁定比對；否則預設機台比對全域啟用 3MF
+        order_prof_id = target_order.get("profile_id")
+        order_cfg_hash = target_order.get("config_hash")
+        if driver.config.profile_ids:
+            if order_prof_id and order_prof_id not in driver.config.profile_ids:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="訂單切片設定檔與當前機台設定檔不一致，請重新切片後再試。",
+                    detail=f"訂單切片檔 ({order_prof_id}) 不在機台「{driver.name}」允許之設定檔清單內。",
                 )
-        except SlicerProfileError:
-            pass
+        elif driver.config.is_default:
+            try:
+                current_prof = load_3mf_profile(None)
+                if (order_prof_id and order_prof_id != current_prof.profile_id) or (
+                    order_cfg_hash and order_cfg_hash != current_prof.config_hash
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="訂單切片設定檔與當前機台設定檔不一致，請重新切片後再試。",
+                    )
+            except SlicerProfileError:
+                pass
 
         target_path = await resolve_or_download_gcode(gcode_filename)
         if not target_path or not target_path.exists():
@@ -479,56 +575,70 @@ async def execute_dispatch_next(target_order_id: str | None = None) -> dict:
                 detail=f"G-code 安全掃描未通過: {error_msg}",
             )
 
-        upload_success = await moonraker.upload_gcode(str(target_path), print_immediately=True)
-        if not upload_success:
-            step1 = await moonraker.upload_gcode(str(target_path), print_immediately=False)
-            step2 = await moonraker.start_print(target_path.name) if step1 else False
-            if not (step1 and step2):
-                order_store.update(actual_order_id, {"status": "failed"})
-                cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="向 Moonraker 上傳或啟動列印時失敗，請檢查機台連線。",
-                )
+        dispatched = await driver.dispatch_artifact(target_path, order=target_order)
+        if not dispatched:
+            order_store.update(actual_order_id, {"status": "failed"})
+            cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"向「{driver.name}」上傳或啟動列印時失敗，請檢查機台連線。",
+            )
 
         order_store.update(
             actual_order_id,
             {
                 "status": "printing",
+                "printer_id": driver.printer_id,
                 "started_at": datetime.now(timezone.utc).isoformat(),
             },
         )
         cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
 
-        remaining_count = len([o for o in queued_orders if (o.get("id") or o.get("orderId")) != actual_order_id])
+        remaining_count = len(
+            [
+                o
+                for o in queued_orders
+                if (o.get("id") or o.get("orderId")) != actual_order_id
+                and _order_belongs_to_printer(o, driver.printer_id)
+            ]
+        )
 
-    logger.info(f"🚀 管理員已成功下發開印訂單: {actual_order_id} (檔案: {target_path.name})")
+    logger.info(f"🚀 已成功下發開印訂單: {actual_order_id} -> {driver.name} ({driver.printer_id}, 檔案: {target_path.name})")
 
     return {
         "success": True,
         "dispatched": True,
         "order_id": actual_order_id,
+        "printer_id": driver.printer_id,
+        "printer_name": driver.name,
         "filename": target_path.name,
         "printer_state": "printing",
         "remaining_queue_count": remaining_count,
-        "message": f"訂單 {actual_order_id} ({target_path.name}) 已成功下發至 Ender-3 V3 KE 開始列印！剩餘排隊數: {remaining_count}",
+        "message": f"訂單 {actual_order_id} ({target_path.name}) 已成功下發至「{driver.name}」開始列印！剩餘排隊數: {remaining_count}",
     }
 
 
-async def build_print_queue_snapshot() -> dict:
-    """查詢當前所有在佇列中等待開印的訂單清單與機台狀態。"""
+async def build_print_queue_snapshot(printer_id: str | None = None) -> dict:
+    """查詢當前在佇列中等待開印的訂單清單與機台狀態（支援依 printer_id 篩選）。"""
     all_orders = order_store.list_all(limit=500)
     queued_orders = [o for o in all_orders if o.get("status") == "queued"]
     queued_orders.sort(key=lambda x: x.get("created_at", ""))
 
-    telemetry = await moonraker.get_telemetry()
+    driver = printer_registry.get(printer_id)
+    if printer_id and driver:
+        queued_orders = [o for o in queued_orders if _order_belongs_to_printer(o, driver.printer_id)]
+
+    telemetry = await driver.get_telemetry() if driver else PrinterTelemetry(error_message="尚未設定列印機")
 
     queue_list = []
     for idx, o in enumerate(queued_orders, start=1):
+        resolved_drv = printer_registry.resolve_for_order(o)
         queue_list.append(
             {
                 "queue_position": idx,
                 "order_id": o.get("id") or o.get("orderId"),
+                "printer_id": resolved_drv.printer_id if resolved_drv else (o.get("printer_id") or ""),
+                "printer_name": resolved_drv.name if resolved_drv else "",
                 "customer_name": o.get("customer", {}).get("name", "顧客"),
                 "customer_phone": o.get("customer", {}).get("phone", ""),
                 "filename": o.get("filename"),
@@ -540,6 +650,7 @@ async def build_print_queue_snapshot() -> dict:
 
     return {
         "success": True,
+        "printer_id": driver.printer_id if driver else None,
         "queue_count": len(queue_list),
         "printer_connected": telemetry.is_connected,
         "printer_state": telemetry.state.value,
@@ -555,10 +666,11 @@ async def mark_active_printing_orders(
     *,
     active_order: dict | None = None,
     mark_all_printing: bool = False,
+    printer_id: str | None = None,
     extra_updates: dict | None = None,
     cleanup_gcode: bool = False,
 ) -> list[str]:
-    """將進行中的訂單標記為指定結束狀態（stopped / cancelled）並可選清理無引用 G-code。"""
+    """將進行中的訂單標記為指定結束狀態（stopped / cancelled），多機台時僅影響該台機台訂單。"""
     now_iso = datetime.now(timezone.utc).isoformat()
     payload = {"status": target_status, "finished_at": now_iso}
     if extra_updates:
@@ -568,7 +680,11 @@ async def mark_active_printing_orders(
     if active_order and (active_order.get("id") or active_order.get("orderId")):
         affected = [active_order]
     elif mark_all_printing:
-        affected = [o for o in order_store.list_all(limit=500) if o.get("status") == "printing"]
+        all_printing = [o for o in order_store.list_all(limit=500) if o.get("status") == "printing"]
+        if printer_id:
+            affected = [o for o in all_printing if _order_belongs_to_printer(o, printer_id)]
+        else:
+            affected = all_printing
 
     updated_ids: list[str] = []
     for o in affected:
@@ -589,44 +705,76 @@ async def mark_active_printing_orders(
                     for other in order_store.list_all(limit=500)
                 )
                 if not still_needed:
-                    await moonraker.delete_gcode(safe)
+                    drv = printer_registry.get(printer_id) if printer_id else printer_registry.resolve_for_order(o)
+                    if drv:
+                        await drv.delete_remote_artifact(safe)
     return updated_ids
 
 
 async def execute_emergency_stop(
     active_order: dict | None = None,
     mark_all_printing: bool = False,
+    printer_id: str | None = None,
 ) -> dict:
-    """共用的緊急停止 (M112) 與訂單狀態中止邏輯。"""
-    success = await moonraker.emergency_stop()
+    """共用的緊急停止 (M112) 與訂單狀態中止邏輯（多機台精準作用於指定機台）。"""
+    driver = printer_registry.get(printer_id) if printer_id else (
+        printer_registry.resolve_for_order(active_order) if active_order else printer_registry.get_default()
+    )
+    if not driver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到指定的列印機: {printer_id}")
+    if not driver.capabilities.supports_emergency_stop:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台「{driver.name}」({driver.driver_type}) 不支援遠端 M112 急停指令。",
+        )
+
+    success = await driver.emergency_stop()
     if not success:
-        return {"success": False, "message": "緊急停止訊號發送失敗"}
+        return {"success": False, "printer_id": driver.printer_id, "message": f"機台「{driver.name}」緊急停止訊號發送失敗"}
 
     await mark_active_printing_orders(
         "stopped",
         active_order=active_order,
         mark_all_printing=mark_all_printing,
+        printer_id=driver.printer_id,
     )
-    return {"success": True, "message": "已觸發緊急停止 (M112)！MCU 已緊急停機，後續需執行韌體重啟方能復歸。"}
+    return {
+        "success": True,
+        "printer_id": driver.printer_id,
+        "message": f"已對「{driver.name}」觸發緊急停止 (M112)！MCU 已緊急停機，後續需執行韌體重啟方能復歸。",
+    }
 
 
-async def execute_cancel_print(identity: str | None = None, reason: str = "") -> dict:
-    """溫和終止機台目前列印任務（不觸發 M112 韌體重啟），並同步標記印中訂單為 cancelled。"""
-    telemetry = await moonraker.get_telemetry()
+async def execute_cancel_print(
+    identity: str | None = None,
+    reason: str = "",
+    printer_id: str | None = None,
+) -> dict:
+    """溫和終止指定機台目前列印任務（不觸發 M112 韌體重啟），並同步標記該機台印中訂單為 cancelled。"""
+    driver = printer_registry.get(printer_id)
+    if not driver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到指定的列印機: {printer_id}")
+    if not driver.capabilities.supports_cancel:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台「{driver.name}」({driver.driver_type}) 不支援遠端終止列印指令。",
+        )
+
+    telemetry = await driver.get_telemetry()
     if not telemetry.is_connected:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="無法連線到列印機，請確認機台連線狀態。",
+            detail=f"無法連線到列印機「{driver.name}」，請確認機台連線狀態。",
         )
     if telemetry.state not in (PrinterState.PRINTING, PrinterState.PAUSED):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"機台目前為 '{telemetry.state.value}'，並非列印中或暫停狀態，無法執行終止列印。",
+            detail=f"機台「{driver.name}」目前為 '{telemetry.state.value}'，並非列印中或暫停狀態，無法執行終止列印。",
         )
 
-    success = await moonraker.cancel_print()
+    success = await driver.cancel_print()
     if not success:
-        return {"success": False, "message": "終止列印指令發送失敗，請檢查 Moonraker 狀態。"}
+        return {"success": False, "printer_id": driver.printer_id, "message": f"「{driver.name}」終止列印指令發送失敗，請檢查機台狀態。"}
 
     extra = {"cancelled_at": datetime.now(timezone.utc).isoformat()}
     if identity:
@@ -636,12 +784,14 @@ async def execute_cancel_print(identity: str | None = None, reason: str = "") ->
     cancelled_ids = await mark_active_printing_orders(
         "cancelled",
         mark_all_printing=True,
+        printer_id=driver.printer_id,
         extra_updates=extra,
         cleanup_gcode=True,
     )
     return {
         "success": True,
+        "printer_id": driver.printer_id,
         "cancelled_orders": cancelled_ids,
-        "message": "已發送 CANCEL_PRINT 溫和終止目前列印，韌體保持連線無須重啟。",
+        "message": f"已對「{driver.name}」發送 CANCEL_PRINT 溫和終止目前列印，韌體保持連線無須重啟。",
     }
 

@@ -9,17 +9,24 @@ CloudPrint Commerce — 獨立金流與物流 API 路由 (/api/v1/commerce/*)
 - POST /api/v1/commerce/logistics/map/callback  -> 接收超商電子地圖選店回傳並將門市資訊傳回前端視窗
 """
 
+import asyncio
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import html
 import json
 import logging
 from pathlib import Path
 import re
 import secrets
+import threading
+import time
+from typing import Any
 import urllib.parse
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, PlainTextResponse
+import httpx
 from pydantic import BaseModel, Field
 
 from app.commerce.base import PaymentGateway, LogisticsGateway, WebhookVerifyResult
@@ -53,6 +60,114 @@ _PAYMENT_PROVIDERS: dict[str, PaymentGateway] = {
 _LOGISTICS_PROVIDERS: dict[str, LogisticsGateway] = {
     "ecpay": ECPayLogisticsGateway(),
 }
+
+# ── 7-11 電子地圖短 Session 記憶（12 碼 hex 存於綠界 ExtraData，2 小時過期）──
+_MAP_SESSION_TTL_SEC = 7200.0
+_map_sessions_lock = threading.Lock()
+_map_sessions: dict[str, tuple[str, str, float]] = {}  # session_id -> (target_origin, fallback_url, created_ts)
+_partner_callback_tasks: set[asyncio.Task[Any]] = set()
+
+
+def _origin_from_url(raw_url: str) -> str:
+    parsed = urllib.parse.urlparse((raw_url or "").strip())
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return "*"
+
+
+def register_map_session(target_origin: str, fallback_url: str) -> str:
+    """註冊 12 碼短 session 供綠界 ExtraData 回傳精準 postMessage targetOrigin。"""
+    now = time.time()
+    sid = secrets.token_hex(6)
+    clean_origin = _origin_from_url(target_origin)
+    clean_fallback = (fallback_url or "").strip() or (clean_origin.rstrip("/") + "/checkout" if clean_origin != "*" else "/")
+    with _map_sessions_lock:
+        expired = [k for k, (_, _, ts) in _map_sessions.items() if now - ts > _MAP_SESSION_TTL_SEC]
+        for k in expired:
+            _map_sessions.pop(k, None)
+        _map_sessions[sid] = (clean_origin, clean_fallback, now)
+    return sid
+
+
+def resolve_map_session(extra_data: str) -> tuple[str, str]:
+    """依綠界回傳的 ExtraData 解析目標 postMessage origin 與 fallback 網址。"""
+    key = (extra_data or "").strip()
+    now = time.time()
+    if key:
+        with _map_sessions_lock:
+            entry = _map_sessions.get(key)
+            if entry and (now - entry[2]) <= _MAP_SESSION_TTL_SEC:
+                return entry[0], entry[1]
+            if entry:
+                _map_sessions.pop(key, None)
+    default_base = (settings.public_frontend_url or "").strip().rstrip("/")
+    return _origin_from_url(default_base), (f"{default_base}/checkout" if default_base else "/checkout")
+
+
+def compute_partner_signature(raw_body: bytes, secret: str) -> str:
+    digest = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return f"sha256={digest}"
+
+
+async def _deliver_partner_callback(callback_url: str, payload: dict[str, Any]) -> None:
+    raw_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ts = str(int(time.time()))
+    headers = {
+        "Content-Type": "application/json",
+        "X-Partner-Timestamp": ts,
+    }
+    secret = (settings.partner_webhook_secret or "").strip()
+    if secret:
+        headers["X-Partner-Signature"] = compute_partner_signature(raw_body, secret)
+
+    delays = (1.0, 3.0)
+    for attempt in range(len(delays) + 1):
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(callback_url, content=raw_body, headers=headers)
+            if 200 <= resp.status_code < 300:
+                logger.info(
+                    f"🔔 Partner 回呼成功 ({payload.get('source_app')} / {payload.get('external_order_id')} -> {payload.get('event')})"
+                )
+                return
+            logger.warning(f"⚠️ Partner 回呼回傳 HTTP {resp.status_code} (第 {attempt + 1} 次): {callback_url}")
+        except Exception as e:
+            logger.warning(f"⚠️ Partner 回呼連線異常 (第 {attempt + 1} 次): {e}")
+        if attempt < len(delays):
+            await asyncio.sleep(delays[attempt])
+
+
+def schedule_partner_status_callback(order: dict[str, Any], event: str) -> asyncio.Task[Any] | None:
+    """若訂單屬已註冊 Partner 且有設定 callback_url，非同步發送 HMAC-SHA256 狀態事件通知。"""
+    source_app = str(order.get("source_app") or "").strip().lower()
+    if not source_app:
+        return None
+    app_cfg = settings.get_partner_apps().get(source_app)
+    callback_url = (app_cfg or {}).get("callback_url", "").strip()
+    if not callback_url:
+        return None
+
+    payload = {
+        "event": event,
+        "source_app": source_app,
+        "order_id": str(order.get("id") or order.get("orderId") or ""),
+        "external_order_id": str(order.get("external_order_id") or ""),
+        "status": str(order.get("status") or ""),
+        "payment_status": str(order.get("payment_status") or ""),
+        "merchant_trade_no": str(order.get("merchant_trade_no") or ""),
+        "trade_no": str(order.get("trade_no") or ""),
+        "paid_amount": int((order.get("pricing") or {}).get("total_price") or 0),
+        "error_message": str(order.get("payment_error") or ""),
+        "timestamp": int(time.time()),
+    }
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    task = loop.create_task(_deliver_partner_callback(callback_url, payload))
+    _partner_callback_tasks.add(task)
+    task.add_done_callback(_partner_callback_tasks.discard)
+    return task
 
 
 def get_payment_gateway(provider_name: str | None = None) -> PaymentGateway | None:
@@ -219,6 +334,12 @@ async def create_checkout(req: UnifiedCheckoutRequest):
     except SlicerProfileError:
         pass
 
+    from app.services.printer.registry import printer_registry
+
+    resolved_pid = printer_registry.resolve_printer_id_for_new_order(
+        profile_id=active_profile_id or "",
+    )
+
     order_record = {
         "id": order_id,
         "orderId": order_id,
@@ -234,6 +355,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         "gcode_filename": target_path.name,
         "profile_id": active_profile_id,
         "config_hash": active_config_hash,
+        "printer_id": resolved_pid,
         "created_at": now.isoformat(),
         "customer": {
             "name": req.customer_name or "工藝訪客",
@@ -292,8 +414,20 @@ def _start_gateway_session(order_record: dict, gateway: PaymentGateway) -> dict:
     backend_base = settings.public_backend_url.rstrip("/")
     frontend_base = settings.public_frontend_url.rstrip("/")
     return_url = f"{backend_base}/api/v1/commerce/webhook/{gateway.provider_name}"
-    client_back_url = f"{frontend_base}{tracking_url}"
-    item_name = f"CloudPrint 3D 雲端列印 ({round(weight_g, 1)}g)"
+
+    custom_tracking = str(order_record.get("tracking_url") or "").strip()
+    if custom_tracking.startswith(("https://", "http://")):
+        client_back_url = custom_tracking
+    else:
+        client_back_url = f"{frontend_base}{tracking_url}"
+
+    custom_item_name = str(order_record.get("item_name") or "").strip()
+    if custom_item_name:
+        item_name = custom_item_name
+    elif order_record.get("brand_name"):
+        item_name = f"{order_record['brand_name']} 3D 客製作品"
+    else:
+        item_name = f"CloudPrint 3D 雲端列印 ({round(weight_g, 1)}g)"
 
     session = gateway.build_checkout_session(
         order_record=order_record,
@@ -370,9 +504,11 @@ def apply_verified_payment_result(
             updates["merchant_trade_no"] = result.merchant_trade_no
         if existing.get("status") in ("pending_payment", "payment_failed"):
             updates["status"] = "queued"
-        order_store.update(order_id, updates)
+        updated = order_store.update(order_id, updates)
         logger.info(f"💰 訂單 {order_id} 付款成功 (交易號: {result.trade_no})，已排入待印佇列 (queued)！")
         schedule_order_confirmed_email(order_id)
+        if updated:
+            schedule_partner_status_callback(updated, "payment_paid")
         return True, "Paid and queued"
 
     if result.is_pending:
@@ -384,7 +520,7 @@ def apply_verified_payment_result(
 
     if existing.get("status") == "pending_payment":
         err_msg = (raw_err_msg or result.error_message or "付款未完成或授權失敗").strip()
-        order_store.update(
+        failed_order = order_store.update(
             order_id,
             {
                 "payment_status": "failed",
@@ -395,6 +531,8 @@ def apply_verified_payment_result(
             },
         )
         logger.warning(f"❌ 訂單 {order_id} 金流付款失敗 (Msg={err_msg})，已攔截不進入排隊。")
+        if failed_order:
+            schedule_partner_status_callback(failed_order, "payment_failed")
         return True, err_msg
 
     return True, "No status transition"
@@ -551,6 +689,8 @@ async def logistics_map_callback(request: Request):
     store_id = str(form.get("CVSStoreID") or "").strip()
     store_name = str(form.get("CVSStoreName") or "").strip()
     store_address = str(form.get("CVSAddress") or "").strip()
+    extra_data = str(form.get("ExtraData") or "").strip()
+    target_origin, fallback_url = resolve_map_session(extra_data)
 
     store_payload = json.dumps(
         {
@@ -590,10 +730,10 @@ async def logistics_map_callback(request: Request):
         localStorage.setItem('cloudprint_selected_cvs_store', JSON.stringify(data.store));
       }} catch (e) {{}}
       if (window.opener && !window.opener.closed) {{
-        window.opener.postMessage(data, '*');
+        window.opener.postMessage(data, {json.dumps(target_origin)});
         window.close();
       }} else {{
-        window.location.href = {json.dumps(settings.public_frontend_url.rstrip("/") + "/checkout")};
+        window.location.href = {json.dumps(fallback_url)};
       }}
     }})();
   </script>

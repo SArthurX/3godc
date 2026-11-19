@@ -11,6 +11,7 @@ CloudPrint Backend — 持久化執行期設定服務 (data/runtime_config.json)
 
 from __future__ import annotations
 
+from contextlib import suppress
 import copy
 import json
 import logging
@@ -24,6 +25,11 @@ from typing import Any
 
 from app.commerce.providers.ecpay import ecpay_settings
 from app.config import settings
+from app.services.printer.base import (
+    PrinterConfig,
+    SENSITIVE_DRIVER_OPTION_KEYS,
+    sanitize_printer_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +117,8 @@ class RuntimeConfigStore:
                 json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
+            with suppress(OSError):
+                os.chmod(tmp_path, 0o600)
             os.replace(tmp_path, self._path)
             self._cache = copy.deepcopy(data)
             return data
@@ -214,8 +222,196 @@ class RuntimeConfigStore:
     def get_max_upload_bytes(self) -> int:
         return self.get_operations()["max_upload_size_mb"] * 1024 * 1024
 
+    def _build_bootstrap_printers(self) -> list[dict[str, Any]]:
+        """首次尚未在 runtime_config.json 儲存機台清單時，自動從 .env 匯入預設 Moonraker 主機。"""
+        host = (settings.moonraker_host or "").strip()
+        if not host:
+            return []
+        site = self.get_site()
+        raw_entry: dict[str, Any] = {
+            "id": "default_klipper",
+            "name": site.get("printer_display_name") or "預設 Klipper 機台",
+            "driver": "moonraker",
+            "enabled": True,
+            "is_default": True,
+            "artifact_format": "gcode",
+            "max_colors": 1,
+            "profile_ids": [],
+            "tags": ["klipper"],
+            "host": host,
+            "timeout_sec": settings.moonraker_timeout_sec,
+            "webcam_stream_url": (settings.webcam_stream_url or "").strip(),
+            "webcam_snapshot_url": (settings.webcam_snapshot_url or "").strip(),
+            "camera_flip_vertical": bool(site.get("camera_flip_vertical", True)),
+            "camera_mirror_horizontal": bool(site.get("camera_mirror_horizontal", False)),
+            "timelapse_enabled": bool(settings.timelapse_enabled),
+            "use_global_auth": True,
+        }
+        try:
+            return [PrinterConfig.from_dict(raw_entry).to_storage_dict()]
+        except ValueError as e:
+            logger.warning(f"⚠️ 匯入 .env 預設機台設定失敗 ({e})，將以空白 host 建立預設項目")
+            raw_entry["host"] = ""
+            raw_entry["webcam_stream_url"] = ""
+            raw_entry["webcam_snapshot_url"] = ""
+            return [PrinterConfig.from_dict(raw_entry).to_storage_dict()]
+
+    def get_printers(self) -> list[dict[str, Any]]:
+        """取得完整列印機組態清單（含本機持久化憑證，僅供後端驅動層使用，不可直接回傳前端）。"""
+        raw = self._read_raw()
+        if "printers" not in raw or not isinstance(raw.get("printers"), list):
+            return self._build_bootstrap_printers()
+
+        seen: set[str] = set()
+        result: list[dict[str, Any]] = []
+        for item in raw["printers"]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                cfg = PrinterConfig.from_dict(item)
+            except ValueError as e:
+                logger.warning(f"⚠️ 略過無效機台設定 ({item.get('id')!r}): {e}")
+                continue
+            if cfg.id in seen:
+                continue
+            seen.add(cfg.id)
+            result.append(cfg.to_storage_dict())
+
+        if result and not any(p.get("is_default") for p in result):
+            first_enabled = next((p for p in result if p.get("enabled", True)), result[0])
+            first_enabled["is_default"] = True
+        return result
+
+    def get_printer(self, printer_id: str) -> dict[str, Any] | None:
+        clean_id = str(printer_id or "").strip().lower()
+        for item in self.get_printers():
+            if item.get("id") == clean_id:
+                return item
+        return None
+
+    def upsert_printer(self, payload: dict[str, Any], *, is_create: bool = False) -> dict[str, Any]:
+        """新增或更新單一列印機組態，妥善保護既有唯寫機密並寫入 runtime_config.json。"""
+        with self._lock:
+            current = self._read_raw()
+            printers = self.get_printers()
+
+            pid = sanitize_printer_id(str(payload.get("id") or ""))
+            existing_idx = next((i for i, p in enumerate(printers) if p.get("id") == pid), None)
+
+            if is_create and existing_idx is not None:
+                raise ValueError(f"機台代號 '{pid}' 已存在，請更換其他代號或直接編輯該機台")
+            if not is_create and existing_idx is None:
+                raise KeyError(f"找不到指定的列印機: {pid}")
+
+            existing = printers[existing_idx] if existing_idx is not None else {}
+            merged = dict(existing)
+
+            for k, v in payload.items():
+                if k in ("clear_api_key", "clear_cf_access", "clear_driver_secret"):
+                    continue
+                if k in ("api_key", "cf_access_client_id", "cf_access_client_secret"):
+                    continue
+                if k == "driver_options":
+                    continue
+                if v is not None:
+                    merged[k] = v
+
+            merged["id"] = pid
+
+            # 唯寫認證欄位：留空／省略則保留既有值；明確傳入 clear_* 則清除
+            if payload.get("clear_api_key"):
+                merged["api_key"] = ""
+            elif payload.get("api_key"):
+                merged["api_key"] = str(payload["api_key"]).strip()[:256]
+            else:
+                merged["api_key"] = str(existing.get("api_key") or "")
+
+            if payload.get("clear_cf_access"):
+                merged["cf_access_client_id"] = ""
+                merged["cf_access_client_secret"] = ""
+            else:
+                if payload.get("cf_access_client_id"):
+                    merged["cf_access_client_id"] = str(payload["cf_access_client_id"]).strip()[:256]
+                else:
+                    merged["cf_access_client_id"] = str(existing.get("cf_access_client_id") or "")
+                if payload.get("cf_access_client_secret"):
+                    merged["cf_access_client_secret"] = str(payload["cf_access_client_secret"]).strip()[:256]
+                else:
+                    merged["cf_access_client_secret"] = str(existing.get("cf_access_client_secret") or "")
+
+            # driver_options（保留既有機密鍵，如未來 Bambu LAN access_code）
+            old_opts = dict(existing.get("driver_options") or {})
+            new_opts_in = payload.get("driver_options")
+            if isinstance(new_opts_in, dict):
+                merged_opts: dict[str, Any] = {}
+                for k, v in new_opts_in.items():
+                    key = str(k or "").strip().lower()
+                    if not key:
+                        continue
+                    if key in SENSITIVE_DRIVER_OPTION_KEYS:
+                        if v:
+                            merged_opts[key] = str(v).strip()
+                    elif v is not None and str(v).strip():
+                        merged_opts[key] = str(v).strip()
+                if not payload.get("clear_driver_secret"):
+                    for sk in SENSITIVE_DRIVER_OPTION_KEYS:
+                        if sk not in merged_opts and old_opts.get(sk):
+                            merged_opts[sk] = old_opts[sk]
+                merged["driver_options"] = merged_opts
+            elif payload.get("clear_driver_secret"):
+                merged["driver_options"] = {
+                    k: v for k, v in old_opts.items() if k not in SENSITIVE_DRIVER_OPTION_KEYS
+                }
+            else:
+                merged["driver_options"] = old_opts
+
+            cfg = PrinterConfig.from_dict(merged)
+            if cfg.driver == "moonraker" and not cfg.host:
+                raise ValueError("Moonraker / Klipper 機台必須填寫主機網址（例如 http://192.168.0.156:7125）")
+
+            stored = cfg.to_storage_dict()
+            if existing_idx is None:
+                if not printers:
+                    stored["is_default"] = True
+                printers.append(stored)
+            else:
+                printers[existing_idx] = stored
+
+            if stored["is_default"]:
+                for p in printers:
+                    p["is_default"] = p["id"] == pid
+            elif not any(p.get("is_default") for p in printers):
+                first_enabled = next((p for p in printers if p.get("enabled", True)), printers[0])
+                first_enabled["is_default"] = True
+
+            current["printers"] = printers
+            self._write_raw(current)
+            return next(p for p in printers if p["id"] == pid)
+
+    def delete_printer(self, printer_id: str) -> list[dict[str, Any]]:
+        """刪除指定列印機，若刪除了預設機台則自動將其餘第一台啟用機台提升為預設。"""
+        with self._lock:
+            current = self._read_raw()
+            printers = self.get_printers()
+            clean_id = str(printer_id or "").strip().lower()
+            remaining = [p for p in printers if p.get("id") != clean_id]
+            if len(remaining) == len(printers):
+                raise KeyError(f"找不到指定的列印機: {printer_id}")
+
+            if remaining and not any(p.get("is_default") for p in remaining):
+                first_enabled = next((p for p in remaining if p.get("enabled", True)), remaining[0])
+                first_enabled["is_default"] = True
+
+            current["printers"] = remaining
+            self._write_raw(current)
+            return remaining
+
     def get_all(self) -> dict[str, Any]:
         raw = self._read_raw()
+        printers_masked = [
+            PrinterConfig.from_dict(p).to_admin_dict()
+            for p in self.get_printers()
+        ]
         return {
             "active_profile_id": self.get_active_profile_id(),
             "pricing": self.get_pricing(),
@@ -223,6 +419,7 @@ class RuntimeConfigStore:
             "coupons": self.get_coupons(),
             "site": self.get_site(),
             "operations": self.get_operations(),
+            "printers": printers_masked,
             "updated_at": raw.get("updated_at"),
         }
 

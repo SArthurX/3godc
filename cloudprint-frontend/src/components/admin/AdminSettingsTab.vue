@@ -539,9 +539,10 @@ function handleSubmit() {
         </div>
         <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
           <p class="text-charcoal font-medium">硬體與資產</p>
-          <p>Moonraker：{{ config.endpoints?.moonraker_configured ? '✓ 已設定' : '✗ 未設定' }}</p>
+          <p>已註冊列印機：{{ config.endpoints?.printers_count ?? 0 }} 台（於「印表機管理」維護）</p>
           <p>R2 公開網域：{{ config.endpoints?.r2_public_domain ? '✓ 已設定' : '未設定' }}</p>
           <p>Email 微服務：{{ config.endpoints?.mailer_configured ? '✓ 已連結' : '未啟用' }}</p>
+          <p>Partner 介面：{{ config.endpoints?.partner_api_configured ? '✓ 已啟用' : '未啟用' }}</p>
         </div>
         <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
           <p class="text-charcoal font-medium">公開網域</p>

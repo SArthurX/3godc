@@ -35,6 +35,10 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  printerId: {
+    type: String,
+    default: '',
+  },
 })
 
 // 狀態：'connecting' (連線中) | 'live' (即時串流正常) | 'offline' (鏡頭離線/無訊號)
@@ -88,7 +92,7 @@ function buildWsUrl(ticket) {
 }
 
 watch(
-  () => [props.token, props.adminMode, props.adminToken],
+  () => [props.token, props.adminMode, props.adminToken, props.printerId],
   ([newTok, isAdmin]) => {
     if (isAdmin || newTok) {
       connectWebSocket()
@@ -120,9 +124,10 @@ async function connectWebSocket() {
 
   let ticket = ''
   try {
+    const pidQuery = props.printerId ? `?printer_id=${encodeURIComponent(props.printerId)}` : ''
     const endpoint = props.adminMode
-      ? '/api/v1/admin/printer/camera/ticket'
-      : '/api/v1/printer/camera/ticket'
+      ? `/api/v1/admin/printer/camera/ticket${pidQuery}`
+      : `/api/v1/printer/camera/ticket${pidQuery}`
     const headers = { 'X-CloudPrint-Client': '1' }
     if (props.adminMode) {
       if (props.adminToken) {

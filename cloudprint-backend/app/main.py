@@ -33,48 +33,69 @@ logger = logging.getLogger(__name__)
 
 
 async def _order_status_sync():
-    """單一背景排程：每 5 秒向 Moonraker 查詢一次狀態，廣播給所有遙測 SSE 並同步 printing 訂單完工狀態。"""
+    """多機台背景排程：每 5 秒巡迴所有支援遙測之列印機，廣播 SSE 並精準同步該機台之 printing 訂單。"""
+    from app.commerce.router import schedule_partner_status_callback
     from app.services.notifications.mailer import schedule_order_completed_email
-    from app.services.printer.moonraker import moonraker, PrinterState, telemetry_broadcaster
     from app.services.orders.store import order_store
+    from app.services.printer.moonraker import PrinterState
+    from app.services.printer.registry import printer_registry
 
     while True:
         try:
-            t = await moonraker.get_telemetry()
-            telemetry_broadcaster.publish(t)
-            current = Path(t.filename or "").name
-            now_iso = datetime.now(timezone.utc).isoformat()
-            all_orders = order_store.list_all(limit=500)
-            for o in all_orders:
-                if o.get("status") != "printing":
-                    continue
-                oid = o.get("id") or o.get("orderId")
-                if not oid:
-                    continue
-                order_file = Path(o.get("gcode_filename") or o.get("filename") or "").name
-                mine = bool(order_file and order_file == current)
-                transitioned = False
-                if mine and t.state == PrinterState.COMPLETE:
-                    order_store.update(oid, {"status": "completed", "finished_at": now_iso})
-                    schedule_order_completed_email(oid)
-                    transitioned = True
-                elif mine and t.state in (PrinterState.ERROR, PrinterState.CANCELLED):
-                    order_store.update(oid, {"status": "failed", "finished_at": now_iso})
-                    transitioned = True
-                elif not mine and t.is_connected:
-                    order_store.update(oid, {"status": "completed", "finished_at": now_iso})
-                    schedule_order_completed_email(oid)
-                    transitioned = True
+            drivers = [
+                drv
+                for drv in printer_registry.list_printers()
+                if drv.capabilities.supports_telemetry
+            ]
+            if drivers:
+                all_orders = order_store.list_all(limit=500)
+                now_iso = datetime.now(timezone.utc).isoformat()
+                for drv in drivers:
+                    try:
+                        t = await drv.get_telemetry()
+                        printer_registry.get_broadcaster(drv.printer_id).publish(t)
+                    except Exception as e:
+                        logger.warning(f"背景查詢機台遙測失敗 ({drv.printer_id}): {e}")
+                        continue
 
-                if transitioned and order_file:
-                    still_needed = any(
-                        (other.get("id") or other.get("orderId")) != oid
-                        and other.get("status") in ("queued", "printing")
-                        and Path(other.get("gcode_filename") or other.get("filename") or "").name == order_file
-                        for other in all_orders
-                    )
-                    if not still_needed:
-                        await moonraker.delete_gcode(order_file)
+                    current = Path(t.filename or "").name
+                    for o in all_orders:
+                        if o.get("status") != "printing":
+                            continue
+                        assigned = printer_registry.resolve_for_order(o)
+                        if not assigned or assigned.printer_id != drv.printer_id:
+                            continue
+                        oid = o.get("id") or o.get("orderId")
+                        if not oid:
+                            continue
+                        order_file = Path(o.get("gcode_filename") or o.get("filename") or "").name
+                        mine = bool(order_file and order_file == current)
+                        transitioned_event = ""
+                        updated_order = None
+                        if mine and t.state == PrinterState.COMPLETE:
+                            updated_order = order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                            schedule_order_completed_email(oid)
+                            transitioned_event = "completed"
+                        elif mine and t.state in (PrinterState.ERROR, PrinterState.CANCELLED):
+                            updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                            transitioned_event = "failed"
+                        elif not mine and t.is_connected:
+                            updated_order = order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                            schedule_order_completed_email(oid)
+                            transitioned_event = "completed"
+
+                        if transitioned_event and updated_order:
+                            schedule_partner_status_callback(updated_order, transitioned_event)
+
+                        if transitioned_event and order_file:
+                            still_needed = any(
+                                (other.get("id") or other.get("orderId")) != oid
+                                and other.get("status") in ("queued", "printing")
+                                and Path(other.get("gcode_filename") or other.get("filename") or "").name == order_file
+                                for other in all_orders
+                            )
+                            if not still_needed:
+                                await drv.delete_remote_artifact(order_file)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -84,7 +105,7 @@ async def _order_status_sync():
 
 async def _storage_cleanup_loop():
     """每小時定期清理超過 24 小時的未活躍暫存檔，並將逾時未付款的 pending_payment 訂單自動標記過期取消。"""
-    from app.services.orders.store import order_store
+    from app.services.orders.store import cleanup_fulfillment_artifact, order_store
 
     max_age_sec = 86400.0  # 24 hours
     while True:
@@ -112,6 +133,7 @@ async def _storage_cleanup_loop():
                                 "payment_error": "超過付款期限未完成付款，系統已自動取消。",
                             },
                         )
+                        cleanup_fulfillment_artifact(oid)
                         logger.info(f"🕒 訂單 {oid} 超過 24 小時未付款，已自動取消。")
                 except Exception:
                     pass
@@ -146,12 +168,13 @@ async def _storage_cleanup_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """應用程式生命週期管理。"""
-    from app.services.printer.moonraker import moonraker
+    from app.services.printer.registry import printer_registry
 
     # Startup
     settings.upload_path.mkdir(parents=True, exist_ok=True)
     settings.gcode_path.mkdir(parents=True, exist_ok=True)
 
+    fleet = printer_registry.list_printers(include_disabled=True)
     logger.info("🚀 CloudPrint Backend 啟動")
     logger.info(f"   📂 上傳目錄: {settings.upload_path.resolve()}")
     logger.info(f"   📂 Gcode 目錄: {settings.gcode_path.resolve()}")
@@ -163,8 +186,10 @@ async def lifespan(app: FastAPI):
         f"最低{settings.min_print_fee}元, "
         f"運費{settings.shipping_fee}元"
     )
-    logger.info(f"   🖨️  Moonraker: {settings.moonraker_host}")
-    logger.info(f"   📷 攝影機: {settings.webcam_stream_url}")
+    logger.info(
+        f"   🖨️  已註冊列印機群組 ({len(fleet)} 台): "
+        + (", ".join(f"{d.printer_id}[{d.driver_type}]" for d in fleet) or "尚未新增（請由 /admin 設定）")
+    )
 
     sync_task = asyncio.create_task(_order_status_sync())
     cleanup_task = asyncio.create_task(_storage_cleanup_loop())
@@ -177,7 +202,7 @@ async def lifespan(app: FastAPI):
             await sync_task
             await cleanup_task
         # Shutdown
-        await moonraker.close()
+        await printer_registry.close_all()
         logger.info("👋 CloudPrint Backend 關閉")
 
 
@@ -218,10 +243,11 @@ async def verify_custom_header(request: Request, call_next):
     """
     if request.method in ("POST", "PUT", "DELETE", "PATCH"):
         path = request.url.path
-        # 豁免外部金流/物流供應商背景回呼端點（該端點由獨立的 HMAC/CheckMacValue 簽章驗證）
+        # 豁免外部金流/物流供應商背景回呼與內網專屬 Bearer 端點（各由獨立簽章或專屬 Bearer Key 驗證）
         if path.startswith("/api/") and not (
             path.startswith("/api/v1/commerce/webhook/")
             or path == "/api/v1/commerce/logistics/map/callback"
+            or path.startswith("/api/v1/internal/")
         ):
             client_header = request.headers.get("x-cloudprint-client")
             auth_header = request.headers.get("authorization")

@@ -9,6 +9,7 @@ from app.api.v1.printer import router as printer_router
 from app.api.v1.orders import router as orders_router
 from app.api.v1.printables import router as printables_router
 from app.api.v1.admin import router as admin_router
+from app.api.v1.partner import router as partner_router
 from app.commerce.router import router as commerce_router
 from app.services.core.runtime_config import runtime_config
 from app.services.slicing.slicer import SlicerProfileError, load_3mf_profile, profile_manager
@@ -99,4 +100,5 @@ router.include_router(orders_router, prefix="/orders", tags=["訂單"])
 router.include_router(printables_router, prefix="/printables", tags=["Printables 匯入"])
 router.include_router(commerce_router, prefix="/commerce", tags=["金流與物流 (Commerce)"])
 router.include_router(admin_router, prefix="/admin", tags=["管理後台"])
+router.include_router(partner_router, prefix="/internal/partner", tags=["外部品牌整合 (Partner)"])
 

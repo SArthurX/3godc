@@ -28,7 +28,9 @@ async function routeRequest(request, env, ctx) {
     if (
       url.pathname.startsWith('/docs') ||
       url.pathname.startsWith('/openapi.json') ||
-      url.pathname.startsWith('/redoc')
+      url.pathname.startsWith('/redoc') ||
+      url.pathname.startsWith('/api/v1/internal/') ||
+      url.pathname.startsWith('/api/v1/commerce/internal/')
     ) {
       return jsonResponse({ error: 'NOT_FOUND', detail: '找不到指定的端點' }, 404)
     }

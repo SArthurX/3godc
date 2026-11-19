@@ -17,7 +17,7 @@ CloudPrint Backend — 輕量 WebSocket 攝影機中繼廣播服務 (Camera Stre
 import asyncio
 import json
 import logging
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 import httpx
 from fastapi import WebSocket, WebSocketDisconnect
@@ -39,15 +39,43 @@ MAX_TOTAL_SUBSCRIBERS = 10
 class CameraBroadcaster:
     """兼顧影像流暢度與記憶體安全上限的 WebSocket 攝影機廣播器。"""
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        stream_url_getter: Optional[Callable[[], str]] = None,
+        headers_getter: Optional[Callable[[], dict[str, str]]] = None,
+        label: str = "default",
+    ):
         # 每位觀眾的專屬有界佇列：WebSocket -> asyncio.Queue
         self.subscribers: Dict[WebSocket, asyncio.Queue] = {}
         self.latest_frame: Optional[bytes] = None
         self.is_camera_online: bool = False
         self.status_message: str = "攝影機未連線"
+        self._label = label
+        self._stream_url_getter = stream_url_getter or (lambda: settings.webcam_stream_url)
+        self._headers_getter = headers_getter or (lambda: settings.cf_access_headers)
 
         self._reader_task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
+
+    def reconfigure_source(
+        self,
+        stream_url_getter: Callable[[], str],
+        headers_getter: Callable[[], dict[str, str]],
+    ) -> None:
+        """熱重載攝影機來源網址與標頭（管理員更新機台設定時呼叫）。"""
+        self._stream_url_getter = stream_url_getter
+        self._headers_getter = headers_getter
+        if self._reader_task and not self._reader_task.done():
+            self._reader_task.cancel()
+            self._reader_task = None
+            self.latest_frame = None
+            if len(self.subscribers) > 0:
+                try:
+                    loop = asyncio.get_running_loop()
+                    self._reader_task = loop.create_task(self._upstream_reader_loop())
+                except RuntimeError:
+                    pass
 
     async def handle_client(self, websocket: WebSocket):
         """處理單一客戶端的 WebSocket 生命週期與流暢發送迴圈。"""
@@ -154,15 +182,24 @@ class CameraBroadcaster:
                     pass
 
     async def _upstream_reader_loop(self):
-        """背景持續從 Moonraker/ustreamer 拉取串流，採用二進位 SOI/EOI 標記掃描。"""
-        logger.info(f"🚀 啟動攝影機上游抓流任務: {settings.webcam_stream_url}")
-
+        """背景持續從上游拉取串流，採用二進位 SOI/EOI 標記掃描。"""
         while len(self.subscribers) > 0:
+            stream_url = (self._stream_url_getter() or "").strip()
+            if not stream_url:
+                await self._broadcast_status(False, "此機台尚未設定攝影機串流網址")
+                try:
+                    await asyncio.sleep(5)
+                except asyncio.CancelledError:
+                    break
+                continue
+
+            logger.info(f"🚀 啟動攝影機上游抓流任務 [{self._label}]: {stream_url}")
             try:
-                # 建立無讀取逾時的 HTTP 串流客戶端（若設定 Cloudflare Access 則自動附帶憑證標頭）
+                # 建立無讀取逾時的 HTTP 串流客戶端（自動附帶該機台認證標頭）
                 timeout_cfg = httpx.Timeout(connect=5.0, read=None, write=5.0, pool=None)
-                async with httpx.AsyncClient(timeout=timeout_cfg, headers=settings.cf_access_headers) as client:
-                    async with client.stream("GET", settings.webcam_stream_url) as response:
+                headers = self._headers_getter() or {}
+                async with httpx.AsyncClient(timeout=timeout_cfg, headers=headers) as client:
+                    async with client.stream("GET", stream_url) as response:
                         if response.status_code != 200:
                             raise ConnectionError(f"攝影機回傳 HTTP {response.status_code}")
 

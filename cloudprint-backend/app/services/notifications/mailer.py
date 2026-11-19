@@ -25,7 +25,9 @@ import httpx
 from app.config import settings
 from app.services.core.runtime_config import runtime_config
 from app.services.orders.store import order_store
+from app.services.printer.base import PrinterDriver
 from app.services.printer.moonraker import moonraker
+from app.services.printer.registry import printer_registry
 
 logger = logging.getLogger(__name__)
 
@@ -63,11 +65,15 @@ def _extract_customer_email(order: dict[str, Any]) -> str:
 def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
     order_id = str(order.get("id") or order.get("orderId") or "")
     access_token = str(order.get("access_token") or "")
-    frontend_base = (settings.public_frontend_url or "").strip().rstrip("/")
-    tracking_url = ""
-    if frontend_base and order_id:
-        suffix = f"#token={access_token}" if access_token else ""
-        tracking_url = f"{frontend_base}/order/{order_id}{suffix}"
+    custom_tracking = str(order.get("tracking_url") or "").strip()
+    if custom_tracking.startswith(("https://", "http://")):
+        tracking_url = custom_tracking
+    else:
+        frontend_base = (settings.public_frontend_url or "").strip().rstrip("/")
+        tracking_url = ""
+        if frontend_base and order_id:
+            suffix = f"#token={access_token}" if access_token else ""
+            tracking_url = f"{frontend_base}/order/{order_id}{suffix}"
 
     customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
     shipping = order.get("shipping") if isinstance(order.get("shipping"), dict) else {}
@@ -81,11 +87,13 @@ def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
     if total_val is None:
         total_val = pricing.get("total")
 
+    brand_name = str(order.get("brand_name") or settings.mailer_brand_name or "CloudPrint 3D").strip()
+
     return {
-        "order_id": order_id,
+        "order_id": str(order.get("external_order_id") or order_id),
         "to_email": _extract_customer_email(order),
         "customer_name": str(customer.get("name") or order.get("customer_name") or "貴賓"),
-        "brand_name": (settings.mailer_brand_name or "CloudPrint 3D").strip(),
+        "brand_name": brand_name,
         "contact_email": str(site_cfg.get("email") or "").strip(),
         "tracking_url": tracking_url,
         "queue_position": order.get("queue_position"),
@@ -159,14 +167,15 @@ def _select_matching_timelapse(
 
 
 async def _wait_and_download_timelapse(
+    driver: PrinterDriver,
     order: dict[str, Any],
     dest_dir: Path,
 ) -> tuple[Path | None, str]:
     """
-    輪詢等待 moonraker-timelapse 完成轉檔並確認檔案大小穩定後下載至暫存目錄。
-    回傳 (local_mp4_path_or_none, remote_moonraker_path)
+    向該訂單對應的列印機驅動輪詢等待縮時影片轉檔完成並下載至暫存目錄。
+    回傳 (local_mp4_path_or_none, remote_timelapse_path)
     """
-    if not settings.timelapse_enabled:
+    if not settings.timelapse_enabled or not driver.capabilities.supports_timelapse:
         return None, ""
 
     gcode_name = str(order.get("gcode_filename") or order.get("filename") or "")
@@ -182,9 +191,9 @@ async def _wait_and_download_timelapse(
     last_size = -1
 
     while True:
-        files = await moonraker.list_timelapse_files()
+        files = await driver.list_timelapse_files()
         if files is None:
-            # Moonraker 未啟用 timelapse 目錄，不浪費時間輪詢
+            # 該機台未啟用或不支援縮時目錄，不浪費時間輪詢
             return None, ""
 
         match = _select_matching_timelapse(
@@ -200,7 +209,7 @@ async def _wait_and_download_timelapse(
             is_stable = (cur_path == last_path and cur_size == last_size and cur_size > 0)
             if is_stable or now_mono >= deadline:
                 dest_file = dest_dir / Path(cur_path).name
-                ok = await moonraker.download_timelapse(cur_path, dest_file)
+                ok = await driver.download_timelapse(cur_path, dest_file)
                 if ok and dest_file.is_file():
                     return dest_file, cur_path
                 return None, ""
@@ -302,9 +311,13 @@ async def send_order_completed_email(order_id: str, *, force: bool = False) -> d
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
         payload = _build_order_payload(order)
+        driver = printer_registry.resolve_for_order(order)
         with tempfile.TemporaryDirectory(prefix="cloudprint_tl_") as tmp_dir_str:
             tmp_dir = Path(tmp_dir_str)
-            local_mp4, remote_path = await _wait_and_download_timelapse(order, tmp_dir)
+            if driver and driver.capabilities.supports_timelapse:
+                local_mp4, remote_path = await _wait_and_download_timelapse(driver, order, tmp_dir)
+            else:
+                local_mp4, remote_path = None, ""
 
             async with httpx.AsyncClient(timeout=180.0) as client:
                 if local_mp4 and local_mp4.is_file():
@@ -344,8 +357,8 @@ async def send_order_completed_email(order_id: str, *, force: bool = False) -> d
                 "timelapse_remote_path": remote_path or "",
             },
         )
-        if remote_path and data.get("timelapse_attached") and settings.timelapse_delete_after_send:
-            await moonraker.delete_timelapse(remote_path)
+        if driver and remote_path and data.get("timelapse_attached") and settings.timelapse_delete_after_send:
+            await driver.delete_timelapse(remote_path)
 
         logger.info(
             f"📧 已寄出完工通知信: {order_id} (provider={data.get('provider')}, "

@@ -5,7 +5,9 @@ CloudPrint Backend — 全域設定
 方便在不同機台間切換而不需修改程式碼。
 """
 
+import json
 from pathlib import Path
+from typing import Any
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -86,17 +88,13 @@ class Settings(BaseSettings):
 
     max_upload_size_mb: int = 50  # 上傳檔案大小上限（MB），保護記憶體有限的嵌入式節點 (Pi Zero 2W)
 
-    # ── Moonraker / 列印機 ──────────────────────
-    # Moonraker REST API 基礎 URL
-    moonraker_host: str = "http://192.168.0.156:7125"
-    # API 呼叫逾時秒數
+    # ── Moonraker / 列印機（選填：首次啟動自動匯入預設機台；建議由 /admin 印表機管理動態維護）──
+    moonraker_host: str = ""
     moonraker_timeout_sec: float = 10.0
 
-    # ── 攝影機設定 ──────────────────────────────
-    # 攝影機 MJPEG 串流 URL（前端直連）
-    webcam_stream_url: str = "http://192.168.0.156/webcam/?action=stream"
-    # 攝影機單張快照 URL
-    webcam_snapshot_url: str = "http://192.168.0.156/webcam/?action=snapshot"
+    # ── 攝影機設定（選填：首次啟動自動匯入預設機台；建議由 /admin 印表機管理動態維護）──
+    webcam_stream_url: str = ""
+    webcam_snapshot_url: str = ""
 
     # ── Cloudflare Access 與 Moonraker API 憑證（選填：保護遠端 Moonraker / Webcam Tunnel）──
     moonraker_api_key: str = ""
@@ -122,6 +120,36 @@ class Settings(BaseSettings):
     timelapse_wait_timeout_sec: int = 90 # 完工後等待 Moonraker 轉檔完成之最長秒數
     timelapse_poll_interval_sec: float = 5.0
     timelapse_delete_after_send: bool = False  # 寄出縮時附件後是否順手刪除印表機端縮時檔
+
+    # ── 外部品牌 Partner 內部整合介面（選填，留空則 /api/v1/internal/partner/* 回 503 Fail-Closed）──
+    partner_api_key: str = ""            # 內部呼叫驗證金鑰 (Authorization: Bearer <PARTNER_API_KEY>)
+    partner_webhook_secret: str = ""     # 選填：發送狀態回呼給外部品牌站之 HMAC-SHA256 共享金鑰
+    partner_apps_json: str = ""          # 外部應用白名單 JSON（限制 allowed_origin / fallback_checkout_url / callback_url）
+
+    def get_partner_apps(self) -> dict[str, dict[str, str]]:
+        """解析 PARTNER_APPS_JSON 白名單；格式錯誤或留空時安全退回空字典 (Fail-Closed)。"""
+        raw = (self.partner_apps_json or "").strip()
+        if not raw:
+            return {}
+        try:
+            parsed: Any = json.loads(raw)
+        except Exception:
+            return {}
+        if not isinstance(parsed, dict):
+            return {}
+        out: dict[str, dict[str, str]] = {}
+        for app_id, cfg in parsed.items():
+            if not isinstance(app_id, str) or not isinstance(cfg, dict):
+                continue
+            key = app_id.strip().lower()
+            if not key:
+                continue
+            out[key] = {
+                "allowed_origin": str(cfg.get("allowed_origin") or "").strip().rstrip("/"),
+                "fallback_checkout_url": str(cfg.get("fallback_checkout_url") or "").strip(),
+                "callback_url": str(cfg.get("callback_url") or "").strip(),
+            }
+        return out
 
     @property
     def cf_access_headers(self) -> dict[str, str]:

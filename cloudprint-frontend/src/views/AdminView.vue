@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import AdminCameraModal from '../components/admin/AdminCameraModal.vue'
+import AdminPrintersTab from '../components/admin/AdminPrintersTab.vue'
 import AdminProfilesTab from '../components/admin/AdminProfilesTab.vue'
 import AdminSettingsTab from '../components/admin/AdminSettingsTab.vue'
 import { loadSiteConfig } from '../composables/useSiteConfig.js'
@@ -19,15 +20,24 @@ const actionBusyId = ref('')
 const bannerMessage = ref('')
 const bannerIsError = ref(false)
 
-const activeTab = ref('orders') // 'orders' | 'profiles' | 'settings'
+const activeTab = ref('orders') // 'orders' | 'printers' | 'profiles' | 'settings'
 const cameraModalOpen = ref(false)
 
 const statusFilter = ref('all')
+const printerFilter = ref('all')
 const searchText = ref('')
 const orders = ref([])
 const counts = ref({})
 const printer = ref(null)
+const printers = ref([])
+const defaultPrinterId = ref('')
+const selectedPrinterId = ref('')
 const systemConfig = ref(null)
+
+const printersLoading = ref(false)
+const savingPrinter = ref(false)
+const testingPrinterId = ref('')
+const draftPrinterTestResult = ref(null)
 
 const profiles = ref([])
 const activeProfileId = ref('')
@@ -62,8 +72,22 @@ const FILTER_TABS = [
   { key: 'cancelled', label: '已取消' },
 ]
 
+const selectedPrinter = computed(() => {
+  if (!printers.value.length) return null
+  return (
+    printers.value.find((p) => p.id === selectedPrinterId.value) ||
+    printers.value.find((p) => p.id === defaultPrinterId.value) ||
+    printers.value[0]
+  )
+})
+
+const selectedTelemetry = computed(() => selectedPrinter.value?.telemetry || printer.value || null)
+const selectedCapabilities = computed(() => selectedPrinter.value?.capabilities || {})
+const enabledPrinters = computed(() => printers.value.filter((p) => p.enabled !== false))
+
 const displayMachineName = computed(
   () =>
+    selectedPrinter.value?.name ||
     systemConfig.value?.site?.printer_display_name ||
     systemConfig.value?.active_profile?.machine_name ||
     '雲端 3D 列印機台'
@@ -122,6 +146,13 @@ async function fetchDashboard(silent = false) {
     orders.value = data.orders || []
     counts.value = data.counts || {}
     printer.value = data.printer || null
+    if (Array.isArray(data.printers)) {
+      printers.value = data.printers
+      defaultPrinterId.value = data.default_printer_id || ''
+      if (!selectedPrinterId.value || !printers.value.some((p) => p.id === selectedPrinterId.value)) {
+        selectedPrinterId.value = defaultPrinterId.value || printers.value[0]?.id || ''
+      }
+    }
     return true
   } catch (err) {
     showBanner(`無法連線到後端: ${err.message}`, true)
@@ -268,15 +299,176 @@ async function deleteOrder(order) {
   }
 }
 
-async function dispatchPrint(orderId = null) {
-  const label = orderId ? `指定訂單 ${orderId}` : '佇列下一筆訂單'
+async function fetchPrinters() {
+  printersLoading.value = true
+  try {
+    const resp = await fetch('/api/v1/admin/printers', { headers: buildHeaders() })
+    if (resp.ok) {
+      const data = await resp.json()
+      printers.value = data.printers || []
+      defaultPrinterId.value = data.default_printer_id || ''
+      if (!selectedPrinterId.value || !printers.value.some((p) => p.id === selectedPrinterId.value)) {
+        selectedPrinterId.value = defaultPrinterId.value || printers.value[0]?.id || ''
+      }
+    }
+  } catch (_) {
+  } finally {
+    printersLoading.value = false
+  }
+}
+
+async function createPrinter({ payload, onDone }) {
+  savingPrinter.value = true
+  try {
+    const resp = await fetch('/api/v1/admin/printers', {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '新增列印機失敗', true)
+      return
+    }
+    printers.value = data.printers || printers.value
+    defaultPrinterId.value = data.default_printer_id || defaultPrinterId.value
+    if (data.printer?.id) selectedPrinterId.value = data.printer.id
+    showBanner(data.message || `已新增列印機 ${payload.name}`)
+    if (typeof onDone === 'function') onDone()
+    await Promise.all([fetchDashboard(true), fetchConfig()])
+  } finally {
+    savingPrinter.value = false
+  }
+}
+
+async function updatePrinter({ printerId, payload, onDone }) {
+  savingPrinter.value = true
+  try {
+    const resp = await fetch(`/api/v1/admin/printers/${encodeURIComponent(printerId)}`, {
+      method: 'PUT',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '儲存列印機設定失敗', true)
+      return
+    }
+    printers.value = data.printers || printers.value
+    defaultPrinterId.value = data.default_printer_id || defaultPrinterId.value
+    showBanner(data.message || `已更新列印機 ${payload.name}`)
+    if (typeof onDone === 'function') onDone()
+    await Promise.all([fetchDashboard(true), fetchConfig()])
+  } finally {
+    savingPrinter.value = false
+  }
+}
+
+async function deletePrinter(target) {
+  if (!window.confirm(`確定要從群組移除列印機「${target.name}」(${target.id}) 嗎？`)) return
+  savingPrinter.value = true
+  try {
+    const resp = await fetch(`/api/v1/admin/printers/${encodeURIComponent(target.id)}`, {
+      method: 'DELETE',
+      headers: buildHeaders(),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '移除列印機失敗', true)
+      return
+    }
+    printers.value = data.printers || []
+    defaultPrinterId.value = data.default_printer_id || ''
+    if (selectedPrinterId.value === target.id) {
+      selectedPrinterId.value = defaultPrinterId.value || printers.value[0]?.id || ''
+    }
+    showBanner(data.message || `已移除列印機 ${target.id}`)
+    await Promise.all([fetchDashboard(true), fetchConfig()])
+  } finally {
+    savingPrinter.value = false
+  }
+}
+
+async function testSavedPrinter(target) {
+  testingPrinterId.value = target.id
+  try {
+    const resp = await fetch(`/api/v1/admin/printers/${encodeURIComponent(target.id)}/test`, {
+      method: 'POST',
+      headers: buildHeaders(),
+    })
+    const data = await resp.json().catch(() => ({}))
+    const ok = resp.ok && Boolean(data.success || data.connected)
+    showBanner(`[${target.name}] ${data.message || data.detail || (ok ? '連線正常' : '連線失敗')}`, !ok)
+    await fetchPrinters()
+  } finally {
+    testingPrinterId.value = ''
+  }
+}
+
+async function testDraftPrinter(payload) {
+  testingPrinterId.value = '__draft__'
+  draftPrinterTestResult.value = null
+  try {
+    const resp = await fetch('/api/v1/admin/printers/test-connection', {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    })
+    const data = await resp.json().catch(() => ({}))
+    const ok = resp.ok && Boolean(data.success || data.connected)
+    draftPrinterTestResult.value = {
+      success: ok,
+      message: data.message || data.detail || (ok ? '連線測試通過' : '無法連線至該位址'),
+    }
+  } catch (err) {
+    draftPrinterTestResult.value = {
+      success: false,
+      message: `測試連線發生錯誤：${err?.message || '網路異常'}`,
+    }
+  } finally {
+    testingPrinterId.value = ''
+  }
+}
+
+async function assignOrderPrinter(order, newPrinterId) {
+  const oid = order.id || order.orderId
+  if (!newPrinterId || newPrinterId === order.resolved_printer_id) return
+  actionBusyId.value = oid
+  try {
+    const resp = await fetch(`/api/v1/admin/orders/${encodeURIComponent(oid)}/assign-printer`, {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ printer_id: newPrinterId }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '指派機台失敗', true)
+      return
+    }
+    showBanner(data.message || `已改派訂單 ${oid} 至 ${newPrinterId}`)
+    await fetchDashboard(true)
+  } finally {
+    actionBusyId.value = ''
+  }
+}
+
+async function dispatchPrint(orderId = null, targetPrinterId = null) {
+  const pid = targetPrinterId || (orderId ? null : selectedPrinter.value?.id || null)
+  const targetName =
+    (pid && printers.value.find((p) => p.id === pid)?.name) ||
+    selectedPrinter.value?.name ||
+    '預設列印機'
+  const label = orderId ? `指定訂單 ${orderId}` : `「${targetName}」佇列下一筆訂單`
   if (!window.confirm(`確定要立即將 ${label} 下發給印表機開印嗎？`)) return
   actionBusyId.value = orderId || '__dispatch__'
   try {
+    const body = {}
+    if (orderId) body.order_id = orderId
+    if (pid) body.printer_id = pid
     const resp = await fetch('/api/v1/admin/printer/dispatch', {
       method: 'POST',
       headers: buildHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(orderId ? { order_id: orderId } : {}),
+      body: JSON.stringify(body),
     })
     const data = await resp.json().catch(() => ({}))
     if (!resp.ok || !data.dispatched) {
@@ -284,6 +476,67 @@ async function dispatchPrint(orderId = null) {
       return
     }
     showBanner(data.message || `已開始列印 ${data.order_id}`)
+    await fetchDashboard(true)
+  } finally {
+    actionBusyId.value = ''
+  }
+}
+
+function getOrderCaps(order) {
+  if (order?.printer_capabilities) return order.printer_capabilities
+  return {
+    supports_remote_dispatch: false,
+    supports_telemetry: false,
+    supports_manual_status: true,
+    artifact_format: order?.source_3mf_filename ? '3mf' : 'gcode',
+  }
+}
+
+async function downloadOrderArtifact3mf(order) {
+  const oid = order.id || order.orderId
+  actionBusyId.value = oid
+  try {
+    const resp = await fetch(`/api/v1/admin/orders/${encodeURIComponent(oid)}/artifact-3mf`, {
+      method: 'GET',
+      headers: buildHeaders(),
+    })
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}))
+      showBanner(errData.detail || '下載 .3mf 工程檔失敗', true)
+      return
+    }
+    const blob = await resp.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${order.external_order_id || oid}.3mf`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    showBanner(`已開始下載 ${order.external_order_id || oid}.3mf`)
+  } finally {
+    actionBusyId.value = ''
+  }
+}
+
+async function markManualOrderStatus(order, targetStatus) {
+  const oid = order.id || order.orderId
+  const label = targetStatus === 'completed' ? '已完工（將寄出完工通知信）' : '列印中'
+  if (!window.confirm(`確定要將工單 ${order.external_order_id || oid} 標記為「${label}」嗎？`)) return
+  actionBusyId.value = oid
+  try {
+    const resp = await fetch(`/api/v1/admin/orders/${encodeURIComponent(oid)}/mark-status`, {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ status: targetStatus, send_completion_email: true }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '更新工單狀態失敗', true)
+      return
+    }
+    showBanner(`已將工單 ${order.external_order_id || oid} 標記為 ${targetStatus}`)
     await fetchDashboard(true)
   } finally {
     actionBusyId.value = ''
@@ -313,39 +566,44 @@ async function postPrinterAction(endpoint, busyKey, body = null, confirmMsg = ''
 }
 
 function pausePrint() {
-  return postPrinterAction('/api/v1/admin/printer/pause', '__pause__', null, '', '已暫停列印')
+  const pid = selectedPrinter.value?.id || null
+  return postPrinterAction('/api/v1/admin/printer/pause', '__pause__', { printer_id: pid }, '', '已暫停列印')
 }
 
 function resumePrint() {
-  return postPrinterAction('/api/v1/admin/printer/resume', '__resume__', null, '', '已繼續列印')
+  const pid = selectedPrinter.value?.id || null
+  return postPrinterAction('/api/v1/admin/printer/resume', '__resume__', { printer_id: pid }, '', '已繼續列印')
 }
 
 function cancelActivePrint() {
+  const pid = selectedPrinter.value?.id || null
   return postPrinterAction(
     '/api/v1/admin/printer/cancel',
     '__cancel_print__',
-    { confirm: true, reason: '管理員手動溫和終止列印' },
-    '確定要發送 CANCEL_PRINT 終止目前列印嗎？此操作只取消任務並停止加熱，不會重啟 Klipper 韌體。',
+    { confirm: true, reason: '管理員手動溫和終止列印', printer_id: pid },
+    `確定要對「${displayMachineName.value}」發送 CANCEL_PRINT 終止目前列印嗎？此操作只取消任務並停止加熱，不會重啟韌體。`,
     '已終止目前列印任務'
   )
 }
 
 function firmwareRestart() {
+  const pid = selectedPrinter.value?.id || null
   return postPrinterAction(
     '/api/v1/admin/printer/firmware-restart',
     '__fw_restart__',
-    { confirm: true },
-    '確定要執行 FIRMWARE_RESTART 重啟 Klipper 韌體嗎？',
+    { confirm: true, printer_id: pid },
+    `確定要對「${displayMachineName.value}」執行 FIRMWARE_RESTART 重啟韌體嗎？`,
     '已發送韌體重啟指令'
   )
 }
 
 function triggerEmergencyStop() {
+  const pid = selectedPrinter.value?.id || null
   return postPrinterAction(
     '/api/v1/admin/printer/emergency-stop',
     '__estop__',
-    { confirm: true },
-    '⚠️ 確定要觸發 M112 緊急停止嗎？這會立即切斷馬達與加熱並使 MCU 進入 shutdown 狀態（需執行韌體重啟才能恢復；若只需停止任務請改按「溫和終止」）。',
+    { confirm: true, printer_id: pid },
+    `⚠️ 確定要對「${displayMachineName.value}」觸發 M112 緊急停止嗎？這會立即切斷馬達與加熱並使 MCU 進入 shutdown 狀態（需執行韌體重啟才能恢復；若只需停止任務請改按「溫和終止」）。`,
     '已觸發緊急停止 (M112)'
   )
 }
@@ -462,17 +720,35 @@ const filteredOrders = computed(() => {
   const q = searchText.value.trim().toLowerCase()
   return orders.value.filter((o) => {
     if (statusFilter.value !== 'all' && o.status !== statusFilter.value) return false
+    if (printerFilter.value !== 'all' && (o.resolved_printer_id || '') !== printerFilter.value) return false
     if (!q) return true
     const oid = String(o.id || o.orderId || '').toLowerCase()
+    const extId = String(o.external_order_id || '').toLowerCase()
+    const mountain = String(o.product_metadata?.mountain_name || '').toLowerCase()
+    const printerLabel = String(o.printer_name || o.resolved_printer_id || o.printer_tag || '').toLowerCase()
     const name = String(o.customer?.name || '').toLowerCase()
     const phone = String(o.customer?.phone || '').toLowerCase()
     const email = String(o.customer?.email || '').toLowerCase()
     const trade = String(o.trade_no || '').toLowerCase()
-    return oid.includes(q) || name.includes(q) || phone.includes(q) || email.includes(q) || trade.includes(q)
+    return (
+      oid.includes(q) ||
+      extId.includes(q) ||
+      mountain.includes(q) ||
+      printerLabel.includes(q) ||
+      name.includes(q) ||
+      phone.includes(q) ||
+      email.includes(q) ||
+      trade.includes(q)
+    )
   })
 })
 
 function isProfileMismatch(order) {
+  if (!getOrderCaps(order).supports_remote_dispatch) return false
+  const targetPrinter = printers.value.find((p) => p.id === order.resolved_printer_id)
+  if (targetPrinter && Array.isArray(targetPrinter.profile_ids) && targetPrinter.profile_ids.length > 0) {
+    return Boolean(order.status === 'queued' && order.profile_id && !targetPrinter.profile_ids.includes(order.profile_id))
+  }
   const activeHash = activeProfile.value?.config_hash
   const activeId = activeProfile.value?.profile_id
   if (!activeHash && !activeId) return false
@@ -607,20 +883,103 @@ onUnmounted(() => {
         <button @click="bannerMessage = ''" class="underline cursor-pointer shrink-0">關閉</button>
       </div>
 
-      <!-- 機台即時狀態與控制列 -->
+      <!-- 多機台即時狀態與控制列 -->
       <div class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-4">
-        <div class="flex flex-wrap items-start justify-between gap-4">
+        <!-- 機台切換列（多機台時可快速檢視與切換控制對象） -->
+        <div v-if="printers.length > 0" class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-clay/60">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              v-for="p in printers"
+              :key="p.id"
+              type="button"
+              @click="selectedPrinterId = p.id"
+              class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer"
+              :class="
+                selectedPrinter?.id === p.id
+                  ? 'bg-charcoal text-cream border-charcoal'
+                  : 'bg-cream text-charcoal border-clay hover:border-terracotta'
+              "
+            >
+              <span
+                class="w-2 h-2 rounded-full shrink-0"
+                :class="
+                  !p.enabled
+                    ? 'bg-stone'
+                    : p.capabilities?.supports_telemetry
+                      ? p.telemetry?.is_connected
+                        ? 'bg-sage'
+                        : 'bg-rose'
+                      : 'bg-indigo-400'
+                "
+              ></span>
+              <span class="font-medium">{{ p.name }}</span>
+              <span
+                v-if="p.queue_count > 0"
+                class="px-1.5 py-0.2 rounded-full text-[10px] font-mono"
+                :class="selectedPrinter?.id === p.id ? 'bg-cream/20 text-cream' : 'bg-terracotta/15 text-terracotta'"
+              >
+                待印 {{ p.queue_count }}
+              </span>
+            </button>
+          </div>
+          <button
+            type="button"
+            @click="activeTab = 'printers'; fetchPrinters()"
+            class="text-[11px] text-warm-gray hover:text-terracotta underline cursor-pointer"
+          >
+            管理機台群組 ({{ printers.length }}) →
+          </button>
+        </div>
+
+        <!-- 無任何已註冊機台時的引導提示 -->
+        <div v-if="!selectedPrinter" class="flex flex-wrap items-center justify-between gap-4">
+          <div class="space-y-1">
+            <h2 class="font-heading text-lg text-charcoal font-medium">尚未註冊列印機</h2>
+            <p class="text-xs text-warm-gray">
+              點擊右側按鈕前往「印表機群組管理」新增 Klipper / Moonraker 或手動履約機台（如 Bambu A1 Mini AMS）。
+            </p>
+          </div>
+          <button
+            type="button"
+            @click="activeTab = 'printers'; fetchPrinters()"
+            class="px-4 py-2 rounded bg-terracotta text-cream hover:bg-copper text-xs font-medium cursor-pointer"
+          >
+            + 新增第一台列印機
+          </button>
+        </div>
+
+        <!-- 當前選中機台之狀態與能力驅動控制群 -->
+        <div v-else class="flex flex-wrap items-start justify-between gap-4">
           <div class="space-y-2">
             <div class="flex flex-wrap items-center gap-2.5">
               <span
                 class="w-2.5 h-2.5 rounded-full"
-                :class="printer?.is_connected ? 'bg-sage' : 'bg-rose'"
+                :class="
+                  !selectedPrinter.enabled
+                    ? 'bg-stone'
+                    : selectedCapabilities.supports_telemetry
+                      ? selectedTelemetry?.is_connected
+                        ? 'bg-sage'
+                        : 'bg-rose'
+                      : 'bg-indigo-500'
+                "
               ></span>
               <h2 class="font-heading text-lg text-charcoal font-medium">
-                {{ displayMachineName }}：{{ printer?.is_connected ? (printer.state || '已連線') : '離線 / 未連線' }}
+                {{ displayMachineName }}：{{
+                  !selectedPrinter.enabled
+                    ? '已停用'
+                    : selectedCapabilities.supports_telemetry
+                      ? selectedTelemetry?.is_connected
+                        ? selectedTelemetry.state || '已連線'
+                        : '離線 / 未連線'
+                      : '手動／檔案匯出履約就緒'
+                }}
               </h2>
+              <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-cream border border-clay text-warm-gray">
+                {{ selectedPrinter.driver }} · .{{ selectedCapabilities.artifact_format || selectedPrinter.artifact_format }}
+              </span>
               <span
-                v-if="activeProfile"
+                v-if="selectedPrinter.is_default && activeProfile"
                 class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] bg-cream border border-clay text-charcoal"
               >
                 <span
@@ -632,21 +991,27 @@ onUnmounted(() => {
               </span>
             </div>
 
-            <div class="flex flex-wrap items-center gap-4 text-xs text-warm-gray">
-              <span>噴嘴：{{ printer?.nozzle_temp ?? 0 }}°C / {{ printer?.nozzle_target ?? 0 }}°C</span>
-              <span>熱床：{{ printer?.bed_temp ?? 0 }}°C / {{ printer?.bed_target ?? 0 }}°C</span>
-              <span v-if="printer?.state === 'printing' || printer?.state === 'paused'">
-                進度：{{ printer?.progress ?? 0 }}%（{{ printer?.raw_filename || printer?.filename || '列印中' }}）
+            <div v-if="selectedCapabilities.supports_telemetry" class="flex flex-wrap items-center gap-4 text-xs text-warm-gray">
+              <span>噴嘴：{{ selectedTelemetry?.nozzle_temp ?? 0 }}°C / {{ selectedTelemetry?.nozzle_target ?? 0 }}°C</span>
+              <span>熱床：{{ selectedTelemetry?.bed_temp ?? 0 }}°C / {{ selectedTelemetry?.bed_target ?? 0 }}°C</span>
+              <span v-if="selectedTelemetry?.state === 'printing' || selectedTelemetry?.state === 'paused'">
+                進度：{{ selectedTelemetry?.progress ?? 0 }}%（{{ selectedTelemetry?.raw_filename || selectedTelemetry?.filename || '列印中' }}）
               </span>
-              <span v-if="printer?.state === 'error'" class="text-rose font-medium">
+              <span v-if="selectedTelemetry?.state === 'error'" class="text-rose font-medium">
                 機台目前處於 Error／MCU Shutdown 狀態，請檢查平台後按「韌體重啟」復歸
               </span>
             </div>
+            <div v-else class="flex flex-wrap items-center gap-3 text-xs text-warm-gray">
+              <span>最多 {{ selectedCapabilities.max_colors || 1 }} 色</span>
+              <span>· 待印佇列 <strong class="text-charcoal">{{ selectedPrinter.queue_count ?? 0 }}</strong> 筆</span>
+              <span>· 請於下方訂單列下載 <code class="px-1 bg-cream rounded">.{{ selectedCapabilities.artifact_format || '3mf' }}</code> 並手動標記狀態</span>
+            </div>
           </div>
 
-          <!-- 控制按鈕群：鏡頭、開印、暫停/繼續、溫和終止、韌體重啟 vs M112 急停 -->
+          <!-- 控制按鈕群：完全依機台 Capabilities 動態呈現 -->
           <div class="flex flex-wrap items-center gap-2">
             <button
+              v-if="selectedCapabilities.supports_camera"
               type="button"
               @click="cameraModalOpen = true"
               class="px-3.5 py-2 rounded border border-clay bg-cream hover:border-terracotta text-xs text-charcoal cursor-pointer transition-colors"
@@ -655,16 +1020,17 @@ onUnmounted(() => {
             </button>
 
             <button
+              v-if="selectedCapabilities.supports_remote_dispatch"
               type="button"
-              @click="dispatchPrint(null)"
-              :disabled="actionBusyId === '__dispatch__'"
+              @click="dispatchPrint(null, selectedPrinter.id)"
+              :disabled="actionBusyId === '__dispatch__' || !selectedPrinter.enabled"
               class="px-4 py-2 rounded bg-terracotta text-cream hover:bg-copper text-xs tracking-wide cursor-pointer transition-colors disabled:opacity-50"
             >
               ▶ 開印下一筆 (FIFO)
             </button>
 
             <button
-              v-if="printer?.state === 'printing'"
+              v-if="selectedCapabilities.supports_pause_resume && selectedTelemetry?.state === 'printing'"
               type="button"
               @click="pausePrint"
               :disabled="!!actionBusyId"
@@ -674,7 +1040,7 @@ onUnmounted(() => {
             </button>
 
             <button
-              v-if="printer?.state === 'paused'"
+              v-if="selectedCapabilities.supports_pause_resume && selectedTelemetry?.state === 'paused'"
               type="button"
               @click="resumePrint"
               :disabled="!!actionBusyId"
@@ -684,18 +1050,18 @@ onUnmounted(() => {
             </button>
 
             <button
-              v-if="printer?.state === 'printing' || printer?.state === 'paused'"
+              v-if="selectedCapabilities.supports_cancel && (selectedTelemetry?.state === 'printing' || selectedTelemetry?.state === 'paused')"
               type="button"
               @click="cancelActivePrint"
               :disabled="!!actionBusyId"
               class="px-3.5 py-2 rounded border border-rose/50 bg-cream text-rose hover:bg-rose/10 text-xs cursor-pointer transition-colors disabled:opacity-50"
-              title="發送 Klipper CANCEL_PRINT，安全中止任務與加熱而不重啟韌體"
+              title="發送 CANCEL_PRINT，安全中止任務與加熱而不重啟韌體"
             >
               ⏹ 溫和終止列印
             </button>
 
             <button
-              v-if="printer?.state === 'error' || !printer?.is_connected"
+              v-if="selectedCapabilities.supports_firmware_restart && (selectedTelemetry?.state === 'error' || !selectedTelemetry?.is_connected)"
               type="button"
               @click="firmwareRestart"
               :disabled="!!actionBusyId"
@@ -706,6 +1072,7 @@ onUnmounted(() => {
             </button>
 
             <button
+              v-if="selectedCapabilities.supports_emergency_stop"
               type="button"
               @click="triggerEmergencyStop"
               :disabled="!!actionBusyId"
@@ -718,7 +1085,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 主分頁切換列 -->
+      <!-- 主分頁切換列（4 大模組） -->
       <div class="flex flex-wrap items-center gap-2 border-b border-clay/70 pb-3">
         <button
           type="button"
@@ -731,6 +1098,19 @@ onUnmounted(() => {
           "
         >
           📋 訂單與佇列調度 ({{ counts.all ?? orders.length }})
+        </button>
+
+        <button
+          type="button"
+          @click="activeTab = 'printers'; fetchPrinters()"
+          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          :class="
+            activeTab === 'printers'
+              ? 'bg-charcoal text-cream'
+              : 'bg-linen border border-clay text-warm-gray hover:text-charcoal'
+          "
+        >
+          🖨️ 印表機群組管理 ({{ printers.length }})
         </button>
 
         <button
@@ -762,7 +1142,7 @@ onUnmounted(() => {
 
       <!-- 分頁一：訂單與佇列調度 -->
       <div v-if="activeTab === 'orders'" class="space-y-4">
-        <!-- 狀態篩選與搜尋 -->
+        <!-- 狀態篩選、機台篩選與搜尋 -->
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div class="flex flex-wrap items-center gap-2">
             <button
@@ -780,12 +1160,25 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <input
-            v-model="searchText"
-            type="search"
-            placeholder="搜尋單號、姓名、電話、交易號..."
-            class="w-full sm:w-64 border border-clay rounded-lg px-3.5 py-1.5 bg-cream text-xs text-charcoal focus:outline-none focus:border-terracotta"
-          />
+          <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <select
+              v-if="printers.length > 1"
+              v-model="printerFilter"
+              class="border border-clay rounded-lg px-3 py-1.5 bg-cream text-xs text-charcoal focus:outline-none focus:border-terracotta"
+            >
+              <option value="all">全部機台 ({{ orders.length }})</option>
+              <option v-for="p in printers" :key="p.id" :value="p.id">
+                🖨️ {{ p.name }}
+              </option>
+            </select>
+
+            <input
+              v-model="searchText"
+              type="search"
+              placeholder="搜尋單號、機台、姓名、電話、交易號..."
+              class="w-full sm:w-64 border border-clay rounded-lg px-3.5 py-1.5 bg-cream text-xs text-charcoal focus:outline-none focus:border-terracotta"
+            />
+          </div>
         </div>
 
         <!-- 訂單清單 -->
@@ -802,6 +1195,23 @@ onUnmounted(() => {
             <div class="space-y-2 min-w-0">
               <div class="flex flex-wrap items-center gap-2.5">
                 <span class="font-mono text-sm font-semibold text-charcoal">{{ o.id || o.orderId }}</span>
+                <span
+                  v-if="o.source_app"
+                  class="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-800/10 border border-emerald-800/30 text-emerald-900"
+                >
+                  {{ o.brand_name || o.source_app }}{{ o.external_order_id ? ` · ${o.external_order_id}` : '' }}
+                </span>
+                <span
+                  v-if="o.printer_name || o.resolved_printer_id || o.printer_tag"
+                  class="px-2 py-0.5 rounded text-[10px] font-mono border"
+                  :class="
+                    getOrderCaps(o).supports_remote_dispatch
+                      ? 'bg-cream border-clay text-charcoal'
+                      : 'bg-indigo-500/10 border-indigo-500/30 text-indigo-900'
+                  "
+                >
+                  🖨️ {{ o.printer_name || o.resolved_printer_id || o.printer_tag }}
+                </span>
                 <span
                   class="px-2.5 py-0.5 rounded-full text-[11px] border"
                   :class="getStatusMeta(o.status).cls"
@@ -823,7 +1233,7 @@ onUnmounted(() => {
                       ? 'bg-amber-500/10 border-amber-500/40 text-amber-900'
                       : 'bg-cream border-clay text-warm-gray'
                   "
-                  :title="isProfileMismatch(o) ? '此訂單的切片設定檔或雜湊與目前啟用中的 3MF 不一致' : ''"
+                  :title="isProfileMismatch(o) ? '此訂單的切片設定檔與目標機台設定不符' : ''"
                 >
                   {{ o.profile_id }}.3mf{{ isProfileMismatch(o) ? ' (與目前設定不符)' : '' }}
                 </span>
@@ -838,6 +1248,16 @@ onUnmounted(() => {
                 <span class="font-mono text-[11px]">{{ o.gcode_filename || o.filename }}</span>
               </div>
 
+              <div
+                v-if="o.product_metadata && (o.product_metadata.mountain_name || o.product_metadata.print_mode)"
+                class="text-[11px] text-emerald-950/90 bg-emerald-50/70 border border-emerald-800/15 rounded px-2.5 py-1 inline-flex flex-wrap items-center gap-x-3 gap-y-0.5"
+              >
+                <span v-if="o.product_metadata.mountain_name">🏔️ {{ o.product_metadata.mountain_name }}</span>
+                <span v-if="o.product_metadata.elevation_range">{{ o.product_metadata.elevation_range }}</span>
+                <span v-if="o.product_metadata.target_size_mm">{{ o.product_metadata.target_size_mm }}mm</span>
+                <span v-if="o.product_metadata.print_mode" class="font-mono">{{ o.product_metadata.print_mode }}</span>
+              </div>
+
               <div v-if="o.merchant_trade_no || o.trade_no || o.payment_error" class="text-[11px] flex flex-wrap gap-4">
                 <span v-if="o.merchant_trade_no" class="text-warm-gray font-mono">商店單號：{{ o.merchant_trade_no }}</span>
                 <span v-if="o.trade_no" class="text-warm-gray font-mono">綠界交易號：{{ o.trade_no }}</span>
@@ -845,8 +1265,22 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- 訂單操作按鈕 -->
+            <!-- 訂單操作按鈕（全面依目標機台 Capabilities 渲染 + 支援手動改派機台） -->
             <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <select
+                v-if="enabledPrinters.length > 1 && ['pending_payment', 'queued', 'failed', 'stopped'].includes(o.status)"
+                :value="o.resolved_printer_id || ''"
+                @change="assignOrderPrinter(o, $event.target.value)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                title="改派此訂單之目標列印機"
+                class="border border-clay rounded px-2 py-1.5 bg-cream text-[11px] text-charcoal cursor-pointer disabled:opacity-50"
+              >
+                <option value="" disabled>指派機台…</option>
+                <option v-for="ep in enabledPrinters" :key="ep.id" :value="ep.id">
+                  → {{ ep.name }}
+                </option>
+              </select>
+
               <button
                 v-if="o.payment_provider === 'ecpay' && ['pending_payment', 'payment_failed'].includes(o.status)"
                 @click="syncOrderPayment(o)"
@@ -867,12 +1301,40 @@ onUnmounted(() => {
               </button>
 
               <button
-                v-if="o.status === 'queued'"
-                @click="dispatchPrint(o.id || o.orderId)"
+                v-if="o.status === 'queued' && getOrderCaps(o).supports_remote_dispatch"
+                @click="dispatchPrint(o.id || o.orderId, o.resolved_printer_id || null)"
                 :disabled="actionBusyId === (o.id || o.orderId)"
                 class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs cursor-pointer disabled:opacity-50"
               >
                 ▶ 開印此筆
+              </button>
+
+              <button
+                v-if="o.source_3mf_filename"
+                @click="downloadOrderArtifact3mf(o)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded border border-indigo-600/40 bg-indigo-50/60 text-indigo-900 hover:bg-indigo-100/70 text-xs cursor-pointer disabled:opacity-50"
+                title="下載 .3mf 工程檔"
+              >
+                ⬇ 下載 .3mf
+              </button>
+
+              <button
+                v-if="getOrderCaps(o).supports_manual_status && o.status === 'queued'"
+                @click="markManualOrderStatus(o, 'printing')"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs cursor-pointer disabled:opacity-50"
+              >
+                ▶ 標記列印中
+              </button>
+
+              <button
+                v-if="getOrderCaps(o).supports_manual_status && o.status === 'printing'"
+                @click="markManualOrderStatus(o, 'completed')"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded bg-sage text-cream hover:opacity-90 text-xs cursor-pointer disabled:opacity-50"
+              >
+                ✓ 標記已完工
               </button>
 
               <button
@@ -895,7 +1357,7 @@ onUnmounted(() => {
               </button>
 
               <a
-                :href="`/order/${o.id || o.orderId}${o.access_token ? '#token=' + o.access_token : ''}`"
+                :href="o.tracking_url && o.tracking_url.startsWith('http') ? o.tracking_url : `/order/${o.id || o.orderId}${o.access_token ? '#token=' + o.access_token : ''}`"
                 target="_blank"
                 class="px-2.5 py-1.5 rounded border border-clay bg-cream text-warm-gray hover:text-charcoal text-xs"
               >
@@ -906,7 +1368,25 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 分頁二：3MF 設定檔與材質切換 -->
+      <!-- 分頁二：多印表機群組管理 -->
+      <AdminPrintersTab
+        v-else-if="activeTab === 'printers'"
+        :printers="printers"
+        :profiles="profiles"
+        :loading="printersLoading"
+        :saving="savingPrinter"
+        :testing-id="testingPrinterId"
+        :draft-test-result="draftPrinterTestResult"
+        @refresh="fetchPrinters"
+        @create="createPrinter"
+        @update="updatePrinter"
+        @delete="deletePrinter"
+        @test-saved="testSavedPrinter"
+        @test-draft="testDraftPrinter"
+        @clear-test-result="draftPrinterTestResult = null"
+      />
+
+      <!-- 分頁三：3MF 設定檔與材質切換 -->
       <AdminProfilesTab
         v-else-if="activeTab === 'profiles'"
         :profiles="profiles"
@@ -923,7 +1403,7 @@ onUnmounted(() => {
         @refresh="fetchProfiles"
       />
 
-      <!-- 分頁三：計價、金流、優惠碼與系統設定 -->
+      <!-- 分頁四：計價、金流、優惠碼與系統設定 -->
       <AdminSettingsTab
         v-else-if="activeTab === 'settings'"
         :config="systemConfig"
@@ -932,14 +1412,16 @@ onUnmounted(() => {
       />
     </div>
 
-    <!-- 全時可開即時攝影機小彈窗 -->
+    <!-- 全時可開即時攝影機小彈窗（綁定當前選中機台） -->
     <AdminCameraModal
       :open="cameraModalOpen"
-      :printer="printer"
+      :printer="selectedTelemetry"
+      :printer-id="selectedPrinter?.id || ''"
+      :capabilities="selectedCapabilities"
       :admin-token="adminToken"
       :action-busy-id="actionBusyId"
-      :camera-flip-vertical="systemConfig?.site?.camera_flip_vertical ?? true"
-      :camera-mirror-horizontal="systemConfig?.site?.camera_mirror_horizontal ?? false"
+      :camera-flip-vertical="selectedPrinter?.camera_flip_vertical ?? systemConfig?.site?.camera_flip_vertical ?? true"
+      :camera-mirror-horizontal="selectedPrinter?.camera_mirror_horizontal ?? systemConfig?.site?.camera_mirror_horizontal ?? false"
       :machine-label="displayMachineName"
       @close="cameraModalOpen = false"
       @pause="pausePrint"
