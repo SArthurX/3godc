@@ -84,6 +84,7 @@ def sanitize_order_for_public(order_dict: dict[str, Any]) -> dict[str, Any]:
     sanitized.pop("token", None)
     sanitized.pop("raw_order_json", None)
     sanitized.pop("notifications", None)
+    sanitized.pop("timelapse_key", None)
 
     if "customer" not in sanitized or not isinstance(sanitized["customer"], dict):
         sanitized["customer"] = {

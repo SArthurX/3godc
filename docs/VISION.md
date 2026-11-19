@@ -199,27 +199,28 @@ flowchart LR
   - 金流模式 (`none` / `ecpay`)、綠界測試/正式環境切換、物流模式 (`mock` / `ecpay`)。
   - 首頁頂部商店公告 (`announcement`)、客服信箱/電話/營業時間，以及單次上傳大小上限 (`max_upload_size_mb`) 與切片逾時秒數 (`slice_timeout_sec`)。
 
-#### 4.4 獨立郵件通知與縮時攝影微服務架構 (`cloudprint-backend/mailer/`)
-比照 `orca/` 切片微服務的獨立容器與金鑰隔離原則，郵件發送與縮時影片壓縮獨立拆為 **`cloudprint-mailer`** 容器（隨 `docker compose --profile full` 或 `--profile mailer` 啟動，不對外暴露公網 Port，僅供 `cloudprint-edge` 內網以 `Authorization: Bearer <MAILER_API_KEY>` 呼叫）：
+#### 4.4 獨立輕量郵件通知微服務與 R2 高畫質縮時連結架構 (`cloudprint-backend/mailer/` + `r2_storage.py`)
+比照 `orca/` 切片微服務的獨立容器與金鑰隔離原則，交易郵件發送獨立拆為輕量 **`cloudprint-mailer`** 容器（無 `ffmpeg` 依賴、純 JSON 介面，隨 `docker compose --profile full` 或 `--profile mailer` 啟動，不對外暴露公網 Port，僅供 `cloudprint-edge` 內網以 `Authorization: Bearer <MAILER_API_KEY>` 呼叫）：
 
 - **三種可插拔發信驅動 (`MAILER_PROVIDER`)**：
-  - `resend`（推薦）：走 HTTPS API（`api.resend.com`），免受 OCI 等雲端主機封鎖對外 SMTP Port 25 限制，內建 429/5xx 指數退避重試。
-  - `smtp`：通用標準 SMTP（STARTTLS `587` / SSL `465`），相容 Gmail 應用程式密碼、企業信箱與自架郵件伺服器，開源／自架不綁定單一廠商。
+  - `resend`：走 HTTPS API（`api.resend.com`），免費 3,000 封／月，免受雲端主機封鎖 SMTP Port 影響，內建 429/5xx 指數退避重試。
+  - `smtp`：通用標準 SMTP（STARTTLS `587` / SSL `465`），完美相容 **Oracle OCI Email Delivery**（免費 3,000 封／月；因信件僅數 KB 純 HTML 完全不受預設 2 MB 附件限制）、企業信箱與自架郵件伺服器。
   - `mock`：僅記錄脫敏日誌，不實際發信，供本地與測試環境驗證。
-- **零殘留縮時攝影壓縮交付**：
-  - 列印完工時由主後端非同步向印表機 `moonraker-timelapse` 抓取對應 `.mp4` 並傳給 `cloudprint-mailer`。
-  - 檔案若超過 `MAILER_MAX_ATTACHMENT_MB`（預設 `8 MB`），由容器內建 `ffmpeg` 自動執行兩階段目標碼率壓縮（Pass 1 `1280p` → Pass 2 `854p`，H.264 `yuv420p` + `-movflags +faststart`，受並行信號量 `MAX_CONCURRENT_ENCODES` 保護）並隨信夾帶寄出；**寄出後主後端與 `mailer` 雙方均在 `finally` 立即刪除暫存檔，完全不額外佔用 R2 或本機磁碟**。
-- **白標友善與零耦合金鑰**：發信憑證（`RESEND_API_KEY`、`SMTP_PASSWORD`）集中存放於 `.env.mailer`，主後端僅需 `MAILER_URL` 與 `MAILER_API_KEY`；未設定 `MAILER_URL` 時主後端完全靜默略過。
+- **Cloudflare R2 高畫質縮時連結交付（免壓縮、零 CPU 負擔）**：
+  - 列印完工時由主後端非同步向支援縮時的印表機抓取 `.mp4`，以純標準庫 AWS SigV4（[`r2_storage.py`](../cloudprint-backend/app/services/core/r2_storage.py)，零 `boto3` 依賴）串流上傳至 Cloudflare R2 `timelapses/{order_id}_{96bit_token}.mp4`（建議於 R2 後台設 30 天 Lifecycle Rule 自動過期清除），本機暫存檔立即刪除。
+  - 公開連結持久化寫入訂單 `timelapse_url`：完工通知信僅夾帶連結按鈕（保留原畫質），顧客於 `/order/{id}` 追蹤頁亦可透過原生 `<video>` 直接線上播放與下載（Worker 亦提供支援 HTTP Range `206` 的 `/api/v1/timelapses/:filename` 邊緣串流）。
+- **白標友善與零耦合金鑰**：發信憑證（`RESEND_API_KEY`、`SMTP_PASSWORD`）集中存放於 `.env.mailer`，搭配自有網域寄信（如 `noreply@your-domain.com`）與 Cloudflare Email Routing 轉寄客服信箱，完全不暴露個人信箱；未設定 `MAILER_URL` 時主後端完全靜默略過。
 
 ```mermaid
 sequenceDiagram
     participant Backend as cloudprint-backend / dev
     participant Moonraker as Moonraker (moonraker-timelapse)
+    participant R2 as Cloudflare R2 (timelapses/ · 30d TTL)
     participant Mailer as cloudprint-mailer (:8000 內網)
-    participant Provider as Resend API / SMTP
+    participant Provider as Resend / OCI Email Delivery
 
     Note over Backend: 1. 訂單確認進入 queued（免金流／綠界入帳／後台放行）
-    Backend->>Mailer: POST /send/order-confirmed (Bearer MAILER_API_KEY)
+    Backend->>Mailer: POST /send/order-confirmed (JSON, Bearer MAILER_API_KEY)
     Mailer->>Provider: 寄送訂單確認信（含 #token 追蹤連結）
     Mailer-->>Backend: 200 OK (寫入 order.notifications 冪等標記)
 
@@ -228,14 +229,11 @@ sequenceDiagram
         Backend->>Moonraker: GET /server/files/list?root=timelapse
     end
     Backend->>Moonraker: GET /server/files/timelapse/{file}.mp4 (串流至暫存)
-    Backend->>Mailer: POST /send/order-completed (multipart JSON + .mp4)
-    Note over Backend: finally 立即刪除主後端暫存 .mp4
-    opt 原檔 > MAILER_MAX_ATTACHMENT_MB
-        Mailer->>Mailer: ffmpeg 壓縮為 <= 8MB H.264 MP4 (+faststart)
-    end
-    Mailer->>Provider: 寄送完工通知信 + MP4 附件
-    Note over Mailer: finally 立即刪除 /tmp/mailer_jobs 暫存目錄
-    Mailer-->>Backend: 200 OK (記錄 timelapse_attached 與 bytes)
+    Backend->>R2: PUT timelapses/{order_id}_{token}.mp4 (AWS SigV4)
+    Note over Backend: 寫入 order.timelapse_url 並立即刪除本機暫存 .mp4
+    Backend->>Mailer: POST /send/order-completed (純 JSON 含 timelapse_url)
+    Mailer->>Provider: 寄送數 KB 完工通知信（附高畫質影片連結按鈕）
+    Mailer-->>Backend: 200 OK (記錄 has_timelapse 與 timelapse_url)
 ```
 
 #### 4.5 外部品牌共用平台與 Partner 內部整合閘道 (`/api/v1/internal/partner/*`)

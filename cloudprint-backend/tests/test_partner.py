@@ -307,12 +307,13 @@ class TestPartnerGatewayAndNonKlipperFlow(unittest.TestCase):
                     mailer_posts.append((url_str, payload_obj))
                     resp = mock.MagicMock()
                     resp.status_code = 200
+                    tl_url = (payload_obj or {}).get("timelapse_url") or ""
                     resp.json.return_value = {
                         "success": True,
                         "provider": "mock",
                         "message_id": f"m-{len(mailer_posts)}",
-                        "timelapse_attached": bool(files),
-                        "attachment_bytes": 0,
+                        "has_timelapse": bool(tl_url),
+                        "timelapse_url": tl_url,
                     }
                     return resp
                 partner_callbacks.append((url_str, content or b"", dict(headers or {})))
@@ -617,7 +618,7 @@ class TestPartnerGatewayAndNonKlipperFlow(unittest.TestCase):
 
                         comp_res = asyncio.run(backend_mailer.send_order_completed_email(cp_order_id, force=True))
                         self.assertTrue(comp_res["success"])
-                        self.assertFalse(comp_res["timelapse_attached"])
+                        self.assertFalse(comp_res["has_timelapse"])
                         timelapse_spy.assert_not_awaited()
 
                     # 10. 刪單一併清理 data/fulfillment/{id}.3mf

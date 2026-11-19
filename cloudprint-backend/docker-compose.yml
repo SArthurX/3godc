@@ -82,7 +82,7 @@ services:
       retries: 3
 
   # ──────────────────────────────────────────────────────────
-  # 3. Email 通知與縮時影片壓縮微服務 (隨 --profile full 或 --profile mailer 啟動；dev/prod 可共用)
+  # 3. 輕量獨立 Email 通知微服務 (隨 --profile full 或 --profile mailer 啟動；dev/prod 可共用)
   # ──────────────────────────────────────────────────────────
   mailer:
     profiles: ["full", "mailer"]

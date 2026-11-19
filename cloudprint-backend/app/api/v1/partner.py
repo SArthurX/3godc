@@ -509,6 +509,7 @@ async def partner_get_order(
         "progress": order.get("progress", 0),
         "queue_position": order.get("queue_position", 0),
         "has_source_3mf": bool(order.get("source_3mf_filename")),
+        "timelapse_url": order.get("timelapse_url") or "",
         "created_at": order.get("created_at"),
         "paid_at": order.get("paid_at"),
         "started_at": order.get("started_at"),

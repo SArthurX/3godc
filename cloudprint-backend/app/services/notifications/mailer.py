@@ -1,10 +1,11 @@
 """
-CloudPrint Backend — 訂單郵件通知與 Moonraker 縮時攝影派送服務
+CloudPrint Backend — 訂單郵件通知與 Moonraker 縮時攝影 R2 雲端連結服務
 
 職責：
 1. 訂單確認排隊 (queued) 時非同步呼叫獨立 mailer 微服務寄出「訂單確認信」
-2. 列印完工 (completed) 時於背景等待 moonraker-timelapse 完成轉檔、串流下載 .mp4 至暫存目錄，
-   傳送給 mailer 微服務壓縮並隨信夾帶寄出，寄完立即於 finally 清除暫存檔
+2. 列印完工 (completed) 時於背景等待支援縮時之列印機完成轉檔、下載 .mp4 至暫存目錄，
+   直接上傳至 Cloudflare R2 `timelapses/` 取得不可猜測高畫質連結並持久化於訂單，
+   再以純 JSON 呼叫 mailer 微服務寄送含觀看連結的完工信（本機暫存檔立即清除）
 3. 透過訂單記錄的 notifications 欄位與記憶體 inflight 集合保證每筆訂單同一事件最多只寄一次（冪等）
 4. 未設定 MAILER_URL 時完全靜默略過，不影響無郵件環境之既有運作
 """
@@ -13,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-import json
 import logging
 from pathlib import Path
 import tempfile
@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from app.config import settings
+from app.services.core.r2_storage import is_r2_upload_configured, upload_timelapse_mp4
 from app.services.core.runtime_config import runtime_config
 from app.services.orders.store import order_store
 from app.services.printer.base import PrinterDriver
@@ -95,6 +96,8 @@ def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
         "brand_name": brand_name,
         "contact_email": str(site_cfg.get("email") or "").strip(),
         "tracking_url": tracking_url,
+        "timelapse_url": str(order.get("timelapse_url") or "").strip(),
+        "timelapse_retention_days": max(1, int(settings.timelapse_retention_days or 30)),
         "queue_position": order.get("queue_position"),
         "weight_g": pricing.get("weight_g"),
         "material_cost": pricing.get("material_cost"),
@@ -285,7 +288,7 @@ async def send_order_confirmed_email(order_id: str, *, force: bool = False) -> d
 
 
 async def send_order_completed_email(order_id: str, *, force: bool = False) -> dict[str, Any]:
-    """向 Moonraker 取得縮時攝影 .mp4 並呼叫 mailer 微服務壓縮附檔寄出完工通知，寄完立即刪除暫存檔。"""
+    """向支援縮時之機台抓取 .mp4、上傳至 Cloudflare R2 並以純 JSON 呼叫 mailer 微服務寄出含觀看連結的完工信。"""
     base_url = _mailer_base_url()
     if not base_url:
         return {"skipped": True, "reason": "MAILER_URL not configured"}
@@ -309,31 +312,44 @@ async def send_order_completed_email(order_id: str, *, force: bool = False) -> d
     _inflight.add(key)
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
-        payload = _build_order_payload(order)
+        timelapse_url = str(order.get("timelapse_url") or "").strip()
+        timelapse_key = str(order.get("timelapse_key") or "").strip()
+        remote_path = ""
         driver = printer_registry.resolve_for_order(order)
-        with tempfile.TemporaryDirectory(prefix="cloudprint_tl_") as tmp_dir_str:
-            tmp_dir = Path(tmp_dir_str)
-            if driver and driver.capabilities.supports_timelapse:
-                local_mp4, remote_path = await _wait_and_download_timelapse(driver, order, tmp_dir)
-            else:
-                local_mp4, remote_path = None, ""
 
-            async with httpx.AsyncClient(timeout=180.0) as client:
-                if local_mp4 and local_mp4.is_file():
-                    with open(local_mp4, "rb") as fp:
-                        resp = await client.post(
-                            f"{base_url}/send/order-completed",
-                            headers=_mailer_headers(),
-                            data={"payload": json.dumps(payload, ensure_ascii=False)},
-                            files={"timelapse": (local_mp4.name, fp, "video/mp4")},
-                        )
-                else:
-                    resp = await client.post(
-                        f"{base_url}/send/order-completed",
-                        headers=_mailer_headers(),
-                        data={"payload": json.dumps(payload, ensure_ascii=False)},
-                    )
-            # 離開 with TemporaryDirectory 後本機暫存縮時檔案即刻自動清除
+        if not timelapse_url and driver and driver.capabilities.supports_timelapse and settings.timelapse_enabled:
+            if is_r2_upload_configured():
+                with tempfile.TemporaryDirectory(prefix="cloudprint_tl_") as tmp_dir_str:
+                    tmp_dir = Path(tmp_dir_str)
+                    local_mp4, remote_path = await _wait_and_download_timelapse(driver, order, tmp_dir)
+                    if local_mp4 and local_mp4.is_file():
+                        try:
+                            timelapse_url, timelapse_key = await upload_timelapse_mp4(local_mp4, order_id)
+                            order_store.update(
+                                order_id,
+                                {
+                                    "timelapse_url": timelapse_url,
+                                    "timelapse_key": timelapse_key,
+                                },
+                            )
+                            order = order_store.get(order_id) or order
+                        except Exception as upload_err:
+                            logger.warning(f"⚠️ 訂單 {order_id} 縮時影片上傳 R2 失敗，將降級寄送純文字完工信: {upload_err}")
+            else:
+                logger.info(
+                    f"ℹ️ 訂單 {order_id} 尚未設定 R2 上傳憑證 (R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET_NAME)，略過縮時上傳。"
+                )
+
+        payload = _build_order_payload(order)
+        if timelapse_url:
+            payload["timelapse_url"] = timelapse_url
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(
+                f"{base_url}/send/order-completed",
+                headers=_mailer_headers(),
+                json=payload,
+            )
 
         if resp.status_code >= 400:
             err = f"HTTP {resp.status_code}: {resp.text[:200]}"
@@ -350,18 +366,17 @@ async def send_order_completed_email(order_id: str, *, force: bool = False) -> d
                 "sent_at": now_iso,
                 "provider": data.get("provider", ""),
                 "message_id": data.get("message_id", ""),
-                "timelapse_attached": bool(data.get("timelapse_attached")),
-                "timelapse_compressed": bool(data.get("timelapse_compressed")),
-                "attachment_bytes": int(data.get("attachment_bytes") or 0),
+                "has_timelapse": bool(timelapse_url),
+                "timelapse_url": timelapse_url,
+                "timelapse_key": timelapse_key,
                 "timelapse_remote_path": remote_path or "",
             },
         )
-        if driver and remote_path and data.get("timelapse_attached") and settings.timelapse_delete_after_send:
+        if driver and remote_path and timelapse_url and settings.timelapse_delete_after_send:
             await driver.delete_timelapse(remote_path)
 
         logger.info(
-            f"📧 已寄出完工通知信: {order_id} (provider={data.get('provider')}, "
-            f"timelapse_attached={data.get('timelapse_attached')}, bytes={data.get('attachment_bytes', 0)})"
+            f"📧 已寄出完工通知信: {order_id} (provider={data.get('provider')}, has_timelapse={bool(timelapse_url)})"
         )
         return {"success": True, **data}
     except Exception as e:

@@ -1,14 +1,12 @@
 """
 CloudPrint Mailer Microservice
 ------------------------------
-獨立的郵件通知與縮時攝影壓縮微服務：
+輕量獨立的郵件通知微服務（純 HTML / 純文字寄送，縮時影片改以 R2 高畫質連結提供，免附檔壓縮）：
 1. 支援三種可插拔發信驅動：
-   - resend : Resend HTTPS API（推薦，避免雲端主機封鎖 SMTP Port 25/587）
-   - smtp   : 通用 SMTP（支援 Gmail 應用程式密碼、企業信箱、自架郵件伺服器）
+   - resend : Resend HTTPS API（免怕雲端主機封鎖 SMTP Port，開箱即用）
+   - smtp   : 通用 SMTP（支援 Oracle OCI Email Delivery 587 STARTTLS、企業信箱、自架伺服器等）
    - mock   : 開發測試模式（僅記錄 log，不實際發信）
-2. 支援列印完工縮時影片 (.mp4) 自動壓縮：
-   - 超過附件容量上限（預設 8MB）時自動以 ffmpeg 計算位元率並轉檔為相容性最高的 H.264 MP4
-   - 寄送完成後於 finally 立即清除暫存影片，不額外佔用磁碟或雲端儲存空間
+2. 所有信件皆為數 KB 純 HTML + 純文字，完全不受 Oracle Email Delivery 預設 2 MB 上限限制。
 3. 採用與 OrcaSlicer 微服務一致之 Bearer Token (`MAILER_API_KEY`) 內網認證機制，
    正式機與測試站可透過 cloudprint-edge 共用同一容器。
 """
@@ -16,26 +14,23 @@ CloudPrint Mailer Microservice
 from __future__ import annotations
 
 import asyncio
-import base64
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formataddr
 import html
-import json
 import logging
 import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import smtplib
 from typing import Any
 import uuid
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 import httpx
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 # 獨立執行時嘗試讀取同目錄 .env 與 .env.mailer（Docker 模式則由 env_file 注入）
 _BASE_DIR = Path(__file__).resolve().parent
@@ -48,18 +43,13 @@ logger = logging.getLogger("cloudprint-mailer")
 _ENABLE_DOCS = os.getenv("ENABLE_DOCS", "").lower() == "true"
 app = FastAPI(
     title="CloudPrint Mailer Microservice",
-    version="1.0.0",
+    version="2.0.0",
     docs_url="/docs" if _ENABLE_DOCS else None,
     redoc_url=None,
     openapi_url="/openapi.json" if _ENABLE_DOCS else None,
 )
 
-JOBS_DIR = Path(os.getenv("MAILER_JOBS_DIR", "/tmp/mailer_jobs"))
-JOBS_DIR.mkdir(parents=True, exist_ok=True)
-
 _EMAIL_RE = re.compile(r"^[^@\s<>\"']+@[^@\s<>\"']+\.[^@\s<>\"']+$")
-_SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._-]+")
-_encode_semaphore = asyncio.Semaphore(max(1, int(os.getenv("MAX_CONCURRENT_ENCODES", "2"))))
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -67,14 +57,6 @@ def _env_bool(name: str, default: bool = False) -> bool:
     if raw is None or raw.strip() == "":
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on")
-
-
-def _env_float(name: str, default: float, lo: float, hi: float) -> float:
-    try:
-        val = float(os.getenv(name, str(default)).strip())
-        return max(lo, min(hi, val))
-    except (TypeError, ValueError):
-        return default
 
 
 def _env_int(name: str, default: int, lo: int, hi: int) -> int:
@@ -99,17 +81,6 @@ class MailerConfig:
     smtp_password: str
     smtp_use_tls: bool
     smtp_use_ssl: bool
-    max_attachment_mb: float
-    max_upload_mb: float
-    encode_timeout_sec: float
-
-    @property
-    def max_attachment_bytes(self) -> int:
-        return int(self.max_attachment_mb * 1024 * 1024)
-
-    @property
-    def max_upload_bytes(self) -> int:
-        return int(self.max_upload_mb * 1024 * 1024)
 
     @property
     def provider_configured(self) -> bool:
@@ -140,9 +111,6 @@ def get_config() -> MailerConfig:
         smtp_password=os.getenv("SMTP_PASSWORD", "").strip(),
         smtp_use_tls=_env_bool("SMTP_USE_TLS", default=(smtp_port != 465)),
         smtp_use_ssl=_env_bool("SMTP_USE_SSL", default=(smtp_port == 465)),
-        max_attachment_mb=_env_float("MAILER_MAX_ATTACHMENT_MB", 8.0, 1.0, 24.0),
-        max_upload_mb=_env_float("MAILER_MAX_UPLOAD_MB", 100.0, 5.0, 250.0),
-        encode_timeout_sec=_env_float("MAILER_ENCODE_TIMEOUT_SEC", 120.0, 15.0, 600.0),
     )
 
 
@@ -168,22 +136,11 @@ def sanitize_header_text(raw: str, max_len: int = 160) -> str:
     return re.sub(r"[\r\n]+", " ", (raw or "").strip())[:max_len]
 
 
-def sanitize_tracking_url(raw: str) -> str:
+def sanitize_http_url(raw: str) -> str:
     clean = (raw or "").strip()
     if clean.startswith("https://") or clean.startswith("http://"):
         return clean
     return ""
-
-
-def sanitize_attachment_filename(raw: str | None, fallback_order_id: str) -> str:
-    base = Path(raw or "").name
-    clean = _SAFE_FILENAME_RE.sub("_", base).strip("._")
-    if not clean:
-        safe_oid = _SAFE_FILENAME_RE.sub("_", fallback_order_id or "print").strip("._") or "print"
-        clean = f"timelapse_{safe_oid}.mp4"
-    if not clean.lower().endswith(".mp4"):
-        clean = f"{clean}.mp4"
-    return clean[:120]
 
 
 def verify_mailer_auth(authorization: str | None = Header(None)) -> None:
@@ -212,7 +169,7 @@ def verify_mailer_auth(authorization: str | None = Header(None)) -> None:
         )
 
 
-# ── Request / Response Models ─────────────────────────────────────────
+# ── Request Models ────────────────────────────────────────────────────
 
 
 class OrderEmailPayload(BaseModel):
@@ -222,6 +179,8 @@ class OrderEmailPayload(BaseModel):
     brand_name: str = Field(default="", max_length=80)
     contact_email: str = Field(default="", max_length=128)
     tracking_url: str = Field(default="", max_length=512)
+    timelapse_url: str = Field(default="", max_length=1024)
+    timelapse_retention_days: int = Field(default=30, ge=1, le=365)
     queue_position: int | None = Field(default=None, ge=0, le=99999)
     weight_g: float | None = Field(default=None, ge=0)
     material_cost: int | None = Field(default=None, ge=0)
@@ -239,13 +198,6 @@ class OrderEmailPayload(BaseModel):
 class TestEmailRequest(BaseModel):
     to_email: str = Field(..., min_length=3, max_length=254)
     brand_name: str = Field(default="", max_length=80)
-
-
-@dataclass
-class EmailAttachment:
-    filename: str
-    content: bytes
-    content_type: str = "video/mp4"
 
 
 # ── Email Template Renderer ───────────────────────────────────────────
@@ -341,7 +293,7 @@ def render_order_confirmed_email(payload: OrderEmailPayload, cfg: MailerConfig) 
     brand = sanitize_header_text(payload.brand_name or cfg.from_name or "CloudPrint 3D", 80)
     oid = sanitize_header_text(payload.order_id, 64)
     customer_name = (payload.customer_name or "貴賓").strip()
-    tracking_url = sanitize_tracking_url(payload.tracking_url)
+    tracking_url = sanitize_http_url(payload.tracking_url)
     contact = (payload.contact_email or cfg.reply_to or "").strip()
 
     rows = [_info_row("訂單編號", oid), _info_row("訂單狀態", "已確認，排入列印佇列")]
@@ -402,17 +354,13 @@ def render_order_confirmed_email(payload: OrderEmailPayload, cfg: MailerConfig) 
     return subject, html_body, "\n".join(text_lines)
 
 
-def render_order_completed_email(
-    payload: OrderEmailPayload,
-    cfg: MailerConfig,
-    *,
-    timelapse_attached: bool,
-    timelapse_note: str = "",
-) -> tuple[str, str, str]:
+def render_order_completed_email(payload: OrderEmailPayload, cfg: MailerConfig) -> tuple[str, str, str]:
     brand = sanitize_header_text(payload.brand_name or cfg.from_name or "CloudPrint 3D", 80)
     oid = sanitize_header_text(payload.order_id, 64)
     customer_name = (payload.customer_name or "貴賓").strip()
-    tracking_url = sanitize_tracking_url(payload.tracking_url)
+    tracking_url = sanitize_http_url(payload.tracking_url)
+    timelapse_url = sanitize_http_url(payload.timelapse_url)
+    retention_days = int(payload.timelapse_retention_days or 30)
     contact = (payload.contact_email or cfg.reply_to or "").strip()
 
     rows = [_info_row("訂單編號", oid), _info_row("列印狀態", "列印完成，準備品檢與出貨")]
@@ -424,18 +372,19 @@ def render_order_completed_email(
     if payload.total_price is not None:
         rows.append(_info_row("訂單金額", f"NT$ {payload.total_price:,}"))
 
-    notice_html = ""
-    if timelapse_attached:
-        notice_html = (
-            '<div style="margin-top:16px;padding:14px 16px;background:#F3EDE2;border-left:3px solid #C4714A;border-radius:4px;font-size:13px;line-height:1.7;color:#3D3530;">'
-            '<strong>🎬 專屬縮時攝影已隨信附上</strong><br/>'
-            '我們已將本次作品的 3D 列印縮時影片 (.mp4) 壓縮附於本信件附件中，歡迎下載保存與分享！'
-            "</div>"
-        )
-    elif timelapse_note:
-        notice_html = (
-            '<div style="margin-top:16px;padding:12px 16px;background:#FAF7F2;border:1px solid #E5DDD2;border-radius:6px;font-size:12px;line-height:1.6;color:#7A6F67;">'
-            f"{html.escape(timelapse_note)}"
+    timelapse_html = ""
+    if timelapse_url:
+        safe_tl_url = html.escape(timelapse_url, quote=True)
+        timelapse_html = (
+            '<div style="margin-top:18px;padding:16px 18px;background:#F3EDE2;border-left:3px solid #C4714A;border-radius:6px;font-size:13px;line-height:1.7;color:#3D3530;">'
+            '<strong>🎬 專屬高畫質縮時影片已就緒</strong><br/>'
+            f'我們已為您保存本次 3D 列印過程的完整高畫質縮時影片（保留 {retention_days} 天），點擊下方按鈕即可線上播放或下載分享：<br/>'
+            f'<div style="margin-top:12px;">'
+            f'<a href="{safe_tl_url}" target="_blank" rel="noopener noreferrer" '
+            'style="display:inline-block;background:#2C2623;color:#FAF7F2;text-decoration:none;padding:10px 20px;border-radius:5px;font-size:13px;font-weight:600;letter-spacing:0.04em;">'
+            '▶ 觀看／下載縮時影片 (.mp4)</a>'
+            '</div>'
+            f'<div style="margin-top:8px;font-size:11px;color:#7A6F67;word-break:break-all;">{safe_tl_url}</div>'
             "</div>"
         )
 
@@ -444,7 +393,7 @@ def render_order_completed_email(
         '<table role="presentation" width="100%" cellspacing="0" cellpadding="0">'
         + "".join(rows)
         + "</table></div>"
-        + notice_html
+        + timelapse_html
     )
 
     subject = sanitize_header_text(f"【{brand}】您的 3D 列印作品已完成！— #{oid}")
@@ -466,8 +415,11 @@ def render_order_completed_email(
     ]
     if store_display:
         text_lines.append(f"- 取件門市：{store_display}")
-    if timelapse_attached:
-        text_lines.append("- 縮時攝影：已隨信附上 .mp4 影片附件，歡迎下載收藏！")
+    if timelapse_url:
+        text_lines.extend([
+            "",
+            f"專屬縮時影片（保留 {retention_days} 天）：{timelapse_url}",
+        ])
     if tracking_url:
         text_lines.extend(["", f"訂單追蹤連結：{tracking_url}"])
     if contact:
@@ -481,8 +433,8 @@ def render_test_email(brand_name: str, cfg: MailerConfig) -> tuple[str, str, str
     body_html = (
         '<div style="background:#FAF7F2;border:1px solid #E5DDD2;border-radius:8px;padding:14px 18px;font-size:13px;line-height:1.7;color:#3D3530;">'
         f"發信驅動：<strong>{html.escape(cfg.provider)}</strong><br/>"
-        f"縮時附件上限：<strong>{cfg.max_attachment_mb:g} MB</strong><br/>"
-        f"ffmpeg 壓縮支援：<strong>{'已就緒' if shutil.which('ffmpeg') else '未安裝'}</strong>"
+        f"寄件地址：<strong>{html.escape(cfg.from_email or '（未設定）')}</strong><br/>"
+        "縮時交付模式：<strong>Cloudflare R2 高畫質雲端連結</strong>"
         "</div>"
     )
     html_body = _render_shell(
@@ -495,163 +447,8 @@ def render_test_email(brand_name: str, cfg: MailerConfig) -> tuple[str, str, str
         cta_label="",
         contact_email=cfg.reply_to,
     )
-    text_body = f"【{brand}】Email 微服務測試成功（provider={cfg.provider}, max_attachment_mb={cfg.max_attachment_mb:g}）。"
+    text_body = f"【{brand}】Email 微服務測試成功（provider={cfg.provider}）。"
     return subject, html_body, text_body
-
-
-# ── FFmpeg Timelapse Compression ──────────────────────────────────────
-
-
-async def _probe_duration_sec(video_path: Path) -> float:
-    ffprobe_bin = shutil.which("ffprobe")
-    if not ffprobe_bin:
-        return 15.0
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            ffprobe_bin,
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
-            str(video_path),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15.0)
-        if proc.returncode == 0:
-            dur = float(stdout.decode("utf-8", errors="ignore").strip())
-            if dur > 0.5:
-                return dur
-    except Exception as e:
-        logger.warning(f"ffprobe 讀取影片長度失敗，將使用預設估算: {e}")
-    return 15.0
-
-
-async def _run_ffmpeg_pass(
-    ffmpeg_bin: str,
-    input_path: Path,
-    output_path: Path,
-    *,
-    max_width: int,
-    target_kbps: int,
-    crf: int,
-    timeout_sec: float,
-) -> bool:
-    cmd = [
-        ffmpeg_bin,
-        "-y",
-        "-i",
-        str(input_path),
-        "-an",
-        "-vf",
-        f"scale='min({max_width},iw)':-2",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "veryfast",
-        "-pix_fmt",
-        "yuv420p",
-        "-crf",
-        str(crf),
-        "-maxrate",
-        f"{target_kbps}k",
-        "-bufsize",
-        f"{max(target_kbps * 2, 300)}k",
-        "-movflags",
-        "+faststart",
-        str(output_path),
-    ]
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        logger.warning(f"ffmpeg 壓縮逾時 ({timeout_sec}s)")
-        return False
-    if proc.returncode != 0:
-        err_tail = stderr.decode("utf-8", errors="ignore").strip()[-300:]
-        logger.warning(f"ffmpeg 壓縮失敗 (code {proc.returncode}): {err_tail}")
-        return False
-    return output_path.is_file() and output_path.stat().st_size > 0
-
-
-async def prepare_timelapse_attachment(
-    input_path: Path,
-    work_dir: Path,
-    filename: str,
-    cfg: MailerConfig,
-) -> tuple[EmailAttachment | None, bool, str]:
-    """
-    檢查縮時影片大小，若超過 max_attachment_bytes 則自動以 ffmpeg 壓縮。
-    回傳: (attachment_or_none, was_compressed, skip_reason)
-    """
-    orig_size = input_path.stat().st_size
-    max_bytes = cfg.max_attachment_bytes
-    if orig_size <= 0:
-        return None, False, "縮時檔案內容為空"
-
-    if orig_size <= max_bytes:
-        return EmailAttachment(filename=filename, content=input_path.read_bytes()), False, ""
-
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        return (
-            None,
-            False,
-            f"縮時影片 ({orig_size / 1024 / 1024:.1f} MB) 超過郵件附件上限 {cfg.max_attachment_mb:g} MB，且系統未安裝 ffmpeg 無法自動壓縮。",
-        )
-
-    duration_sec = await _probe_duration_sec(input_path)
-    # 預留 14% 封裝與 Base64/安全緩衝，確保壓縮後穩穩落於 max_bytes 以下
-    pass1_kbps = max(180, min(4000, int((max_bytes * 0.86 * 8) / duration_sec / 1000)))
-    out1 = work_dir / "compressed_p1.mp4"
-
-    async with _encode_semaphore:
-        ok1 = await _run_ffmpeg_pass(
-            ffmpeg_bin,
-            input_path,
-            out1,
-            max_width=1280,
-            target_kbps=pass1_kbps,
-            crf=26,
-            timeout_sec=cfg.encode_timeout_sec,
-        )
-        if ok1 and out1.stat().st_size <= max_bytes:
-            logger.info(
-                f"🎬 縮時壓縮成功 (Pass 1): {orig_size / 1024 / 1024:.2f} MB -> {out1.stat().st_size / 1024 / 1024:.2f} MB"
-            )
-            return EmailAttachment(filename=filename, content=out1.read_bytes()), True, ""
-
-        # Pass 2：降解析度至 854p 與更低碼率再壓一次
-        pass2_kbps = max(120, min(1500, int(pass1_kbps * 0.65)))
-        out2 = work_dir / "compressed_p2.mp4"
-        ok2 = await _run_ffmpeg_pass(
-            ffmpeg_bin,
-            input_path,
-            out2,
-            max_width=854,
-            target_kbps=pass2_kbps,
-            crf=32,
-            timeout_sec=cfg.encode_timeout_sec,
-        )
-        if ok2 and out2.stat().st_size <= max_bytes:
-            logger.info(
-                f"🎬 縮時壓縮成功 (Pass 2): {orig_size / 1024 / 1024:.2f} MB -> {out2.stat().st_size / 1024 / 1024:.2f} MB"
-            )
-            return EmailAttachment(filename=filename, content=out2.read_bytes()), True, ""
-
-    return (
-        None,
-        True,
-        f"縮時影片檔案過大，壓縮後仍超過郵件附件上限 ({cfg.max_attachment_mb:g} MB)，因此本次僅寄送文字完工通知。",
-    )
 
 
 # ── Email Providers (Resend / SMTP / Mock) ────────────────────────────
@@ -668,7 +465,6 @@ async def _send_via_resend(
     subject: str,
     html_body: str,
     text_body: str,
-    attachment: EmailAttachment | None = None,
 ) -> str:
     if not cfg.resend_api_key or not cfg.from_email:
         raise PermanentDeliveryError("Resend 驅動未設定 RESEND_API_KEY 或 MAILER_FROM_EMAIL")
@@ -683,15 +479,8 @@ async def _send_via_resend(
     }
     if cfg.reply_to:
         body["reply_to"] = cfg.reply_to
-    if attachment:
-        body["attachments"] = [
-            {
-                "filename": attachment.filename,
-                "content": base64.b64encode(attachment.content).decode("ascii"),
-            }
-        ]
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
             "https://api.resend.com/emails",
             headers={
@@ -717,7 +506,6 @@ def _send_via_smtp_sync(
     subject: str,
     html_body: str,
     text_body: str,
-    attachment: EmailAttachment | None = None,
 ) -> str:
     if not cfg.smtp_host or not cfg.from_email:
         raise PermanentDeliveryError("SMTP 驅動未設定 SMTP_HOST 或 MAILER_FROM_EMAIL")
@@ -731,15 +519,6 @@ def _send_via_smtp_sync(
 
     msg.set_content(text_body, subtype="plain", charset="utf-8")
     msg.add_alternative(html_body, subtype="html", charset="utf-8")
-
-    if attachment:
-        maintype, subtype = (attachment.content_type.split("/", 1) + ["octet-stream"])[:2]
-        msg.add_attachment(
-            attachment.content,
-            maintype=maintype,
-            subtype=subtype,
-            filename=attachment.filename,
-        )
 
     try:
         if cfg.smtp_use_ssl:
@@ -757,7 +536,7 @@ def _send_via_smtp_sync(
                     server.login(cfg.smtp_user, cfg.smtp_password)
                 server.send_message(msg)
     except smtplib.SMTPAuthenticationError as e:
-        raise PermanentDeliveryError(f"SMTP 驗證失敗，請檢查帳號與應用程式密碼: {e}") from e
+        raise PermanentDeliveryError(f"SMTP 驗證失敗，請檢查帳號與密碼: {e}") from e
     except smtplib.SMTPRecipientsRefused as e:
         raise PermanentDeliveryError(f"收件者地址被拒絕: {e}") from e
 
@@ -771,13 +550,11 @@ async def dispatch_email(
     subject: str,
     html_body: str,
     text_body: str,
-    attachment: EmailAttachment | None = None,
 ) -> tuple[str, str]:
     """依目前 MAILER_PROVIDER 寄送郵件，並對暫時性錯誤自動重試最多 3 次。"""
     if cfg.provider == "mock":
         msg_id = f"mock-{uuid.uuid4().hex[:12]}"
-        att_info = f", attachment={attachment.filename} ({len(attachment.content)} bytes)" if attachment else ""
-        logger.info(f"📧 [MOCK] 寄信給 {mask_email(to_email)} | 主旨: {subject}{att_info}")
+        logger.info(f"📧 [MOCK] 寄信給 {mask_email(to_email)} | 主旨: {subject}")
         return "mock", msg_id
 
     delays = (1.0, 3.0)
@@ -791,7 +568,6 @@ async def dispatch_email(
                     subject=subject,
                     html_body=html_body,
                     text_body=text_body,
-                    attachment=attachment,
                 )
             elif cfg.provider == "smtp":
                 msg_id = await asyncio.to_thread(
@@ -801,15 +577,11 @@ async def dispatch_email(
                     subject=subject,
                     html_body=html_body,
                     text_body=text_body,
-                    attachment=attachment,
                 )
             else:
                 raise PermanentDeliveryError(f"不支援的發信驅動: {cfg.provider}")
 
-            att_info = f", attachment={attachment.filename} ({len(attachment.content)} bytes)" if attachment else ""
-            logger.info(
-                f"✅ [{cfg.provider.upper()}] 已寄信給 {mask_email(to_email)} | 主旨: {subject}{att_info} | id={msg_id}"
-            )
+            logger.info(f"✅ [{cfg.provider.upper()}] 已寄信給 {mask_email(to_email)} | 主旨: {subject} | id={msg_id}")
             return cfg.provider, msg_id
         except PermanentDeliveryError:
             raise
@@ -841,8 +613,6 @@ def health():
         "provider": cfg.provider,
         "provider_configured": cfg.provider_configured,
         "api_key_configured": bool(cfg.api_key),
-        "ffmpeg_available": bool(shutil.which("ffmpeg")),
-        "max_attachment_mb": cfg.max_attachment_mb,
     }
 
 
@@ -880,86 +650,39 @@ async def send_order_confirmed(payload: OrderEmailPayload):
 
 
 @app.post("/send/order-completed", dependencies=[Depends(verify_mailer_auth)])
-async def send_order_completed(
-    payload: str = Form(..., description="OrderEmailPayload JSON 字串"),
-    timelapse: UploadFile | None = File(None, description="可選：列印縮時影片 (.mp4)，寄完立即刪除暫存檔"),
-):
+async def send_order_completed(payload: OrderEmailPayload):
     cfg = get_config()
     try:
-        raw_obj = json.loads(payload)
-        parsed = OrderEmailPayload.model_validate(raw_obj)
-        to_email = validate_email_address(parsed.to_email)
-    except (json.JSONDecodeError, ValidationError, ValueError) as e:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"無效的郵件請求參數: {e}")
+        to_email = validate_email_address(payload.to_email)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
 
-    work_dir = JOBS_DIR / uuid.uuid4().hex[:12]
-    attachment: EmailAttachment | None = None
-    was_compressed = False
-    skip_reason = ""
-
+    safe_tl_url = sanitize_http_url(payload.timelapse_url)
+    subject, html_body, text_body = render_order_completed_email(payload, cfg)
     try:
-        if timelapse is not None:
-            work_dir.mkdir(parents=True, exist_ok=True)
-            input_path = work_dir / "input.mp4"
-            total_bytes = 0
-            with open(input_path, "wb") as fp:
-                while True:
-                    chunk = await timelapse.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total_bytes += len(chunk)
-                    if total_bytes > cfg.max_upload_bytes:
-                        raise HTTPException(
-                            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                            detail=f"縮時影片超過接收上限 ({cfg.max_upload_mb:g} MB)",
-                        )
-                    fp.write(chunk)
-
-            if total_bytes > 0:
-                safe_name = sanitize_attachment_filename(timelapse.filename, parsed.order_id)
-                attachment, was_compressed, skip_reason = await prepare_timelapse_attachment(
-                    input_path, work_dir, safe_name, cfg
-                )
-                if skip_reason:
-                    logger.warning(f"⚠️ 訂單 {parsed.order_id} 縮時附件略過: {skip_reason}")
-
-        subject, html_body, text_body = render_order_completed_email(
-            parsed,
+        provider, message_id = await dispatch_email(
             cfg,
-            timelapse_attached=attachment is not None,
-            timelapse_note=skip_reason,
+            to_email=to_email,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
         )
-        try:
-            provider, message_id = await dispatch_email(
-                cfg,
-                to_email=to_email,
-                subject=subject,
-                html_body=html_body,
-                text_body=text_body,
-                attachment=attachment,
-            )
-        except PermanentDeliveryError as e:
-            logger.error(f"❌ 完工通知信寄送設定錯誤 ({parsed.order_id}): {e}")
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
-        except Exception as e:
-            logger.error(f"❌ 完工通知信寄送失敗 ({parsed.order_id}): {e}")
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+    except PermanentDeliveryError as e:
+        logger.error(f"❌ 完工通知信寄送設定錯誤 ({payload.order_id}): {e}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+    except Exception as e:
+        logger.error(f"❌ 完工通知信寄送失敗 ({payload.order_id}): {e}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
 
-        return {
-            "success": True,
-            "event": "order_completed",
-            "order_id": parsed.order_id,
-            "provider": provider,
-            "message_id": message_id,
-            "timelapse_attached": attachment is not None,
-            "timelapse_compressed": was_compressed,
-            "attachment_bytes": len(attachment.content) if attachment else 0,
-            "attachment_skipped_reason": skip_reason or None,
-        }
-    finally:
-        # 寄完立刻清除暫存影片與轉檔產物，絕不殘留佔用空間
-        if work_dir.exists():
-            shutil.rmtree(work_dir, ignore_errors=True)
+    return {
+        "success": True,
+        "event": "order_completed",
+        "order_id": payload.order_id,
+        "provider": provider,
+        "message_id": message_id,
+        "has_timelapse": bool(safe_tl_url),
+        "timelapse_url": safe_tl_url,
+    }
 
 
 @app.post("/send/test", dependencies=[Depends(verify_mailer_auth)])
@@ -988,4 +711,3 @@ async def send_test_email(req: TestEmailRequest):
         "provider": provider,
         "message_id": message_id,
     }
-

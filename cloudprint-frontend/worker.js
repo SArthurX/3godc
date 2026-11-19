@@ -1,5 +1,5 @@
 import { jsonResponse } from './worker/utils.js'
-import { handleGcodeStream, handleModelDownload } from './worker/r2Assets.js'
+import { handleGcodeStream, handleModelDownload, handleTimelapseStream } from './worker/r2Assets.js'
 import { handleSliceEstimate } from './worker/slice.js'
 import { handleOrderQuery } from './worker/orders.js'
 import { handleBackendProxy } from './worker/proxy.js'
@@ -89,6 +89,12 @@ async function routeRequest(request, env, ctx) {
     // ── 2. 原始模型 STL/3MF R2 邊緣下載 (/api/v1/models/:hash) ──
     if (url.pathname.startsWith('/api/v1/models/')) {
       const resp = await handleModelDownload(url, env)
+      if (resp) return resp
+    }
+
+    // ── 2.5 列印縮時影片 MP4 R2 邊緣串流 (/api/v1/timelapses/:filename) ──
+    if (url.pathname.startsWith('/api/v1/timelapses/') && request.method === 'GET') {
+      const resp = await handleTimelapseStream(request, url, env)
       if (resp) return resp
     }
 

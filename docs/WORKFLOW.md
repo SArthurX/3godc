@@ -147,7 +147,7 @@ job_id = hashlib.sha256(
 | **主後端 `data/runtime_config.json`**<br>*(營運與多機台設定，`0600`)* | 計價公式、金流/物流開關、優惠碼、公告、**已註冊列印機群組 (`printers`)** 與單機唯寫認證憑證 | 1. 取代膨脹的 `.env` 機台參數，由 `/admin` 動態 CRUD 與熱重載<br>2. Atomic Rename 寫入並套用 `0600` 檔案權限，跨 OCI 部署不遺失<br>3. API 輸出自動遮罩所有單機機密鍵（`has_api_key` / `has_cf_access` / `has_driver_secret`） |
 | **主後端 `data/fulfillment/`**<br>*(多色專案履約資產)* | 隨單附掛之原始多色工程檔 `{order_id}.3mf` | 1. 供手動履約型機台（如多色 AMS）於 `/admin` 經 Bearer 認證安全下載<br>2. 訂單逾時 24 小時自動取消或管理員刪單時同步自動清理，防磁碟堆積 |
 | **Cloudflare D1 (`env.DB`)**<br>*(邊緣快取、限流與備援 Replica)* | `slice_cache`（切片快取）、`slice_rate_limits`（IP 配額）與 `orders`（訂單副本，含 `printer_id` 與索引） | 1. 切片試算命中時於 Cloudflare 邊緣 **0ms 直接回傳報價**，並持久化記錄邊緣限流配額<br>2. `worker/proxy.js` 於結帳、調度開印、管理員放行／改派機台／標記狀態／取消／刪除時同步寫入或更新 D1 `status` 與 `printer_id`；`worker/orders.js` 查詢訂單成功後亦背景同步最新 `status` 與 `printer_id`，當主後端離線時提供 **高可用查單降級備援**<br>3. **不設公開 URL**：僅由 Cloudflare Worker 透過內部 Binding (`env.DB`) 存取，OCI 後端不直接連 D1，亦避免顧客資料外洩風險 |
-| **Cloudflare R2 (`env.R2_STORAGE`)**<br>*(大檔案物件倉庫)* | `models/{hash}.stl`（或 `.3mf`）與 `gcodes/{job_id}.gcode` | 1. 前端 3D 預覽直接由 Worker 從 R2 邊緣串流直出（後端頻寬消耗 = 0）<br>2. **需設 `R2_PUBLIC_DOMAIN`**：因為 OCI 後端運行在 Worker 外部、拿不到 `env.R2_STORAGE` binding，開印派工與後端查快取時必須透過 `${R2_PUBLIC_DOMAIN}/gcodes/{job_id}.gcode` HTTP 下載檔案（上限 100MB） |
+| **Cloudflare R2 (`env.R2_STORAGE`)**<br>*(大檔案物件倉庫)* | `models/{hash}.stl`（或 `.3mf`）、`gcodes/{job_id}.gcode` 與 `timelapses/{order_id}_{token}.mp4`（建議設 30 天 Lifecycle 自動刪除） | 1. 前端 3D 預覽與完工縮時播放直接由 R2 / Worker 邊緣串流直出（後端頻寬消耗 = 0，免費出口流量）<br>2. **需設 `R2_PUBLIC_DOMAIN`（與上傳縮時用之 `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME`）**：供 OCI 後端下載 G-code 與透過標準 AWS SigV4 上傳高畫質縮時影片 |
 
 ### 5.2 結帳、金流確認與開印完整步驟
 
@@ -177,9 +177,9 @@ job_id = hashlib.sha256(
    * **分級機台控制 (`/api/v1/admin/printer/*`，皆支援指定 `printer_id`)**：支援 `/pause`、`/resume`、`/cancel`、`/emergency-stop` 與 `/firmware-restart`，並嚴格以 `printer_id` 隔離影響範圍——對 A 機觸發取消或 `M112` 急停絕不會波及 B 機或手動機台正在印製的訂單。
 6. **多機台即時遙測與狀態同步 (SSE)**：
    * `_order_status_sync()` 每 5 秒巡迴 `printer_registry.list_printers()` 中所有 `supports_telemetry=true` 的機台，推播至各自專屬的 `TelemetryBroadcaster`（`/api/v1/printer/telemetry/stream?printer_id=...`），僅同步歸屬該機台的 `printing` 訂單，完工／失敗後同步觸發通知信、Partner 回呼並清理機台端不再被引用的 G-code。
-7. **非同步 Email 通知與縮時攝影交付 (`notifications/mailer.py` → `cloudprint-mailer`)**：
+7. **非同步 Email 通知與 R2 高畫質縮時連結交付 (`notifications/mailer.py` + `r2_storage.py` → `cloudprint-mailer`)**：
    * **多品牌確認信（進入 `queued` 時觸發）**：依訂單優先套用 `brand_name`、`external_order_id` 與 `tracking_url`（主站訂單自動帶入 `/order/{id}#token=`），透過 `schedule_order_confirmed_email()` 非同步呼叫 `POST {MAILER_URL}/send/order-confirmed` 並以 `notifications` 欄位＋ `_inflight` 集合保證冪等。
-   * **能力導向縮時攝影與完工通知（進入 `completed` 時觸發）**：`send_order_completed_email()` 透過 `printer_registry.resolve_for_order(order)` 取得對應驅動，**僅在 `driver.capabilities.supports_timelapse=true` 時**才透過該機台驅動輪詢 `list_timelapse_files()`（上限 `TIMELAPSE_WAIT_TIMEOUT_SEC`，優先比對 12 碼 `gcode_stem` 並等待大小穩定）、串流下載至暫存送給 `cloudprint-mailer` 壓縮附檔寄出；不支援縮時的機台直接跳過輪詢並立即寄送完工信。
+   * **能力導向 R2 高畫質縮時與完工通知（進入 `completed` 時觸發）**：`send_order_completed_email()` 透過 `printer_registry.resolve_for_order(order)` 取得對應驅動，**僅在 `driver.capabilities.supports_timelapse=true` 且已設 R2 上傳憑證時**才輪詢 `list_timelapse_files()`（上限 `TIMELAPSE_WAIT_TIMEOUT_SEC`，優先比對 12 碼 `gcode_stem` 並等待大小穩定），將原始高畫質 `.mp4` 串流上傳至 Cloudflare R2 `timelapses/{order_id}_{96bit_token}.mp4` 並寫入 `order.timelapse_url`，再以純 JSON 呼叫 `cloudprint-mailer` 寄送含影片連結按鈕的輕量完工信（本機暫存即刻清除，`/order/{id}` 追蹤頁同步內嵌 `<video>` 播放器）；不支援縮時或未設 R2 上傳憑證時直接寄送完工信。
 
 ### 5.3 外部品牌 Partner 內部整合流程 (`/api/v1/internal/partner/*`)
 

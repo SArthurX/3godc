@@ -65,8 +65,13 @@ class Settings(BaseSettings):
     # 遠端切片服務驗證金鑰（若設定則附帶 Authorization: Bearer <key>）
     orca_api_key: str = ""
 
-    # Cloudflare R2 資產網域（供本機列印時下載 G-code）
+    # Cloudflare R2 資產網域與物件儲存上傳憑證（供 G-code 下載與列印完工縮時 .mp4 上傳）
     r2_public_domain: str = ""
+    r2_account_id: str = ""              # Cloudflare Account ID（預設組成 https://{account_id}.r2.cloudflarestorage.com）
+    r2_access_key_id: str = ""           # R2 S3 API Token Access Key ID
+    r2_secret_access_key: str = ""       # R2 S3 API Token Secret Access Key
+    r2_bucket_name: str = ""             # 例: "cloudprint-assets" 或 "cloudprint-assets-dev"
+    r2_endpoint_url: str = ""            # 選填：自架 MinIO / AWS S3 時可自訂端點覆寫 R2_ACCOUNT_ID
     # 切片超時秒數
     slice_timeout_sec: int = 120
 
@@ -108,10 +113,11 @@ class Settings(BaseSettings):
     mailer_url: str = ""                 # 例: "http://mailer:8000" 或 "http://cloudprint-mailer:8000"
     mailer_api_key: str = ""             # 需與 mailer 容器的 MAILER_API_KEY 一致
     mailer_brand_name: str = "CloudPrint 3D"
-    timelapse_enabled: bool = True       # 列印完工時是否自動向 moonraker-timelapse 抓取縮時附於信件
+    timelapse_enabled: bool = True       # 列印完工時是否自動向機台抓取縮時並上傳 R2 提供高畫質連結
     timelapse_wait_timeout_sec: int = 90 # 完工後等待 Moonraker 轉檔完成之最長秒數
     timelapse_poll_interval_sec: float = 5.0
-    timelapse_delete_after_send: bool = False  # 寄出縮時附件後是否順手刪除印表機端縮時檔
+    timelapse_retention_days: int = 30   # 縮時影片於 R2 保留天數說明（需搭配 R2 Lifecycle Rule 過期自動清理）
+    timelapse_delete_after_send: bool = False  # 上傳 R2 成功後是否順手刪除印表機端原縮時檔
 
     # ── 外部品牌 Partner 內部整合介面（選填，留空則 /api/v1/internal/partner/* 回 503 Fail-Closed）──
     partner_api_key: str = ""            # 內部呼叫驗證金鑰 (Authorization: Bearer <PARTNER_API_KEY>)

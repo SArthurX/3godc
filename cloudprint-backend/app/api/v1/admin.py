@@ -25,6 +25,7 @@ from app.commerce.router import (
     schedule_partner_status_callback,
 )
 from app.services.core.admin_auth import require_admin
+from app.services.core.r2_storage import is_r2_upload_configured
 from app.services.notifications.mailer import (
     schedule_order_completed_email,
     schedule_order_confirmed_email,
@@ -1141,6 +1142,7 @@ def _build_admin_config_response(identity: str) -> dict:
             "public_frontend_url": settings.public_frontend_url,
             "public_backend_url": settings.public_backend_url,
             "r2_public_domain": settings.r2_public_domain,
+            "r2_upload_configured": is_r2_upload_configured(),
             "moonraker_configured": has_moonraker,
             "printers_count": len(fleet_drivers),
             "mailer_configured": bool(settings.mailer_url),

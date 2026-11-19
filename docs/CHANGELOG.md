@@ -30,12 +30,12 @@ cloudprint-backend/
 │   │   └── providers/
 │   │       └── ecpay.py     ✅ 綠界 AioCheckOut V5 (CheckMacValue SHA256) 與 7-11 C2C 電子地圖實作
 │   ├── services/
-│   │   ├── core/            ✅ admin_auth.py（雙軌認證）、runtime_config.py（動態設定＋多機台群組與唯寫遮罩持久化）
+│   │   ├── core/            ✅ admin_auth.py（雙軌認證）、runtime_config.py（動態設定＋多機台群組）、r2_storage.py（純 stdlib AWS SigV4 R2 上傳）
 │   │   ├── orders/          ✅ store.py（LocalOrderStore + data/fulfillment/ + 外部單號查找）、coupons.py
 │   │   ├── slicing/         ✅ slicer.py、profiles.py、gcode_metadata.py（32KB 多槽克重）、gcode_utils.py（黑名單＋溫限）
 │   │   ├── printer/         ✅ base.py、drivers.py、registry.py、moonraker.py、camera.py、camera_auth.py、dispatcher.py
 │   │   └── notifications/
-│   │       └── mailer.py    ✅ 冪等多品牌確認信、能力導向縮時抓取與郵件微服務派送
+│   │       └── mailer.py    ✅ 冪等多品牌確認信、能力導向縮時上傳 R2 並寄送高畫質連結
 │   └── schemas/
 │       └── slice.py         ✅ Pydantic models
 ├── orca/
@@ -45,9 +45,9 @@ cloudprint-backend/
 │       ├── active.json      ✅ 明確指定預設啟用之 .3mf 設定檔 ID
 │       └── ke.3mf           ✅ OrcaSlicer 完整專案設定檔（Metadata/project_settings.config）
 └── mailer/
-    ├── main.py              ✅ 獨立郵件通知微服務（Resend / SMTP / Mock + ffmpeg 縮時自動壓縮與暫存清除）
-    ├── Dockerfile           ✅ python:3.12-slim + ffmpeg（非 root uid 10001）
-    └── .env.mailer.example  ✅ 郵件驅動金鑰與附件上限設定範本
+    ├── main.py              ✅ 獨立輕量郵件通知微服務（純 JSON：Resend / Oracle OCI SMTP / Mock，免附檔壓縮）
+    ├── Dockerfile           ✅ python:3.12-slim（移除 ffmpeg，非 root uid 10001）
+    └── .env.mailer.example  ✅ 郵件驅動金鑰設定範本
 ```
 
 **已驗證功能**：
@@ -461,5 +461,19 @@ cloudprint-frontend/src/
 
 ---
 
-*最後更新：2026-11-19*
+## 十四、正式金流防呆、手機版 7-11 電子地圖與縮時 R2 連結重構（2026-11-20）
+
+### 1. 行動版 7-11 電子地圖與正式綠界 Fail-Closed 加固 (`1ceef44`)
+- [`ecpay.py`](../cloudprint-backend/app/commerce/providers/ecpay.py)、[`base.py`](../cloudprint-backend/app/commerce/base.py)、[`router.py`](../cloudprint-backend/app/commerce/router.py) 與 [`partner.py`](../cloudprint-backend/app/api/v1/partner.py)：正式模式 (`ecpay_test_mode=False`) 缺少金鑰改採 Fail-Closed 回 `503` 絕不靜默退回測試站；Webhook 補上明確 `MerchantID` 比對、`ItemName` 敏感符號淨化與 NT$0/最低刷卡額防呆；電子地圖支援 `device=0|1`（電腦版／行動版）與回呼 URL Hash `#cvs_store=` 跨網域備援。
+- [`StoreSelector.vue`](../cloudprint-frontend/src/components/StoreSelector.vue)、[`CheckoutForm.vue`](../cloudprint-frontend/src/components/CheckoutForm.vue) 與 [`CheckoutView.vue`](../cloudprint-frontend/src/views/CheckoutView.vue)：手機端自動送 `device="1"` 並支援同頁跳轉與表單草稿還原、驗證 `postMessage` 來源、鎖定送出中按鈕防連點、測試模式顯示警示橫幅，並修正條款彈窗客服信箱欄位與退換貨天數口徑一致。
+- 新增外掛品牌整合專書 [`docs/PARTNER_INTEGRATION.md`](./PARTNER_INTEGRATION.md) 並更新 [`docs/README.md`](./README.md)。
+
+### 2. 縮時影片改存 Cloudflare R2 寄送高畫質連結（移除 `ffmpeg` 與大附件壓縮）
+- 新增 [`r2_storage.py`](../cloudprint-backend/app/services/core/r2_storage.py)：以純標準庫 AWS SigV4 + `httpx` 串流上傳完工縮時 `.mp4` 至 Cloudflare R2 `timelapses/{order_id}_{96bit_token}.mp4`（零 `boto3` 依賴，搭配 R2 30 天 Lifecycle Rule 自動過期清理）。
+- 全面簡化 [`mailer/main.py`](../cloudprint-backend/mailer/main.py)、[`mailer/Dockerfile`](../cloudprint-backend/mailer/Dockerfile) 與 [`mailer/requirements.txt`](../cloudprint-backend/mailer/requirements.txt)：移除 `ffmpeg`、multipart 上傳、暫存目錄與 Base64 附檔邏輯，全端點統一為純 JSON、寄送數 KB 輕量信件（同時開箱相容 Resend 與 Oracle OCI Email Delivery 預設 2 MB 上限）。
+- [`notifications/mailer.py`](../cloudprint-backend/app/services/notifications/mailer.py) 改為抓取縮時 → 上傳 R2 → 持久化 `order.timelapse_url`（補寄信自動重用不重傳）→ 寄送含高畫質觀看／下載按鈕之完工信；[`OrderView.vue`](../cloudprint-frontend/src/views/OrderView.vue) 新增原生 `<video>` 縮時播放器與下載按鈕；[`worker/r2Assets.js`](../cloudprint-frontend/worker/r2Assets.js) 與 [`worker.js`](../cloudprint-frontend/worker.js) 新增支援 HTTP Range (`206`) 的 `/api/v1/timelapses/:filename` 邊緣串流端點。
+
+---
+
+*最後更新：2026-11-20*
 *CloudPrint Project — Development Changelog & Security Audit Tracker*
