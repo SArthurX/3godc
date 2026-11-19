@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 import httpx
 from pydantic import BaseModel, Field
 
+from app.commerce.base import PaymentConfigError
 from app.commerce.providers.ecpay import ecpay_settings
 from app.config import settings
 from app.commerce.router import (
@@ -405,6 +406,8 @@ async def admin_sync_order_payment(
     for mtn in attempts[:3]:
         try:
             result = await gateway.query_trade_info(mtn, order_id=order_id)
+        except PaymentConfigError as e:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
         except NotImplementedError as e:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="此金流供應商尚未支援主動查單") from e
         except Exception as e:

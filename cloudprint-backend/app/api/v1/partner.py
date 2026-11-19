@@ -27,7 +27,9 @@ import urllib.parse
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field, ValidationError
 
+from app.commerce.base import PaymentConfigError
 from app.commerce.router import (
+    _origin_from_url,
     _start_gateway_session,
     get_logistics_gateway,
     get_payment_gateway,
@@ -147,6 +149,7 @@ class PartnerLogisticsMapRequest(BaseModel):
     app_id: str = Field(..., min_length=1, max_length=64)
     sub_type: str = Field(default="UNIMARTC2C", max_length=32)
     is_collection: str = Field(default="N", max_length=4)
+    device: str = Field(default="0", pattern=r"^[01]$")
 
 
 class PartnerCustomer(BaseModel):
@@ -218,13 +221,18 @@ async def partner_logistics_map(req: PartnerLogisticsMapRequest):
     )
     backend_base = settings.public_backend_url.rstrip("/")
     reply_url = f"{backend_base}/api/v1/commerce/logistics/map/callback"
-    res = gateway.build_map_Redirect(
-        sub_type=req.sub_type,
-        is_collection=req.is_collection,
-        server_reply_url=reply_url,
-        extra_data=session_id,
-    )
+    try:
+        res = gateway.build_map_Redirect(
+            sub_type=req.sub_type,
+            is_collection=req.is_collection,
+            server_reply_url=reply_url,
+            extra_data=session_id,
+            device=req.device,
+        )
+    except PaymentConfigError as e:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
     res["app_id"] = app_id
+    res["callback_origin"] = _origin_from_url(backend_base)
     return res
 
 
@@ -425,7 +433,15 @@ async def partner_checkout(
             "pricing": order_record["pricing"],
         }
 
-    session_resp = _start_gateway_session(order_record, gateway)
+    try:
+        session_resp = _start_gateway_session(order_record, gateway)
+    except HTTPException:
+        order_store.delete(order_id)
+        if saved_gcode_path:
+            saved_gcode_path.unlink(missing_ok=True)
+        if saved_3mf_name:
+            cleanup_fulfillment_artifact(order_id)
+        raise
     session_resp["source_app"] = source_app
     session_resp["external_order_id"] = parsed.external_order_id
     return session_resp

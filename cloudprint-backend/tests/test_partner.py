@@ -384,9 +384,10 @@ class TestPartnerGatewayAndNonKlipperFlow(unittest.TestCase):
                     map_resp = client.post(
                         "/api/v1/internal/partner/logistics/map",
                         headers=p_headers,
-                        json={"app_id": "totrail"},
+                        json={"app_id": "totrail", "device": "1"},
                     )
                     self.assertEqual(map_resp.status_code, 200, map_resp.text)
+                    self.assertEqual(map_resp.json()["fields"]["Device"], "1")
                     extra_data = map_resp.json()["fields"]["ExtraData"]
                     self.assertEqual(len(extra_data), 12)
 
@@ -404,7 +405,7 @@ class TestPartnerGatewayAndNonKlipperFlow(unittest.TestCase):
                     )
                     self.assertEqual(cb_resp.status_code, 200)
                     self.assertIn('"https://totrail.example.com"', cb_resp.text)
-                    self.assertIn('"https://totrail.example.com/checkout"', cb_resp.text)
+                    self.assertIn('"https://totrail.example.com/checkout#cvs_store=', cb_resp.text)
 
                     # 3. 開放重導向防禦（tracking_url 網域不符白名單 -> 400）
                     sample_3mf = _make_minimal_model_3mf()

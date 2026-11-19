@@ -10,6 +10,7 @@ CloudPrint Commerce — 綠界科技 (ECPay) 金流與 7-11 C2C 電子地圖供�
 from datetime import datetime, timezone, timedelta
 import hashlib
 import logging
+import re
 import secrets
 import time
 import urllib.parse
@@ -21,6 +22,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.commerce.base import (
     CheckoutSessionResult,
     LogisticsGateway,
+    PaymentConfigError,
     PaymentGateway,
     WebhookVerifyResult,
 )
@@ -120,14 +122,20 @@ class ECPayPaymentGateway(PaymentGateway):
 
     def _get_credentials(self) -> tuple[str, str, str, str]:
         test_mode, _ = _runtime_ecpay_flags()
-        if test_mode or not (
-            ecpay_settings.ecpay_merchant_id and ecpay_settings.ecpay_hash_key and ecpay_settings.ecpay_hash_iv
-        ):
+        if test_mode:
             return (
                 _STAGE_PAYMENT_MERCHANT_ID,
                 _STAGE_PAYMENT_HASH_KEY,
                 _STAGE_PAYMENT_HASH_IV,
                 _STAGE_PAYMENT_ACTION_URL,
+            )
+        if not (
+            ecpay_settings.ecpay_merchant_id
+            and ecpay_settings.ecpay_hash_key
+            and ecpay_settings.ecpay_hash_iv
+        ):
+            raise PaymentConfigError(
+                "正式金流模式已啟用，但伺服器尚未設定完整的 ECPAY_MERCHANT_ID / ECPAY_HASH_KEY / ECPAY_HASH_IV（拒絕降級至測試環境）。"
             )
         return (
             ecpay_settings.ecpay_merchant_id.strip(),
@@ -160,6 +168,10 @@ class ECPayPaymentGateway(PaymentGateway):
         if choose_payment not in ("Credit", "ALL", "WebATM", "ATM", "CVS"):
             choose_payment = "Credit"
 
+        safe_item_name = re.sub(r"\s+", " ", re.sub(r"[#^%'\"&<>]", " ", item_name or "")).strip()[:200]
+        if not safe_item_name:
+            safe_item_name = "CloudPrint 3D Printing Service"
+
         # 使用 CustomField1 綁定系統內部 order_id，方便 Webhook 精確對帳
         fields: dict[str, str] = {
             "MerchantID": merchant_id,
@@ -168,7 +180,7 @@ class ECPayPaymentGateway(PaymentGateway):
             "PaymentType": "aio",
             "TotalAmount": str(max(1, total_price)),
             "TradeDesc": "CloudPrint 3D Craft Printing Service",
-            "ItemName": item_name[:200],
+            "ItemName": safe_item_name,
             "ReturnURL": return_url,
             "ClientBackURL": client_back_url,
             "ChoosePayment": choose_payment,
@@ -295,6 +307,15 @@ class ECPayPaymentGateway(PaymentGateway):
         """
         merchant_id, hash_key, hash_iv, _ = self._get_credentials()
 
+        received_mid = str(payload.get("MerchantID") or "").strip()
+        if received_mid != merchant_id:
+            return WebhookVerifyResult(
+                is_valid=False,
+                is_paid=False,
+                response_body="0|MerchantID Mismatch",
+                error_message=f"綠界 MerchantID 不符 (received={received_mid!r})",
+            )
+
         received_mac = str(payload.get("CheckMacValue") or "").strip().upper()
         if not received_mac:
             return WebhookVerifyResult(
@@ -370,8 +391,12 @@ class ECPayLogisticsGateway(LogisticsGateway):
 
     def _get_credentials(self) -> tuple[str, str]:
         test_mode, _ = _runtime_ecpay_flags()
-        if test_mode or not ecpay_settings.ecpay_logistics_merchant_id:
+        if test_mode:
             return _STAGE_LOGISTICS_MERCHANT_ID, _STAGE_LOGISTICS_MAP_URL
+        if not ecpay_settings.ecpay_logistics_merchant_id:
+            raise PaymentConfigError(
+                "正式物流模式已啟用，但伺服器尚未設定 ECPAY_LOGISTICS_MERCHANT_ID（拒絕降級至測試地圖）。"
+            )
         return ecpay_settings.ecpay_logistics_merchant_id.strip(), _PROD_LOGISTICS_MAP_URL
 
     def build_map_Redirect(
@@ -380,6 +405,7 @@ class ECPayLogisticsGateway(LogisticsGateway):
         is_collection: str = "N",
         server_reply_url: str = "",
         extra_data: str = "",
+        device: str = "0",
     ) -> dict[str, Any]:
         merchant_id, map_url = self._get_credentials()
         trade_no = f"MAP{secrets.token_hex(6).upper()}"[:20]
@@ -392,7 +418,7 @@ class ECPayLogisticsGateway(LogisticsGateway):
             "IsCollection": "Y" if is_collection == "Y" else "N",
             "ServerReplyURL": server_reply_url,
             "ExtraData": extra_data[:20],
-            "Device": "0",
+            "Device": "1" if str(device).strip() == "1" else "0",
         }
         return {
             "provider": self.provider_name,

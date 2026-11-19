@@ -29,7 +29,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 import httpx
 from pydantic import BaseModel, Field
 
-from app.commerce.base import PaymentGateway, LogisticsGateway, WebhookVerifyResult
+from app.commerce.base import PaymentConfigError, PaymentGateway, LogisticsGateway, WebhookVerifyResult
 from app.commerce.providers.ecpay import ECPayPaymentGateway, ECPayLogisticsGateway
 from app.config import settings
 from app.services.orders.coupons import validate_coupon
@@ -312,8 +312,12 @@ async def create_checkout(req: UnifiedCheckoutRequest):
 
     final_total = max(raw_ship, subtotal - discount_amount)
 
-    # 4. 決定是否啟用外部金流供應商
+    # 4. 決定是否啟用外部金流供應商（若優惠碼全額折抵至 0 元則免跳轉直接入隊；刷卡最低金額保護為 5 元）
     gateway = get_payment_gateway()
+    if gateway and final_total <= 0:
+        gateway = None
+    elif gateway and final_total < 5:
+        final_total = 5
     now = datetime.now(timezone.utc)
     order_id = f"CP{now.strftime('%Y%m%d')}-{secrets.token_hex(3)}"
     access_token = secrets.token_urlsafe(24)
@@ -402,7 +406,11 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         }
 
     # 情況 B：啟用外部金流（例如 ECPay AioCheckOut）
-    return _start_gateway_session(order_record, gateway)
+    try:
+        return _start_gateway_session(order_record, gateway)
+    except HTTPException:
+        order_store.delete(order_id)
+        raise
 
 
 def _start_gateway_session(order_record: dict, gateway: PaymentGateway) -> dict:
@@ -430,12 +438,16 @@ def _start_gateway_session(order_record: dict, gateway: PaymentGateway) -> dict:
     else:
         item_name = f"CloudPrint 3D 雲端列印 ({round(weight_g, 1)}g)"
 
-    session = gateway.build_checkout_session(
-        order_record=order_record,
-        item_name=item_name,
-        return_url=return_url,
-        client_back_url=client_back_url,
-    )
+    try:
+        session = gateway.build_checkout_session(
+            order_record=order_record,
+            item_name=item_name,
+            return_url=return_url,
+            client_back_url=client_back_url,
+        )
+    except PaymentConfigError as e:
+        logger.error(f"🚨 金流設定不完整 ({gateway.provider_name}): {e}")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
 
     if session.merchant_trade_no:
         attempts = list(order_record.get("trade_attempts") or [])
@@ -631,7 +643,11 @@ async def payment_webhook(provider: str, request: Request):
 
     payload = await _parse_form_payload(request)
 
-    result = gateway.verify_webhook(payload)
+    try:
+        result = gateway.verify_webhook(payload)
+    except PaymentConfigError as e:
+        logger.error(f"🚨 金流 Webhook 驗證中止 ({provider}): {e}")
+        return PlainTextResponse("0|Provider Misconfigured", status_code=503)
     if not result.is_valid:
         logger.warning(f"🚨 金流 Webhook 簽章驗證失敗 ({provider}): {result.error_message}")
         return PlainTextResponse(result.response_body, status_code=400)
@@ -660,6 +676,7 @@ async def payment_webhook(provider: str, request: Request):
 class LogisticsMapRequest(BaseModel):
     sub_type: str = Field(default="UNIMARTC2C", description="超商類型：UNIMARTC2C (7-11 店到店)")
     is_collection: str = Field(default="N", description="是否取貨付款 (Y/N)")
+    device: str = Field(default="0", pattern=r"^[01]$", description="裝置類型：0=PC 電腦版、1=Mobile 行動版")
 
 
 @router.post("/logistics/map", summary="取得超商電子地圖 (7-11) 選店跳轉表單")
@@ -670,11 +687,18 @@ async def create_logistics_map(req: LogisticsMapRequest):
 
     backend_base = settings.public_backend_url.rstrip("/")
     reply_url = f"{backend_base}/api/v1/commerce/logistics/map/callback"
-    return gateway.build_map_Redirect(
-        sub_type=req.sub_type,
-        is_collection=req.is_collection,
-        server_reply_url=reply_url,
-    )
+    try:
+        res = gateway.build_map_Redirect(
+            sub_type=req.sub_type,
+            is_collection=req.is_collection,
+            server_reply_url=reply_url,
+            device=req.device,
+        )
+    except PaymentConfigError as e:
+        logger.error(f"🚨 物流地圖設定不完整 ({gateway.provider_name}): {e}")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
+    res["callback_origin"] = _origin_from_url(backend_base)
+    return res
 
 
 @router.post(
@@ -685,7 +709,8 @@ async def create_logistics_map(req: LogisticsMapRequest):
 async def logistics_map_callback(request: Request):
     """
     當使用者在綠界 7-11 電子地圖選好門市後，綠界會 POST 到此端點（帶 CVSStoreID, CVSStoreName, CVSAddress）。
-    此端點回傳一段極簡 HTML，透過 window.opener.postMessage 將門市資訊傳回原結帳分頁並自動關閉地圖彈窗！
+    此端點回傳一段極簡 HTML，透過 window.opener.postMessage 將門市資訊傳回原結帳分頁並自動關閉地圖彈窗；
+    若行動裝置無 window.opener（例如同頁跳轉或內建瀏覽器），則透過 URL fragment (#cvs_store=...) 跨網域安全帶回門市。
     """
     form = await _parse_form_payload(request)
     store_id = str(form.get("CVSStoreID") or "").strip()
@@ -694,18 +719,21 @@ async def logistics_map_callback(request: Request):
     extra_data = str(form.get("ExtraData") or "").strip()
     target_origin, fallback_url = resolve_map_session(extra_data)
 
+    store_obj = {
+        "storeId": store_id,
+        "storeName": store_name,
+        "storeAddress": store_address,
+        "address": store_address,
+    }
     store_payload = json.dumps(
         {
             "type": "CLOUDPRINT_CVS_STORE_SELECTED",
-            "store": {
-                "storeId": store_id,
-                "storeName": store_name,
-                "storeAddress": store_address,
-                "address": store_address,
-            },
+            "store": store_obj,
         },
         ensure_ascii=False,
     )
+    encoded_store = urllib.parse.quote(json.dumps(store_obj, ensure_ascii=False), safe="")
+    fallback_with_store = f"{fallback_url.split('#', 1)[0]}#cvs_store={encoded_store}" if store_id else fallback_url
     safe_name = html.escape(store_name or "7-ELEVEN 門市")
     safe_id = html.escape(store_id)
 
@@ -735,7 +763,7 @@ async def logistics_map_callback(request: Request):
         window.opener.postMessage(data, {json.dumps(target_origin)});
         window.close();
       }} else {{
-        window.location.href = {json.dumps(fallback_url)};
+        window.location.href = {json.dumps(fallback_with_store)};
       }}
     }})();
   </script>

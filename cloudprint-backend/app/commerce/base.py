@@ -9,6 +9,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+class PaymentConfigError(RuntimeError):
+    """正式模式缺少必要金流／物流金鑰或設定不完整（Fail-Closed，禁止降級至測試環境）。"""
+
+
 @dataclass
 class CheckoutSessionResult:
     """建立金流結帳工作階段之標準回傳結構。"""
@@ -83,6 +87,7 @@ class LogisticsGateway(ABC):
         is_collection: str,
         server_reply_url: str,
         extra_data: str = "",
+        device: str = "0",
     ) -> dict[str, Any]:
         """產生開啟超商電子地圖所需的表單欄位與目標網址。"""
         raise NotImplementedError

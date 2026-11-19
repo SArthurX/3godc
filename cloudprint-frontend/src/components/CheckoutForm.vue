@@ -1,6 +1,8 @@
 <script setup>
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { commerceConfig, contactInfo, pricingInfo } from '../composables/useSiteConfig.js'
+
+const DRAFT_STORAGE_KEY = 'cloudprint_checkout_draft'
 
 const props = defineProps({
   selectedStore: {
@@ -15,16 +17,37 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  submitting: {
+    type: Boolean,
+    default: false,
+  },
 })
 
 const emit = defineEmits(['submit'])
 
-// 表單輸入值
-const name = ref(props.initialValues.name || '')
-const phone = ref(props.initialValues.phone || '')
-const email = ref(props.initialValues.email || '')
-const combineNotes = ref('')
+function loadDraft() {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY)
+    return raw ? JSON.parse(raw) : {}
+  } catch (_) {
+    return {}
+  }
+}
+
+const draft = loadDraft()
+
+// 表單輸入值（支援行動端同頁前往 7-11 地圖後返回自動還原草稿）
+const name = ref(props.initialValues.name || draft.name || '')
+const phone = ref(props.initialValues.phone || draft.phone || '')
+const email = ref(props.initialValues.email || draft.email || '')
+const combineNotes = ref(draft.combineNotes || '')
 const showTermsModal = ref(false)
+
+watch([name, phone, email, combineNotes], ([n, p, e, c]) => {
+  try {
+    sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ name: n, phone: p, email: e, combineNotes: c }))
+  } catch (_) {}
+})
 
 const touched = reactive({
   name: false,
@@ -74,7 +97,7 @@ function handleSubmit() {
   touched.phone = true
   touched.email = true
 
-  if (!isFormValid.value) return
+  if (!isFormValid.value || props.submitting) return
 
   emit('submit', {
     shippingMethod: 'cvs',
@@ -210,14 +233,18 @@ function handleSubmit() {
     <div class="pt-4">
       <button
         type="submit"
-        :disabled="!isFormValid"
+        :disabled="!isFormValid || submitting"
         class="w-full rounded px-6 py-3.5 text-sm tracking-[0.15em] uppercase font-body font-normal transition-all duration-300 flex items-center justify-center gap-2"
-        :class="isFormValid
+        :class="isFormValid && !submitting
           ? 'bg-terracotta text-cream hover:bg-copper cursor-pointer shadow-sm active:scale-[0.99]'
           : 'bg-clay/60 text-light-gray cursor-not-allowed opacity-60'"
       >
-        <span>{{ isEcpay ? '前往綠界信用卡付款' : '確認送出訂單' }}</span>
-        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+        <span>
+          {{ submitting
+            ? (isEcpay ? '正在跳轉至綠界付款…' : '正在建立訂單…')
+            : (isEcpay ? '前往綠界信用卡付款' : '確認送出訂單') }}
+        </span>
+        <svg v-if="!submitting" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
           <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
         </svg>
       </button>
@@ -270,7 +297,7 @@ function handleSubmit() {
           <div>
             <h4 class="font-medium text-charcoal mb-1">3. 瑕疵補印與配送責任</h4>
             <p>
-              出貨前均經過外觀與尺寸檢查。若您收件時發現列印嚴重斷層、缺件或運輸破損，請於取貨後 48 小時內拍照並聯繫客服，經確認後將免費為您重新列印補寄或辦理退款。
+              出貨前均經過外觀與尺寸檢查。若您收件時發現列印嚴重斷層、缺件或運輸破損，請於取貨後 3 日內拍照並聯繫客服，經確認後將免費為您重新列印補寄或辦理退款。
             </p>
           </div>
           <div>
@@ -282,7 +309,7 @@ function handleSubmit() {
           <div>
             <h4 class="font-medium text-charcoal mb-1">5. 隱私權與模型保密</h4>
             <p>
-              您上傳之 3D 模型與個人聯絡資訊僅供本次切片計價、列印排程及物流寄送使用，不會對外公開或轉作他用；客服信箱：{{ contactInfo.supportEmail || '請見網站聯絡方式' }}。
+              您上傳之 3D 模型與個人聯絡資訊僅供本次切片計價、列印排程及物流寄送使用，不會對外公開或轉作他用；客服信箱：{{ contactInfo.email || '請見網站聯絡方式' }}。
             </p>
           </div>
         </div>

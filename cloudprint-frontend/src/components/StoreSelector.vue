@@ -64,10 +64,18 @@ function getStoreAddress(id) {
 }
 
 const isMapLoading = ref(false)
+let expectedCallbackOrigin = ''
+
+function isMobileDevice() {
+  if (typeof window === 'undefined') return false
+  const ua = navigator.userAgent || ''
+  return /Android|iPhone|iPad|iPod|Mobile|Line\//i.test(ua) || window.matchMedia('(max-width: 768px)').matches
+}
 
 async function openModal() {
   // 詢問後端是否已啟用真實超商電子地圖 (如 LOGISTICS_PROVIDER=ecpay)
   isMapLoading.value = true
+  const mobile = isMobileDevice()
   try {
     const resp = await fetch('/api/v1/commerce/logistics/map', {
       method: 'POST',
@@ -75,23 +83,38 @@ async function openModal() {
         'Content-Type': 'application/json',
         'X-CloudPrint-Client': '1',
       },
-      body: JSON.stringify({ sub_type: 'UNIMARTC2C', is_collection: 'N' }),
+      body: JSON.stringify({
+        sub_type: 'UNIMARTC2C',
+        is_collection: 'N',
+        device: mobile ? '1' : '0',
+      }),
     })
     if (resp.ok) {
       const data = await resp.json()
       if (data && data.action === 'form_post' && data.map_url && data.fields) {
-        // 開啟置中彈出視窗並將表單 POST 導向真實 7-11 電子地圖
-        const w = 960
-        const h = 680
-        const left = Math.max(0, (window.screen.width - w) / 2)
-        const top = Math.max(0, (window.screen.height - h) / 2)
+        if (data.callback_origin && data.callback_origin !== '*') {
+          expectedCallbackOrigin = data.callback_origin
+        }
+
         const popupName = 'CloudPrintCVSMap'
-        window.open('', popupName, `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`)
+        let targetName = '_self'
+        if (!mobile) {
+          const w = 960
+          const h = 680
+          const left = Math.max(0, (window.screen.width - w) / 2)
+          const top = Math.max(0, (window.screen.height - h) / 2)
+          const popup = window.open(
+            '',
+            popupName,
+            `width=${w},height=${h},left=${left},top=${top},scrollbars=yes,resizable=yes`
+          )
+          if (popup) targetName = popupName
+        }
 
         const form = document.createElement('form')
         form.method = 'POST'
         form.action = data.map_url
-        form.target = popupName
+        form.target = targetName
         form.style.display = 'none'
         for (const [k, v] of Object.entries(data.fields)) {
           const input = document.createElement('input')
@@ -115,17 +138,29 @@ async function openModal() {
   isOpen.value = true
 }
 
+function applySelectedStore(rawStore) {
+  if (!rawStore || !rawStore.storeId) return
+  const payload = {
+    storeId: String(rawStore.storeId),
+    storeName: String(rawStore.storeName || ''),
+    storeAddress: String(rawStore.storeAddress || rawStore.address || ''),
+  }
+  currentStore.value = payload
+  emit('store-selected', payload)
+  emit('update:modelValue', payload)
+}
+
 function handleMapPostMessage(event) {
+  if (
+    expectedCallbackOrigin &&
+    event.origin !== expectedCallbackOrigin &&
+    event.origin !== window.location.origin
+  ) {
+    return
+  }
   const data = event?.data
   if (data && data.type === 'CLOUDPRINT_CVS_STORE_SELECTED' && data.store?.storeId) {
-    const payload = {
-      storeId: data.store.storeId,
-      storeName: data.store.storeName,
-      storeAddress: data.store.storeAddress || data.store.address || '',
-    }
-    currentStore.value = payload
-    emit('store-selected', payload)
-    emit('update:modelValue', payload)
+    applySelectedStore(data.store)
   }
 }
 
@@ -163,14 +198,26 @@ function handleKeydown(e) {
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('message', handleMapPostMessage)
+
+  // 1. 優先讀取行動版同頁跳轉回來的 URL fragment (#cvs_store=...)
+  try {
+    const rawHash = (window.location.hash || '').replace(/^#/, '')
+    if (rawHash.startsWith('cvs_store=')) {
+      const parsed = JSON.parse(decodeURIComponent(rawHash.slice('cvs_store='.length)))
+      if (parsed && parsed.storeId) {
+        applySelectedStore(parsed)
+      }
+      window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    }
+  } catch (_) {}
+
+  // 2. 同源備援讀取 localStorage
   try {
     const saved = localStorage.getItem('cloudprint_selected_cvs_store')
     if (saved && !currentStore.value) {
       const parsed = JSON.parse(saved)
       if (parsed && parsed.storeId) {
-        currentStore.value = parsed
-        emit('store-selected', parsed)
-        emit('update:modelValue', parsed)
+        applySelectedStore(parsed)
       }
       localStorage.removeItem('cloudprint_selected_cvs_store')
     }

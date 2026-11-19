@@ -1,14 +1,15 @@
 # CloudPrint 專案技術文件庫 (Documentation)
 
-歡迎查閱 CloudPrint 專案的核心架構與技術文件。本目錄將原本分散且多處重複的文件整合為四份職責明確、互不冗餘的結構化文件：
+歡迎查閱 CloudPrint 專案的核心架構與技術文件。本目錄將技術文件整理為五份職責明確、互不冗餘的結構化文件：
 
 ```
 docs/
-├── README.md        # 文件導讀與架構地圖（本檔案）
-├── VISION.md        # 願景、產品美學、系統拓撲、金流/後台規格與未來規劃 (What & Why)
-├── WORKFLOW.md      # 核心業務流程、快取原理、金流結帳、派工、資安機制與 CI/CD (How)
-├── API_AUTH.md      # 全系統 API 權限總覽與 ADMIN_TOKEN / Zero Trust / access_token 管理手冊 (Auth)
-└── CHANGELOG.md     # 實作現況、資安審計追蹤、Commit 歷史與版本更新紀錄 (What Happened)
+├── README.md               # 文件導讀與架構地圖（本檔案）
+├── VISION.md               # 願景、產品美學、系統拓撲、金流/後台規格與未來規劃 (What & Why)
+├── WORKFLOW.md             # 核心業務流程、快取原理、金流結帳、派工、資安機制與 CI/CD (How)
+├── API_AUTH.md             # 全系統 API 權限總覽與 ADMIN_TOKEN / Zero Trust / access_token 管理手冊 (Auth)
+├── PARTNER_INTEGRATION.md  # 外掛品牌服務（Partner Apps）內網整合架構、API 與 HMAC 規格手冊 (Partner)
+└── CHANGELOG.md            # 實作現況、資安審計追蹤、Commit 歷史與版本更新紀錄 (What Happened)
 ```
 
 ---
@@ -20,6 +21,7 @@ docs/
 | 📘 **[VISION.md](./VISION.md)**<br>*(願景與架構)* | **What & Why** | 產品經理、架構師、開源貢獻者 | • 日系工藝選物美學定位<br>• Oracle Cloud A1 (`cloudprint-edge`) + RPi Touch + `main`/`develop` 雙環境隔離拓撲<br>• `app/services/` 領域分層架構、多印表機驅動抽象層 (`PrinterDriver` / `PrinterCapabilities` / `PrinterRegistry`) 與獨立 `mailer/` 微服務<br>• 綠界 ECPay 金流 / 7-11 電子地圖、動態計價、工坊管理後台 (`/admin` 四大模組) 與 Partner 內部整合閘道 (`/api/v1/internal/partner/*`)<br>• D1 + R2 + `orders.json` + `runtime_config.json` + `data/fulfillment/` 儲存規格與發展路線圖 |
 | ⚙️ **[WORKFLOW.md](./WORKFLOW.md)**<br>*(流程與規格)* | **How** | 後端/前端/硬體整合工程師 | • 單檔／多檔同盤上傳 (`--arrange 1`)、多色 `.3mf` 保留切片 (`preserve_3mf`) 與寬容 G-code 安全掃描<br>• 3D 預覽舞台浮動控制（右上角擺放下拉選單 + 持久化首次切片引導提示 `useOnceHint`、右下角縮放卡片）<br>• 雙層切片快取、R2 同步寫入、`R2_PUBLIC_DOMAIN` 分工與命定性多模型特徵雜湊<br>• 統一結帳 (`/api/v1/commerce/*`)、Partner 跨品牌選店／結帳／HMAC 回呼、多機台能力導向派工與急停隔離、完工縮時自動郵件通知<br>• GitHub Actions CI (`ci.yml`)、Workers (`deploy-frontend.yml`) 與 OCI (`deploy-oci.yml`) 雙環境自動部署 |
 | 🔐 **[API_AUTH.md](./API_AUTH.md)**<br>*(API 權限與金鑰)* | **Auth & Keys** | 系統管理員、前後端開發者 | • 全系統金鑰種類（含 `ADMIN_TOKEN`、`CF_ACCESS_*`、`ECPAY_*`、`ORCA_API_KEY`、`MAILER_API_KEY`、`PARTNER_API_KEY`、`PARTNER_WEBHOOK_SECRET`）<br>• `/api/v1/admin/*` 雙軌認證端點（含多印表機群組 CRUD、唯寫憑證遮罩、SSRF 防護、訂單改派、`.3mf` 下載與手動標記）<br>• `/api/v1/internal/partner/*` 內網 Bearer + 白名單驗證與 Worker 邊緣 `404` 封鎖<br>• 攝影機與急停 `access_token` / 綁定 `printer_id` 一次性 `ticket` 生命週期與 `.env` 瘦身問答 |
+| 🔌 **[PARTNER_INTEGRATION.md](./PARTNER_INTEGRATION.md)**<br>*(外掛品牌整合)* | **Partner API** | 外部品牌站開發者、跨專案整合者 | • 外掛品牌業務站接入 CloudPrint 底座之分工與兩大金流模式（委託收款 vs 自收款推單）<br>• `cloudprint-edge` 內網拓撲與新品牌 4 步驟上線清單（`PARTNER_APPS_JSON` 多品牌白名單）<br>• `orca-slicer` 多色 `preserve_3mf` 切片 API 與 `/api/v1/internal/partner/*` 完整欄位定義<br>• 跨網域 7-11 電子地圖 `postMessage`、HMAC-SHA256 回呼驗章範例與多品牌通知規範 |
 | 📜 **[CHANGELOG.md](./CHANGELOG.md)**<br>*(紀錄與修復)* | **What Happened** | 資安稽核人員、維運與測試人員 | • 前後端現況完成度矩陣與最新目錄結構<br>• SEC-01 ~ SEC-12 資安漏洞審計追蹤表<br>• 回歸 Bug 修復紀錄與 Commit 審計日誌<br>• 領域重構、Email 縮時微服務、多色 `.3mf` 切片、多印表機驅動抽象、Partner 整合介面與自動化測試更新紀錄 |
 
 ---

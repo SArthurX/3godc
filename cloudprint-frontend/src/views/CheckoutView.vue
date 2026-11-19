@@ -274,6 +274,7 @@ async function handleFormSubmit(formData) {
   }
 
   // 儲存訂單至 sessionStorage（同時以 orderId 與 accessToken 索引）
+  sessionStorage.removeItem('cloudprint_checkout_draft')
   sessionStorage.setItem('cloudprint_order', JSON.stringify(orderData))
   sessionStorage.setItem(`order_${finalOrderId}`, JSON.stringify(orderData))
   if (accessToken) {
@@ -332,6 +333,15 @@ onMounted(() => {
         <span class="text-xs text-warm-gray font-light">
           工藝級 3D 代印結帳
         </span>
+      </div>
+
+      <!-- 測試金流提示橫幅（避免誤將測試環境當作正式收款） -->
+      <div
+        v-if="commerceConfig.paymentProvider === 'ecpay' && commerceConfig.ecpayTestMode"
+        class="mb-6 p-3.5 rounded-lg bg-amber-500/10 border border-amber-600/30 text-xs text-amber-900 flex items-center gap-2.5"
+      >
+        <span class="w-2 h-2 rounded-full bg-amber-600 shrink-0"></span>
+        <span>目前為 <strong>綠界測試環境 (Stage)</strong> 模式，僅供模擬測試，不會產生真實信用卡扣款。</span>
       </div>
 
       <!-- 優惠碼套用提示橫幅 -->
@@ -563,6 +573,7 @@ onMounted(() => {
             <!-- CheckoutForm 表單 -->
             <CheckoutForm
               :selected-store="selectedStore"
+              :submitting="isSubmitting"
               @submit="handleFormSubmit"
             >
               <StoreSelector

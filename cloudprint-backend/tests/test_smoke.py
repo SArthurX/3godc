@@ -524,28 +524,74 @@ class TestECPayCreditFlow(unittest.TestCase):
                 )
                 self.assertEqual(bad_mac_resp.status_code, 400)
 
-                # 4. 非測試模式收到 SimulatePaid=1 應忽略（維持 pending_payment）
+                # 4. 非測試模式：未設正式金鑰時 Fail-Closed 回 503（絕不降級至 Stage）；設妥正式金鑰後收到 SimulatePaid=1 應忽略
                 cfg_store.update({"commerce": {"ecpay_test_mode": False}})
-                sim_payload = self._build_webhook_payload(
-                    {
-                        "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
-                        "MerchantTradeNo": trade_no_2,
-                        "RtnCode": "1",
-                        "RtnMsg": "付款成功",
-                        "TradeAmt": "140",
-                        "TradeNo": "261116SIM0001",
-                        "SimulatePaid": "1",
-                    }
+                with (
+                    mock.patch.object(ecpay_mod.ecpay_settings, "ecpay_merchant_id", ""),
+                    mock.patch.object(ecpay_mod.ecpay_settings, "ecpay_hash_key", ""),
+                    mock.patch.object(ecpay_mod.ecpay_settings, "ecpay_hash_iv", ""),
+                ):
+                    no_keys_repay = client.post(
+                        f"/api/v1/commerce/orders/{order_id}/repay",
+                        headers={"X-Order-Token": access_token, "X-CloudPrint-Client": "1"},
+                    )
+                    self.assertEqual(no_keys_repay.status_code, 503)
+
+                with (
+                    mock.patch.object(ecpay_mod.ecpay_settings, "ecpay_merchant_id", ecpay_mod._STAGE_PAYMENT_MERCHANT_ID),
+                    mock.patch.object(ecpay_mod.ecpay_settings, "ecpay_hash_key", ecpay_mod._STAGE_PAYMENT_HASH_KEY),
+                    mock.patch.object(ecpay_mod.ecpay_settings, "ecpay_hash_iv", ecpay_mod._STAGE_PAYMENT_HASH_IV),
+                ):
+                    # MerchantID 不符 -> 400
+                    wrong_mid_resp = client.post(
+                        "/api/v1/commerce/webhook/ecpay",
+                        content=b"MerchantID=9999999&MerchantTradeNo=" + trade_no_2.encode() + b"&RtnCode=1&CheckMacValue=ABC",
+                        headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    )
+                    self.assertEqual(wrong_mid_resp.status_code, 400)
+                    self.assertEqual(wrong_mid_resp.text, "0|MerchantID Mismatch")
+
+                    sim_payload = self._build_webhook_payload(
+                        {
+                            "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+                            "MerchantTradeNo": trade_no_2,
+                            "RtnCode": "1",
+                            "RtnMsg": "付款成功",
+                            "TradeAmt": "140",
+                            "TradeNo": "261116SIM0001",
+                            "SimulatePaid": "1",
+                        }
+                    )
+                    sim_resp = client.post(
+                        "/api/v1/commerce/webhook/ecpay",
+                        content=sim_payload,
+                        headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    )
+                    self.assertEqual(sim_resp.status_code, 200)
+                    self.assertEqual(sim_resp.text, "1|OK")
+                    self.assertEqual(orders_store.get(order_id)["status"], "pending_payment")
+                cfg_store.update({"commerce": {"ecpay_test_mode": True}})
+
+                # 4b. 7-11 電子地圖行動版 (device="1") 與 callback URL fragment 備援
+                cfg_store.update({"commerce": {"logistics_provider": "ecpay"}})
+                map_mobile = client.post(
+                    "/api/v1/commerce/logistics/map",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={"sub_type": "UNIMARTC2C", "is_collection": "N", "device": "1"},
                 )
-                sim_resp = client.post(
-                    "/api/v1/commerce/webhook/ecpay",
-                    content=sim_payload,
+                self.assertEqual(map_mobile.status_code, 200, map_mobile.text)
+                self.assertEqual(map_mobile.json()["fields"]["Device"], "1")
+                self.assertIn("callback_origin", map_mobile.json())
+                map_cb = client.post(
+                    "/api/v1/commerce/logistics/map/callback",
+                    content=urllib.parse.urlencode(
+                        {"CVSStoreID": "131386", "CVSStoreName": "台科門市", "CVSAddress": "台北市大安區"}
+                    ).encode("utf-8"),
                     headers={"Content-Type": "application/x-www-form-urlencoded"},
                 )
-                self.assertEqual(sim_resp.status_code, 200)
-                self.assertEqual(sim_resp.text, "1|OK")
-                self.assertEqual(orders_store.get(order_id)["status"], "pending_payment")
-                cfg_store.update({"commerce": {"ecpay_test_mode": True}})
+                self.assertEqual(map_cb.status_code, 200)
+                self.assertIn("#cvs_store=", map_cb.text)
+                cfg_store.update({"commerce": {"logistics_provider": "mock"}})
 
                 # 5. 舊的嘗試編號 (trade_no_1) 失敗回調不應覆蓋較新的 trade_no_2
                 stale_fail_payload = self._build_webhook_payload(
