@@ -10,6 +10,7 @@ CloudPrint Backend — G-code 尾部 Metadata 解析與計價輔助
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 import re
 
@@ -36,11 +37,18 @@ class SliceResult:
     bed_target: float | None = None  # 熱床準備/目標溫度（°C）
 
 
-# OrcaSlicer 在 gcode 尾部寫入的註解格式：
+# OrcaSlicer 在 gcode 尾部寫入的註解格式（支援單槽與多色逗號分隔格式）：
 #   ; filament used [g] = 23.45
+#   ; filament used [g] = 18.2, 42.5, 15.1, 6.4
+#   ; total filament used [g] = 82.2
 #   ; estimated printing time (normal mode) = 1h 30m 15s
+TOTAL_WEIGHT_PATTERN = re.compile(
+    r"^;\s*total filament used \[g\]\s*=\s*(?P<weight>\d+(?:\.\d+)?)",
+    re.MULTILINE,
+)
 WEIGHT_PATTERN = re.compile(
-    r";\s*filament used \[g\]\s*=\s*(?P<weight>\d+(\.\d+)?)"
+    r"^;\s*filament used \[g\]\s*=\s*(?P<weights>[^\n\r]+)",
+    re.MULTILINE,
 )
 TIME_PATTERN = re.compile(
     r";\s*estimated printing time \(normal mode\)\s*=\s*(?P<time>.+)"
@@ -107,10 +115,10 @@ def format_time_human(seconds: int) -> str:
 
 
 def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
-    """從 gcode 檔案尾部解析克重與列印時間（僅讀取最後 5KB）。"""
+    """從 gcode 檔案尾部解析克重與列印時間（讀取最後 32KB，支援多槽耗材克重加總）。"""
     try:
         file_size = gcode_path.stat().st_size
-        read_size = min(file_size, 5 * 1024)
+        read_size = min(file_size, 32 * 1024)
 
         with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
             if file_size > read_size:
@@ -119,13 +127,32 @@ def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
     except OSError as e:
         raise GcodeParseError(f"無法讀取 gcode 檔案: {e}")
 
-    weight_match = WEIGHT_PATTERN.search(tail)
-    if not weight_match:
+    weight_g: float | None = None
+    total_match = TOTAL_WEIGHT_PATTERN.search(tail)
+    if total_match:
+        weight_g = float(total_match.group("weight"))
+    else:
+        weight_match = WEIGHT_PATTERN.search(tail)
+        if weight_match:
+            slot_vals: list[float] = []
+            for part in weight_match.group("weights").split(","):
+                token = part.strip()
+                if not token:
+                    continue
+                try:
+                    val = float(token)
+                    if math.isfinite(val) and val >= 0:
+                        slot_vals.append(val)
+                except ValueError:
+                    continue
+            if slot_vals:
+                weight_g = round(sum(slot_vals), 2)
+
+    if weight_g is None:
         raise GcodeParseError(
             "無法從 gcode 解析耗材克重 (filament used [g])。"
             "可能 OrcaSlicer 輸出格式已變更。"
         )
-    weight_g = float(weight_match.group("weight"))
 
     time_match = TIME_PATTERN.search(tail)
     if not time_match:

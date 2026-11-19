@@ -201,8 +201,96 @@ def format_time_human(seconds: int) -> str:
     return " ".join(parts) if parts else "少於 1 分鐘"
 
 
-def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
-    """從 G-code 尾部解析耗材重量 (g) 與列印時間 (秒)。"""
+def _validate_safe_3mf_zip(data: bytes, filename: str = "model.3mf") -> None:
+    """
+    對受信任內部呼叫之多色 .3mf 進行 ZIP 結構與安全檢查：
+    - 驗證魔術位元組與 ZIP 結構完整
+    - 阻擋 symlink、路徑穿越 (Zip Slip) 與解壓炸彈 (<= 100MB)
+    - 驗證至少含一個 .model 3D 幾何檔，且若含 project_settings.config 不可夾帶 post_process 外部腳本
+    """
+    if not data or not data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+        raise ValueError(f"'{filename}' 不是有效的 ZIP/3MF 封裝檔")
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data), "r")
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"3MF 檔案 '{filename}' 壓縮結構損毀: {e}") from e
+
+    with z:
+        infos = z.infolist()
+        if len(infos) > MAX_PROFILE_ZIP_ENTRIES:
+            raise ValueError(f"3MF 檔案 '{filename}' 壓縮條目數量過多 ({len(infos)})")
+
+        total_uncompressed = 0
+        has_model = False
+        for info in infos:
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError(f"3MF 檔案 '{filename}' 包含不安全的符號連結條目")
+            posix_p = PurePosixPath(info.filename)
+            if info.filename.startswith("/") or ".." in posix_p.parts or "\\" in info.filename:
+                raise ValueError(f"3MF 檔案 '{filename}' 包含非法路徑條目: {info.filename}")
+            if info.file_size > MAX_UNCOMPRESSED_3MF_SIZE:
+                raise ValueError(f"單一 3MF 成員檔案大小超過上限: {info.filename}")
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_UNCOMPRESSED_3MF_SIZE:
+                raise ValueError(
+                    f"3MF 解壓縮總容量超過安全上限 ({total_uncompressed // 1024 // 1024}MB > 100MB)"
+                )
+            if info.filename.lower().endswith(".model"):
+                has_model = True
+            elif info.filename == "Metadata/project_settings.config":
+                if info.file_size > MAX_PROJECT_CONFIG_BYTES:
+                    raise ValueError(f"3MF 檔案 '{filename}' 的 project_settings.config 超過 2MB 限制")
+                with z.open(info, "r") as cfg_fp:
+                    raw_cfg = cfg_fp.read(MAX_PROJECT_CONFIG_BYTES + 1)
+                if len(raw_cfg) > MAX_PROJECT_CONFIG_BYTES:
+                    raise ValueError(f"3MF 檔案 '{filename}' 的 project_settings.config 實際大小超過 2MB 限制")
+                try:
+                    proj = json.loads(raw_cfg.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    proj = None
+                if isinstance(proj, dict):
+                    raw_pp = proj.get("post_process")
+                    has_pp = (
+                        any(str(item or "").strip() for item in raw_pp)
+                        if isinstance(raw_pp, list)
+                        else bool(str(raw_pp or "").strip())
+                    )
+                    if has_pp:
+                        raise ValueError(f"3MF 檔案 '{filename}' 包含 post_process 外部腳本指令，已因安全政策拒絕載入")
+
+        if not has_model:
+            raise ValueError("3MF 檔案中未包含 3D 模型定義 (.model)")
+
+
+def _parse_gcode_weights_from_tail(tail: str) -> tuple[float, list[float]]:
+    """從 G-code 尾部註解解析多槽耗材克重清單與總克重。"""
+    per_slot: list[float] = []
+    slot_match = re.search(r"^;\s*filament used \[g\]\s*=\s*([^\n\r]+)", tail, flags=re.MULTILINE)
+    if slot_match:
+        for part in slot_match.group(1).split(","):
+            token = part.strip()
+            if not token:
+                continue
+            try:
+                val = float(token)
+                if math.isfinite(val) and val >= 0:
+                    per_slot.append(round(val, 2))
+            except ValueError:
+                continue
+
+    total_match = re.search(r"^;\s*total filament used \[g\]\s*=\s*([\d.]+)", tail, flags=re.MULTILINE)
+    if total_match:
+        total_g = round(float(total_match.group(1)), 1)
+        return total_g, per_slot
+
+    if per_slot:
+        return round(sum(per_slot), 1), per_slot
+
+    raise ValueError("G-code 尾部未找到 filament used [g]")
+
+
+def parse_gcode_metadata_full(gcode_path: Path) -> tuple[float, int, list[float]]:
+    """從 G-code 尾部解析總耗材重量 (g)、列印時間 (秒) 與各槽耗材克重清單。"""
     with open(gcode_path, "rb") as f:
         f.seek(0, 2)
         size = f.tell()
@@ -210,16 +298,18 @@ def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
         f.seek(size - read_size)
         tail = f.read().decode("utf-8", errors="ignore")
 
-    weight_match = re.search(r";\s*filament used \[g\]\s*=\s*([\d.]+)", tail)
+    weight_g, per_slot = _parse_gcode_weights_from_tail(tail)
     time_match = re.search(r";\s*estimated printing time \(normal mode\)\s*=\s*([^\n\r]+)", tail)
-
-    if not weight_match:
-        raise ValueError("G-code 尾部未找到 filament used [g]")
     if not time_match:
         raise ValueError("G-code 尾部未找到 estimated printing time")
 
-    weight_g = round(float(weight_match.group(1)), 1)
     time_sec = parse_time_to_seconds(time_match.group(1).strip())
+    return weight_g, time_sec, per_slot
+
+
+def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
+    """向下相容介面：從 G-code 尾部解析耗材總重量 (g) 與列印時間 (秒)。"""
+    weight_g, time_sec, _ = parse_gcode_metadata_full(gcode_path)
     return weight_g, time_sec
 
 
@@ -493,6 +583,7 @@ def load_3mf_profile(profile_id: str | None = None) -> dict:
 class SliceResponse(BaseModel):
     job_id: str
     model_weight_g: float
+    per_slot_weights_g: list[float] = []
     estimated_print_time_sec: int
     estimated_print_time_human: str
     gcode_filename: str
@@ -724,6 +815,10 @@ async def slice_model(
     ensure_on_bed: bool = Form(True, description="確保模型底部貼齊熱床 Z=0"),
     enable_support: bool = Form(True, description="啟用自動支撐"),
     profile_id: str | None = Form(None, description="指定使用的 3MF 設定檔 ID（未傳則讀取 active profile；未設定則報錯）"),
+    preserve_3mf: bool = Form(
+        False,
+        description="受信任內部呼叫專用：為 True 且上傳 .3mf 時跳過 STL 展平以保留多色分件與 Extruder 槽位對應",
+    ),
 ):
     cleanup_old_jobs(1800)
 
@@ -797,17 +892,28 @@ async def slice_model(
             raw_bytes = b"".join(content_chunks)
             content_chunks.clear()
 
-            # 3. 若為 .3mf，純粹萃取幾何網格為 Binary STL，嚴格丟棄所有內嵌設定與 G-code
+            # 3. 預設對 .3mf 純粹萃取幾何網格為 Binary STL，嚴格丟棄所有內嵌設定；
+            #    僅當受信任內部呼叫明確指定 preserve_3mf=True 時，通過安全驗證後保留原多色 .3mf 分件
             if ext == ".3mf":
-                try:
-                    raw_bytes = extract_stl_from_3mf(raw_bytes)
-                    ext = ".stl"
-                except Exception as e:
-                    logger.warning(f"[{job_id}] 3MF 解析失敗 ({filename}): {e}")
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                        detail=f"3MF 檔案 '{filename}' 解析失敗或格式不合法，請確認檔案包含有效 3D 幾何網格。",
-                    )
+                if preserve_3mf:
+                    try:
+                        _validate_safe_3mf_zip(raw_bytes, filename)
+                    except Exception as e:
+                        logger.warning(f"[{job_id}] 多色 3MF 安全檢驗失敗 ({filename}): {e}")
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail=f"3MF 檔案 '{filename}' 安全驗證未通過: {e}",
+                        )
+                else:
+                    try:
+                        raw_bytes = extract_stl_from_3mf(raw_bytes)
+                        ext = ".stl"
+                    except Exception as e:
+                        logger.warning(f"[{job_id}] 3MF 解析失敗 ({filename}): {e}")
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail=f"3MF 檔案 '{filename}' 解析失敗或格式不合法，請確認檔案包含有效 3D 幾何網格。",
+                        )
 
             part_path = work_dir / (f"model{ext}" if len(upload_list) == 1 else f"model_{idx}{ext}")
             part_path.write_bytes(raw_bytes)
@@ -820,10 +926,15 @@ async def slice_model(
         extracted_cfg_path = work_dir / "profile_settings.json"
         extracted_cfg_path.write_bytes(prof["cli_settings_json"])
 
+        has_preserved_3mf = preserve_3mf and any(p.suffix.lower() == ".3mf" for p in input_paths)
+
         cmd = ["xvfb-run", "-a", ORCA_BIN]
         cmd.extend(["--datadir", str(isolated_datadir.resolve())])
         cmd.extend(["--slice", "0"])
         cmd.extend(["--curr-bed-type", prof["curr_bed_type"]])
+
+        if has_preserved_3mf:
+            cmd.append("--allow-newer-file")
 
         if enable_support:
             cmd.append("--enable-support")
@@ -849,8 +960,9 @@ async def slice_model(
         if ensure_on_bed:
             cmd.append("--ensure-on-bed")
 
-        # 自動排列同盤模型 (--arrange 1)，防止多件 STL 在原點重疊碰撞
-        cmd.extend(["--arrange", "1"])
+        # 多色保留 .3mf 時不可自動排盤 (--arrange 1)，避免破壞組合件 Assembly 相對座標與擦料塔位置
+        if not has_preserved_3mf:
+            cmd.extend(["--arrange", "1"])
 
         cmd.extend(["--load-settings", str(extracted_cfg_path.resolve())])
         cmd.extend(["--outputdir", str(output_dir.resolve())])
@@ -902,11 +1014,12 @@ async def slice_model(
             )
 
         target_gcode = gcode_files[0]
-        weight_g, time_sec = parse_gcode_metadata(target_gcode)
+        weight_g, time_sec, per_slot_weights_g = parse_gcode_metadata_full(target_gcode)
 
         return SliceResponse(
             job_id=job_id,
             model_weight_g=weight_g,
+            per_slot_weights_g=per_slot_weights_g,
             estimated_print_time_sec=time_sec,
             estimated_print_time_human=format_time_human(time_sec),
             gcode_filename=target_gcode.name,

@@ -1,7 +1,7 @@
 """
 CloudPrint Backend — G-code 安全檢查工具
-採用與 Klipper 相同的 G-code 切分規則與指令白名單，
-防止惡意注入破壞性指令（如 M112 急停、M81 切斷電源、M28 覆寫檔案）或極端危險溫度。
+採用危險指令黑名單與硬體溫度安全上限（相容多色 AMS 與多機台擴充巨集），
+防止惡意或誤設之破壞性指令（如 M112 急停、M81 切斷電源、M28 覆寫檔案）或極端危險溫度。
 """
 
 import math
@@ -21,37 +21,6 @@ _DANGEROUS_COMMANDS = {
     "SAVE_CONFIG": "Klipper 寫入覆寫主機設定檔",
     "SHUTDOWN": "主機關機指令",
     "RUN_SHELL_COMMAND": "Klipper 擴充 Shell 執行指令",
-}
-
-# 允許的 G-code 與 Klipper 巨集白名單
-ALLOWED_COMMANDS = {
-    "G0", "G1", "G2", "G3", "G4", "G10", "G11", "G20", "G21", "G28", "G29",
-    "G90", "G91", "G92",
-    "M18", "M73", "M82", "M83", "M84",
-    "M104", "M105", "M106", "M107", "M109",
-    "M114", "M115", "M117", "M118",
-    "M140", "M190",
-    "M201", "M203", "M204", "M205", "M220", "M221", "M400", "M420", "M900",
-    "T0",
-    "SET_VELOCITY_LIMIT",
-    "SET_PRESSURE_ADVANCE",
-    "SET_HEATER_TEMPERATURE",
-    "EXCLUDE_OBJECT_DEFINE",
-    "EXCLUDE_OBJECT_START",
-    "EXCLUDE_OBJECT_END",
-    "SET_GCODE_VARIABLE",
-    "SET_GCODE_OFFSET",
-    "BED_MESH_PROFILE",
-    "BED_MESH_CALIBRATE",
-    "BED_MESH_CLEAR",
-    "PRINT_START",
-    "PRINT_END",
-    "START_PRINT",
-    "END_PRINT",
-    "TIMELAPSE_TAKE_FRAME",
-    "HYPERLAPSE",
-    "CX_PRINT_LEVELING_CALIBRATION",
-    "CX_CLEAN_CALIBRATION_DATA",
 }
 
 # 溫度上限限制
@@ -140,13 +109,7 @@ def scan_gcode_safety(gcode_path: Path) -> tuple[bool, str]:
                         f"第 {line_no} 行包含受禁止的危險指令 '{cmd}': {_DANGEROUS_COMMANDS[cmd]}",
                     )
 
-                if cmd not in ALLOWED_COMMANDS:
-                    return (
-                        False,
-                        f"第 {line_no} 行包含未授權的指令 '{cmd}'",
-                    )
-
-                # 檢查噴嘴目標溫度 (M104 / M109，包含 S 與 R 參數，以及帶 T0 等附加參數的情況)
+                # 檢查噴嘴目標溫度 (M104 / M109，包含 S 與 R 參數，以及帶 T0/T1 等附加參數的情況)
                 if cmd in ("M104", "M109"):
                     for key in ("S", "R"):
                         if key in params:
