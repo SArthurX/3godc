@@ -22,8 +22,6 @@ from typing import Callable, Dict, Optional
 import httpx
 from fastapi import WebSocket, WebSocketDisconnect
 
-from app.config import settings
-
 logger = logging.getLogger(__name__)
 
 # JPEG 二進位關鍵標記
@@ -52,8 +50,8 @@ class CameraBroadcaster:
         self.is_camera_online: bool = False
         self.status_message: str = "攝影機未連線"
         self._label = label
-        self._stream_url_getter = stream_url_getter or (lambda: settings.webcam_stream_url)
-        self._headers_getter = headers_getter or (lambda: settings.cf_access_headers)
+        self._stream_url_getter = stream_url_getter or (lambda: "")
+        self._headers_getter = headers_getter or (lambda: {})
 
         self._reader_task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
@@ -251,6 +249,3 @@ class CameraBroadcaster:
         self.latest_frame = None
         self.is_camera_online = False
         self.status_message = "攝影機未連線"
-
-
-camera_broadcaster = CameraBroadcaster()

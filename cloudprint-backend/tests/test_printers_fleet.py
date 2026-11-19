@@ -3,7 +3,7 @@ CloudPrint Backend — 多印表機抽象層 (PrinterDriver / PrinterRegistry) �
 
 涵蓋：
 1. SSRF URL 防護（放行區網/Tailscale/Tunnel，阻擋 169.254 Metadata、link-local、file:// 與內嵌帳密）
-2. .env 自動匯入與無 .env 空集合啟動
+2. 初始空集合乾淨啟動（不依賴 .env 機台參數）
 3. 唯寫機密遮罩（API Key / CF Access / driver_options.access_code 永不回傳明文，部分更新自動保留，clear_* 正確清除）
 4. 多印表機 CRUD API、草稿連線測試、依機台篩選與手動改派訂單 (assign-printer)
 5. 多態能力調度：兩台獨立 Moonraker + 一台手動 Bambu A1 Mini AMS，互不干擾之 FIFO 派工、急停隔離與 Camera Ticket 綁定
@@ -71,85 +71,73 @@ class TestPrinterConfigAndSSRF(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_printer_url(bad, field_label="host")
 
-    def test_bootstrap_and_write_only_secret_masking(self) -> None:
+    def test_empty_startup_and_write_only_secret_masking(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_file = Path(tmpdir) / "runtime_config.json"
             rc = RuntimeConfigStore(file_path=cfg_file)
 
-            # 1. 空 .env 不會報錯且回傳空陣列
-            with mock.patch.object(settings, "moonraker_host", ""):
-                self.assertEqual(rc.get_printers(), [])
+            # 1. 初始無任何列印機時乾淨回傳空陣列
+            self.assertEqual(rc.get_printers(), [])
 
-            # 2. 有 .env MOONRAKER_HOST 時自動匯入 default_klipper
-            with (
-                mock.patch.object(settings, "moonraker_host", "http://192.168.0.156:7125"),
-                mock.patch.object(settings, "webcam_stream_url", "http://192.168.0.156/webcam/?action=stream"),
-            ):
-                seeded = rc.get_printers()
-                self.assertEqual(len(seeded), 1)
-                self.assertEqual(seeded[0]["id"], "default_klipper")
-                self.assertTrue(seeded[0]["is_default"])
+            # 2. 寫入含機密之獨立認證機台，並驗證遮罩輸出、部分更新保留與 clear_* 清除
+            rc.upsert_printer(
+                {
+                    "id": "voron_01",
+                    "name": "Voron 2.4",
+                    "driver": "moonraker",
+                    "host": "https://voron.example.com",
+                    "use_global_auth": False,
+                    "api_key": "super-secret-moonraker-key",
+                    "cf_access_client_id": "cf-id-123",
+                    "cf_access_client_secret": "cf-secret-xyz",
+                    "driver_options": {"serial": "SN-001", "access_code": "12345678"},
+                },
+                is_create=True,
+            )
 
-            # 3. 寫入含機密之獨立認證機台，並驗證遮罩輸出、部分更新保留與 clear_* 清除
-            with mock.patch.object(settings, "moonraker_host", ""):
-                rc.upsert_printer(
-                    {
-                        "id": "voron_01",
-                        "name": "Voron 2.4",
-                        "driver": "moonraker",
-                        "host": "https://voron.example.com",
-                        "use_global_auth": False,
-                        "api_key": "super-secret-moonraker-key",
-                        "cf_access_client_id": "cf-id-123",
-                        "cf_access_client_secret": "cf-secret-xyz",
-                        "driver_options": {"serial": "SN-001", "access_code": "12345678"},
-                    },
-                    is_create=True,
-                )
+            admin_dict = PrinterConfig.from_dict(rc.get_printer("voron_01")).to_admin_dict()
+            self.assertTrue(admin_dict["has_api_key"])
+            self.assertTrue(admin_dict["has_cf_access"])
+            self.assertTrue(admin_dict["has_driver_secret"])
+            self.assertNotIn("api_key", admin_dict)
+            self.assertNotIn("cf_access_client_secret", admin_dict)
+            self.assertEqual(admin_dict["driver_options"], {"serial": "SN-001"})
 
-                admin_dict = PrinterConfig.from_dict(rc.get_printer("voron_01")).to_admin_dict()
-                self.assertTrue(admin_dict["has_api_key"])
-                self.assertTrue(admin_dict["has_cf_access"])
-                self.assertTrue(admin_dict["has_driver_secret"])
-                self.assertNotIn("api_key", admin_dict)
-                self.assertNotIn("cf_access_client_secret", admin_dict)
-                self.assertEqual(admin_dict["driver_options"], {"serial": "SN-001"})
+            # 部分更新（不帶機密）必須完整保留原機密
+            rc.upsert_printer(
+                {
+                    "id": "voron_01",
+                    "name": "Voron 2.4 Renamed",
+                    "driver": "moonraker",
+                    "host": "https://voron.example.com",
+                    "use_global_auth": False,
+                },
+                is_create=False,
+            )
+            stored_after = rc.get_printer("voron_01")
+            self.assertEqual(stored_after["name"], "Voron 2.4 Renamed")
+            self.assertEqual(stored_after["api_key"], "super-secret-moonraker-key")
+            self.assertEqual(stored_after["cf_access_client_secret"], "cf-secret-xyz")
+            self.assertEqual(stored_after["driver_options"].get("access_code"), "12345678")
 
-                # 部分更新（不帶機密）必須完整保留原機密
-                rc.upsert_printer(
-                    {
-                        "id": "voron_01",
-                        "name": "Voron 2.4 Renamed",
-                        "driver": "moonraker",
-                        "host": "https://voron.example.com",
-                        "use_global_auth": False,
-                    },
-                    is_create=False,
-                )
-                stored_after = rc.get_printer("voron_01")
-                self.assertEqual(stored_after["name"], "Voron 2.4 Renamed")
-                self.assertEqual(stored_after["api_key"], "super-secret-moonraker-key")
-                self.assertEqual(stored_after["cf_access_client_secret"], "cf-secret-xyz")
-                self.assertEqual(stored_after["driver_options"].get("access_code"), "12345678")
-
-                # 明確 clear_* 清除
-                rc.upsert_printer(
-                    {
-                        "id": "voron_01",
-                        "name": "Voron 2.4 Renamed",
-                        "driver": "moonraker",
-                        "host": "https://voron.example.com",
-                        "use_global_auth": False,
-                        "clear_api_key": True,
-                        "clear_cf_access": True,
-                        "clear_driver_secret": True,
-                    },
-                    is_create=False,
-                )
-                cleared = rc.get_printer("voron_01")
-                self.assertEqual(cleared["api_key"], "")
-                self.assertEqual(cleared["cf_access_client_secret"], "")
-                self.assertNotIn("access_code", cleared["driver_options"])
+            # 明確 clear_* 清除
+            rc.upsert_printer(
+                {
+                    "id": "voron_01",
+                    "name": "Voron 2.4 Renamed",
+                    "driver": "moonraker",
+                    "host": "https://voron.example.com",
+                    "use_global_auth": False,
+                    "clear_api_key": True,
+                    "clear_cf_access": True,
+                    "clear_driver_secret": True,
+                },
+                is_create=False,
+            )
+            cleared = rc.get_printer("voron_01")
+            self.assertEqual(cleared["api_key"], "")
+            self.assertEqual(cleared["cf_access_client_secret"], "")
+            self.assertNotIn("access_code", cleared["driver_options"])
 
 
 class TestMultiPrinterFleetAPIAndPolymorphicDispatch(unittest.TestCase):
@@ -181,7 +169,6 @@ class TestMultiPrinterFleetAPIAndPolymorphicDispatch(unittest.TestCase):
                     mock.patch("app.services.core.runtime_config.runtime_config", rc_store),
                     mock.patch("app.services.printer.moonraker.MoonrakerClient.get_telemetry", new=mock.AsyncMock(return_value=idle_t)),
                     mock.patch.object(settings, "admin_token", "fleet-admin-token"),
-                    mock.patch.object(settings, "moonraker_host", ""),
                     mock.patch.object(settings, "gcode_dir", str(gcodes_dir)),
                 ):
                     stack.enter_context(cm)

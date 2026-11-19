@@ -147,8 +147,7 @@
 - **管理員端點預設安全關閉 (Fail-Closed)**：所有需要管理權限的端點會直接回傳 `503` 或 `401` 拒絕執行，絕不會因為沒設密碼就變成公開免驗證。
 
 ### Q4：列印機 IP 與認證憑證現在要寫在 `.env` 還是 `/admin` 後台？
-- **建議統一在 `/admin` →「🖨️ 印表機群組管理」新增與維護**，後端會自動寫入 `data/runtime_config.json`（權限 `0600`）並熱重載連線池，不需再把一堆 `MOONRAKER_HOST`、`WEBCAM_*` 堆進 `.env` 也不必重啟容器。
-- **既有部署零痛相容**：如果伺服器 `.env` 原本已經寫了 `MOONRAKER_HOST` / `WEBCAM_*`，首次啟動且 `runtime_config.json` 尚未存過 `printers` 時會自動匯入為 `default_klipper`；只要你在後台儲存過機台設定後，就可以安全把 `.env` 裡的 `MOONRAKER_HOST` / `WEBCAM_*` 刪掉瘦身。
+- **全面統一於 `/admin` →「🖨️ 印表機群組管理」新增與維護**：後端已移除 `.env` 的 `MOONRAKER_HOST` / `WEBCAM_*` 設定，所有機台連線位址、鏡頭網址、綁定 `.3mf` Profile 與驅動選項均寫入 `data/runtime_config.json`（權限 `0600`）並熱重載連線池，免改 `.env` 也免重啟容器。
 - **憑證兩種選擇**：每台機台可選擇「共用 `.env` 全域 `MOONRAKER_API_KEY` / `CF_ACCESS_*`」，或改填「此機台獨立憑證」（唯寫遮罩儲存，API 永不回傳明文）。
 
 ### Q5：如何在瀏覽器 Console 快速以管理員身分呼叫 API？

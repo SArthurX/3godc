@@ -222,45 +222,11 @@ class RuntimeConfigStore:
     def get_max_upload_bytes(self) -> int:
         return self.get_operations()["max_upload_size_mb"] * 1024 * 1024
 
-    def _build_bootstrap_printers(self) -> list[dict[str, Any]]:
-        """首次尚未在 runtime_config.json 儲存機台清單時，自動從 .env 匯入預設 Moonraker 主機。"""
-        host = (settings.moonraker_host or "").strip()
-        if not host:
-            return []
-        site = self.get_site()
-        raw_entry: dict[str, Any] = {
-            "id": "default_klipper",
-            "name": site.get("printer_display_name") or "預設 Klipper 機台",
-            "driver": "moonraker",
-            "enabled": True,
-            "is_default": True,
-            "artifact_format": "gcode",
-            "max_colors": 1,
-            "profile_ids": [],
-            "tags": ["klipper"],
-            "host": host,
-            "timeout_sec": settings.moonraker_timeout_sec,
-            "webcam_stream_url": (settings.webcam_stream_url or "").strip(),
-            "webcam_snapshot_url": (settings.webcam_snapshot_url or "").strip(),
-            "camera_flip_vertical": bool(site.get("camera_flip_vertical", True)),
-            "camera_mirror_horizontal": bool(site.get("camera_mirror_horizontal", False)),
-            "timelapse_enabled": bool(settings.timelapse_enabled),
-            "use_global_auth": True,
-        }
-        try:
-            return [PrinterConfig.from_dict(raw_entry).to_storage_dict()]
-        except ValueError as e:
-            logger.warning(f"⚠️ 匯入 .env 預設機台設定失敗 ({e})，將以空白 host 建立預設項目")
-            raw_entry["host"] = ""
-            raw_entry["webcam_stream_url"] = ""
-            raw_entry["webcam_snapshot_url"] = ""
-            return [PrinterConfig.from_dict(raw_entry).to_storage_dict()]
-
     def get_printers(self) -> list[dict[str, Any]]:
         """取得完整列印機組態清單（含本機持久化憑證，僅供後端驅動層使用，不可直接回傳前端）。"""
         raw = self._read_raw()
         if "printers" not in raw or not isinstance(raw.get("printers"), list):
-            return self._build_bootstrap_printers()
+            return []
 
         seen: set[str] = set()
         result: list[dict[str, Any]] = []

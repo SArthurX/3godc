@@ -77,12 +77,13 @@ export async function handleOrderQuery(request, url, env, ctx) {
           const enriched = await rpiResp.json()
           if (env.DB && enriched?.status) {
             const targetId = enriched.id || enriched.orderId || orderId
+            const syncedPrinterId = enriched.printer_id || ''
             runBackground(ctx, async () => {
               try {
                 await env.DB.prepare(
-                  'UPDATE orders SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND status != ?'
+                  "UPDATE orders SET status = ?, printer_id = COALESCE(NULLIF(?, ''), printer_id), updated_at = CURRENT_TIMESTAMP WHERE order_id = ? AND (status != ? OR (printer_id != ? AND ? != ''))"
                 )
-                  .bind(enriched.status, targetId, enriched.status)
+                  .bind(enriched.status, syncedPrinterId, targetId, enriched.status, syncedPrinterId, syncedPrinterId)
                   .run()
               } catch (syncErr) {
                 console.warn('[D1 Order Status Sync Warning]:', syncErr)
@@ -121,6 +122,7 @@ export async function handleOrderQuery(request, url, env, ctx) {
     return jsonResponse({
       id: row.order_id,
       orderId: row.order_id,
+      printer_id: row.printer_id || '',
       status: row.status,
       progress: row.status === 'completed' ? 100 : row.status === 'printing' ? 15 : 0,
       filename: 'model_print.gcode',

@@ -75,57 +75,22 @@ class MoonrakerClient:
     def __init__(
         self,
         *,
-        base_url: Optional[str] = None,
-        timeout_sec: Optional[float] = None,
-        webcam_stream_url: Optional[str] = None,
-        webcam_snapshot_url: Optional[str] = None,
+        base_url: str,
+        timeout_sec: float = 10.0,
+        webcam_stream_url: str = "",
+        webcam_snapshot_url: str = "",
         headers_override: Optional[dict[str, str]] = None,
     ):
-        self._explicit_base_url = base_url is not None
-        self._base_url = (base_url if base_url is not None else settings.moonraker_host).strip().rstrip("/")
-        self._timeout = float(timeout_sec) if timeout_sec is not None else settings.moonraker_timeout_sec
-        self._webcam_stream_url: Optional[str] = webcam_stream_url
-        self._webcam_snapshot_url: Optional[str] = webcam_snapshot_url
+        self._base_url = (base_url or "").strip().rstrip("/")
+        self._timeout = float(timeout_sec)
+        self._webcam_stream_url: str = (webcam_stream_url or "").strip()
+        self._webcam_snapshot_url: str = (webcam_snapshot_url or "").strip()
         self._headers_override: Optional[dict[str, str]] = (
             dict(headers_override) if headers_override is not None else None
         )
         # 共享 httpx 非同步客戶端（connection pooling）
         self._client: Optional[httpx.AsyncClient] = None
         self._client_signature: Optional[tuple] = None
-
-    def reconfigure(
-        self,
-        *,
-        base_url: str,
-        timeout_sec: float = 10.0,
-        webcam_stream_url: str = "",
-        webcam_snapshot_url: str = "",
-        headers_override: Optional[dict[str, str]] = None,
-    ) -> None:
-        """動態更新機台連線參數（供管理後台修改 IP / 憑證時熱重載，免重啟容器）。"""
-        new_base = (base_url or "").strip().rstrip("/")
-        new_timeout = float(timeout_sec)
-        new_headers = dict(headers_override) if headers_override is not None else None
-        changed = (
-            new_base != self._base_url
-            or new_timeout != self._timeout
-            or new_headers != self._headers_override
-        )
-        self._explicit_base_url = True
-        self._base_url = new_base
-        self._timeout = new_timeout
-        self._webcam_stream_url = webcam_stream_url or ""
-        self._webcam_snapshot_url = webcam_snapshot_url or ""
-        self._headers_override = new_headers
-        if changed and self._client is not None and not self._client.is_closed:
-            stale = self._client
-            self._client = None
-            self._client_signature = None
-            try:
-                loop = asyncio.get_running_loop()
-                loop.create_task(stale.aclose())
-            except RuntimeError:
-                pass
 
     @property
     def base_url(self) -> str:
@@ -140,16 +105,12 @@ class MoonrakerClient:
     @property
     def webcam_stream_url(self) -> str:
         """MJPEG 串流 URL"""
-        if self._webcam_stream_url is not None:
-            return self._webcam_stream_url
-        return settings.webcam_stream_url
+        return self._webcam_stream_url
 
     @property
     def webcam_snapshot_url(self) -> str:
         """單張快照 URL"""
-        if self._webcam_snapshot_url is not None:
-            return self._webcam_snapshot_url
-        return settings.webcam_snapshot_url
+        return self._webcam_snapshot_url
 
     async def _get_client(self) -> httpx.AsyncClient:
         if not self._base_url:
@@ -533,8 +494,3 @@ class TelemetryBroadcaster:
                 q.put_nowait(telemetry)
             except Exception:
                 pass
-
-
-# ── 全域 singleton ────────────────────────────────────
-moonraker = MoonrakerClient()
-telemetry_broadcaster = TelemetryBroadcaster()

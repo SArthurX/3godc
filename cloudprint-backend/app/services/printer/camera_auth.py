@@ -21,7 +21,6 @@ from app.services.printer.moonraker import PrinterState
 from app.services.printer.registry import printer_registry
 
 CAMERA_TICKET_TTL_SEC = 60.0
-_CAMERA_TICKET_TTL_SEC = CAMERA_TICKET_TTL_SEC
 _camera_tickets: dict[str, tuple[float, str | None]] = {}
 
 
@@ -136,11 +135,6 @@ def consume_camera_ticket_with_printer(ticket: str | None) -> tuple[bool, str | 
 
 
 def consume_camera_ticket(ticket: str | None) -> bool:
-    """核銷單次有效的攝影機票券（布林相容介面）。"""
+    """核銷單次有效的攝影機票券（布林介面）。"""
     ok, _ = consume_camera_ticket_with_printer(ticket)
     return ok
-
-
-# 向下相容別名
-_issue_camera_ticket = issue_camera_ticket
-_consume_camera_ticket = consume_camera_ticket

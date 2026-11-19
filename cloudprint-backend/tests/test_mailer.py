@@ -347,7 +347,7 @@ class TestBackendNotificationIntegration(unittest.TestCase):
             # 模擬兩次輪詢後檔案大小穩定
             list_calls = 0
 
-            async def _fake_list_timelapse():
+            async def _fake_list_timelapse(self_client):
                 nonlocal list_calls
                 list_calls += 1
                 return [
@@ -358,7 +358,7 @@ class TestBackendNotificationIntegration(unittest.TestCase):
                     }
                 ]
 
-            async def _fake_download(remote_path: str, dest_path: Path, **kwargs) -> bool:
+            async def _fake_download(self_client, remote_path: str, dest_path: Path, **kwargs) -> bool:
                 dest_path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 116)
                 return True
 
@@ -366,14 +366,26 @@ class TestBackendNotificationIntegration(unittest.TestCase):
 
             rc_file = Path(tmpdir) / "runtime_config.json"
             from app.services.core.runtime_config import RuntimeConfigStore
+            from app.services.printer.registry import printer_registry
+
             rc_store = RuntimeConfigStore(file_path=rc_file)
+            rc_store.upsert_printer(
+                {
+                    "id": "ender3_main",
+                    "name": "Ender-3 Main",
+                    "driver": "moonraker",
+                    "host": "http://192.168.0.156:7125",
+                    "timelapse_enabled": True,
+                    "is_default": True,
+                },
+                is_create=True,
+            )
 
             with (
                 mock.patch.object(backend_mailer, "order_store", store),
                 mock.patch.object(admin_router_mod, "order_store", store),
                 mock.patch.object(backend_mailer, "runtime_config", rc_store),
                 mock.patch("app.services.core.runtime_config.runtime_config", rc_store),
-                mock.patch.object(settings, "moonraker_host", "http://192.168.0.156:7125"),
                 mock.patch.object(settings, "mailer_url", "http://cloudprint-mailer:8000"),
                 mock.patch.object(settings, "mailer_api_key", "key-123"),
                 mock.patch.object(settings, "public_frontend_url", "https://shop.example.com"),
@@ -383,10 +395,11 @@ class TestBackendNotificationIntegration(unittest.TestCase):
                 mock.patch.object(settings, "timelapse_poll_interval_sec", 0.01),
                 mock.patch.object(settings, "timelapse_delete_after_send", True),
                 mock.patch("app.services.notifications.mailer.httpx.AsyncClient.post", new=_fake_mailer_post),
-                mock.patch.object(backend_mailer.moonraker, "list_timelapse_files", new=_fake_list_timelapse),
-                mock.patch.object(backend_mailer.moonraker, "download_timelapse", new=_fake_download),
-                mock.patch.object(backend_mailer.moonraker, "delete_timelapse", new=fake_delete),
+                mock.patch("app.services.printer.moonraker.MoonrakerClient.list_timelapse_files", new=_fake_list_timelapse),
+                mock.patch("app.services.printer.moonraker.MoonrakerClient.download_timelapse", new=_fake_download),
+                mock.patch("app.services.printer.moonraker.MoonrakerClient.delete_timelapse", new=fake_delete),
             ):
+                printer_registry.reload()
                 # 1. 訂單確認信：第一次寄出、第二次冪等略過
                 r1 = asyncio.run(backend_mailer.send_order_confirmed_email(order_id))
                 self.assertTrue(r1["success"])

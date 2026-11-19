@@ -3,9 +3,8 @@ CloudPrint Backend — 多印表機群組註冊表 (PrinterRegistry)
 
 職責：
 1. 從 `runtime_config.get_printers()` 動態載入與熱重載所有已註冊列印機驅動 (`PrinterDriver`)
-2. 統一依 `printer_id` / `profile_id` / 舊版 `printer_type` 正向解析每筆訂單對應的目標機台 (`resolve_for_order`)
-3. 維護每台機台獨立的派工鎖 (`asyncio.Lock`)、遙測廣播器 (`TelemetryBroadcaster`) 與攝影機廣播器 (`CameraBroadcaster`)
-4. 保持與單機全域 `moonraker` / `telemetry_broadcaster` / `camera_broadcaster` 的 100% 向下相容
+2. 統一依 `printer_id` / `profile_id` / `printer_tag` 正向解析每筆訂單對應的目標機台 (`resolve_for_order`)
+3. 為每台機台獨立維護派工鎖 (`asyncio.Lock`)、遙測廣播器 (`TelemetryBroadcaster`) 與攝影機廣播器 (`CameraBroadcaster`)
 """
 
 from __future__ import annotations
@@ -18,13 +17,9 @@ from typing import Any
 
 from app.services.core import runtime_config as runtime_config_mod
 from app.services.printer.base import PrinterConfig, PrinterDriver
-from app.services.printer.camera import CameraBroadcaster, camera_broadcaster
+from app.services.printer.camera import CameraBroadcaster
 from app.services.printer.drivers import build_printer_driver
-from app.services.printer.moonraker import (
-    TelemetryBroadcaster,
-    moonraker,
-    telemetry_broadcaster,
-)
+from app.services.printer.moonraker import TelemetryBroadcaster
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +57,7 @@ class PrinterRegistry:
         raw_list: list[dict[str, Any]] | None = None,
         fingerprint: str | None = None,
     ) -> None:
-        """根據 runtime_config 重新同步所有列印機驅動實例，並關閉已移除機台之連線池。"""
+        """根據 runtime_config 重新同步所有列印機驅動實例，並關閉已移除或重建機台之連線池。"""
         with self._lock:
             entries = raw_list if raw_list is not None else self._current_raw_printers()
             fp = fingerprint if fingerprint is not None else self._compute_fingerprint(entries)
@@ -74,58 +69,41 @@ class PrinterRegistry:
                 except ValueError as e:
                     logger.warning(f"⚠️ PrinterRegistry 略過無效設定 ({item.get('id')!r}): {e}")
 
-            # 決定哪一台 Moonraker 機台共用全域 moonraker singleton（優先取預設 Moonraker，否則取第一台 Moonraker）
-            primary_moonraker_id: str | None = None
-            for cfg in parsed_configs:
-                if cfg.driver == "moonraker" and cfg.is_default:
-                    primary_moonraker_id = cfg.id
-                    break
-            if primary_moonraker_id is None:
-                for cfg in parsed_configs:
-                    if cfg.driver == "moonraker":
-                        primary_moonraker_id = cfg.id
-                        break
-
             old_drivers = self._drivers
             new_drivers: dict[str, PrinterDriver] = {}
             new_order: list[str] = []
             default_id: str | None = None
 
             for cfg in parsed_configs:
-                shared = moonraker if cfg.id == primary_moonraker_id else None
-                driver = build_printer_driver(cfg, shared_moonraker=shared)
+                driver = build_printer_driver(cfg)
                 new_drivers[cfg.id] = driver
                 new_order.append(cfg.id)
                 if cfg.is_default:
                     default_id = cfg.id
 
             if default_id is None and new_order:
-                enabled_first = next((pid for pid in new_order if new_drivers[pid].config.enabled), new_order[0])
-                default_id = enabled_first
+                default_id = next((pid for pid in new_order if new_drivers[pid].config.enabled), new_order[0])
 
-            # 關閉已移除或替換的非共享驅動
-            for old_id, old_drv in old_drivers.items():
-                if old_id not in new_drivers or new_drivers[old_id] is not old_drv:
-                    try:
-                        loop = asyncio.get_running_loop()
-                        loop.create_task(old_drv.close())
-                    except RuntimeError:
-                        pass
+            for old_drv in old_drivers.values():
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(old_drv.close())
+                except RuntimeError:
+                    pass
 
             self._drivers = new_drivers
             self._order = new_order
             self._default_id = default_id
             self._fingerprint = fp
 
-            # 同步預設機台之全域攝影機廣播器來源，使既有 /api/v1/printer/camera/ws 自動跟隨設定變更
-            if default_id and default_id in new_drivers:
-                self._bind_camera_broadcaster(default_id, camera_broadcaster)
-
-            # 更新既有個別機台的攝影機廣播器來源
+            # 清理已移除機台之廣播器，並刷新既有廣播器來源
+            for pid in list(self._telemetry_broadcasters.keys()):
+                if pid not in new_drivers:
+                    self._telemetry_broadcasters.pop(pid, None)
             for pid, bc in list(self._camera_broadcasters.items()):
                 if pid not in new_drivers:
                     self._camera_broadcasters.pop(pid, None)
-                elif pid != default_id:
+                else:
                     self._bind_camera_broadcaster(pid, bc)
 
     def _bind_camera_broadcaster(self, printer_id: str, broadcaster: CameraBroadcaster) -> None:
@@ -181,12 +159,10 @@ class PrinterRegistry:
             return lock
 
     def get_broadcaster(self, printer_id: str | None = None) -> TelemetryBroadcaster:
-        """取得指定機台之遙測 SSE 廣播器（預設機台共用全域 telemetry_broadcaster）。"""
+        """取得指定機台之遙測 SSE 廣播器。"""
         self._ensure_synced()
-        key = (str(printer_id).strip().lower() if printer_id else "") or (self._default_id or "")
+        key = (str(printer_id).strip().lower() if printer_id else "") or (self._default_id or "__default__")
         with self._lock:
-            if not key or key == self._default_id:
-                return telemetry_broadcaster
             bc = self._telemetry_broadcasters.get(key)
             if bc is None:
                 bc = TelemetryBroadcaster()
@@ -194,16 +170,15 @@ class PrinterRegistry:
             return bc
 
     def get_camera_broadcaster(self, printer_id: str | None = None) -> CameraBroadcaster:
-        """取得指定機台之 WebSocket 攝影機廣播器（預設機台共用全域 camera_broadcaster）。"""
+        """取得指定機台之 WebSocket 攝影機廣播器。"""
         self._ensure_synced()
-        key = (str(printer_id).strip().lower() if printer_id else "") or (self._default_id or "")
+        key = (str(printer_id).strip().lower() if printer_id else "") or (self._default_id or "__default__")
         with self._lock:
-            if not key or key == self._default_id:
-                return camera_broadcaster
             bc = self._camera_broadcasters.get(key)
             if bc is None:
                 bc = CameraBroadcaster(label=key)
-                self._bind_camera_broadcaster(key, bc)
+                if key in self._drivers:
+                    self._bind_camera_broadcaster(key, bc)
                 self._camera_broadcasters[key] = bc
             return bc
 
@@ -235,10 +210,9 @@ class PrinterRegistry:
     def resolve_for_order(self, order: dict[str, Any] | None) -> PrinterDriver | None:
         """
         依訂單內容正向解析負責此筆工單的列印機驅動：
-        1. 明確指定之 `order["printer_id"]`（若指定了尚未註冊的 ID，回傳 None，絕不靜默落回其他機台）
+        1. 明確指定之 `order["printer_id"]`（若尚未註冊則回傳 None，絕不靜默誤派）
         2. 訂單 `profile_id` 對應至已綁定該切片檔的列印機
-        3. 選填之 `order["printer_tag"]`（或相容舊欄位 `printer_type`）比對已註冊機台之 id / tags / driver
-           （若有指定但群組中無對應機台，同樣回傳 None，防誤派）
+        3. 選填之 `order["printer_tag"]` 比對已註冊機台之 id / tags / driver
         4. 未指定任何機台條件之一般訂單 → 回退至系統預設機台 (`get_default()`)
         """
         self._ensure_synced()
@@ -254,7 +228,7 @@ class PrinterRegistry:
             if prof_match is not None:
                 return prof_match
 
-            hint = str(order.get("printer_tag") or order.get("printer_type") or "").strip().lower()
+            hint = str(order.get("printer_tag") or "").strip().lower()
             if hint:
                 return self._find_by_hint(hint)
 
@@ -267,7 +241,7 @@ class PrinterRegistry:
         profile_id: str = "",
         printer_hint: str = "",
     ) -> str:
-        """建立新訂單時解析應寫入訂單的唯一 `printer_id`（單一事實來源，不冗餘保存 printer_type）。"""
+        """建立新訂單時解析應寫入訂單的唯一 `printer_id`。"""
         self._ensure_synced()
         with self._lock:
             clean_pid = (printer_id or "").strip().lower()
@@ -295,8 +269,6 @@ class PrinterRegistry:
                 await drv.close()
             except Exception as e:
                 logger.warning(f"關閉列印機連線池失敗 ({drv.printer_id}): {e}")
-        await moonraker.close()
 
 
 printer_registry = PrinterRegistry()
-

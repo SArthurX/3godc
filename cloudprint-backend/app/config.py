@@ -88,15 +88,7 @@ class Settings(BaseSettings):
 
     max_upload_size_mb: int = 50  # 上傳檔案大小上限（MB），保護記憶體有限的嵌入式節點 (Pi Zero 2W)
 
-    # ── Moonraker / 列印機（選填：首次啟動自動匯入預設機台；建議由 /admin 印表機管理動態維護）──
-    moonraker_host: str = ""
-    moonraker_timeout_sec: float = 10.0
-
-    # ── 攝影機設定（選填：首次啟動自動匯入預設機台；建議由 /admin 印表機管理動態維護）──
-    webcam_stream_url: str = ""
-    webcam_snapshot_url: str = ""
-
-    # ── Cloudflare Access 與 Moonraker API 憑證（選填：保護遠端 Moonraker / Webcam Tunnel）──
+    # ── Cloudflare Access 與 Moonraker 全域共用憑證（選填：機台於 /admin 選擇「共用 .env」時自動帶入；機台 IP 與鏡頭網址統一存於 data/runtime_config.json）──
     moonraker_api_key: str = ""
     cf_access_client_id: str = ""
     cf_access_client_secret: str = ""

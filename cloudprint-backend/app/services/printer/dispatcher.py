@@ -10,7 +10,6 @@ CloudPrint Backend — 列印機任務調度、G-code 資產同步與急停／�
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
@@ -25,7 +24,7 @@ from app.config import settings
 from app.services.orders.coupons import validate_coupon
 from app.services.slicing.gcode_metadata import calculate_price, parse_gcode_metadata
 from app.services.slicing.gcode_utils import scan_gcode_safety
-from app.services.printer.moonraker import PrinterState, PrinterTelemetry, moonraker
+from app.services.printer.moonraker import PrinterState, PrinterTelemetry
 from app.services.printer.registry import printer_registry
 from app.services.orders.store import order_store
 from app.services.core.runtime_config import runtime_config
@@ -45,7 +44,6 @@ STATE_MAP = {
     PrinterState.ERROR: "queued",
     PrinterState.UNKNOWN: "queued",
 }
-_STATE_MAP = STATE_MAP
 
 
 def mask_internal_text(text: str | None) -> str | None:
@@ -95,19 +93,11 @@ def telemetry_to_dict(t, *, printer_id: str | None = None, driver=None) -> dict:
     return out
 
 
-_mask_internal_text = mask_internal_text
-_telemetry_to_dict = telemetry_to_dict
-
-
 # ── G-code 檔案解析、R2 串流下載與空間清理 ──────────────
 
 GCODE_NAME_RE = re.compile(r"^[0-9a-f]{12}\.gcode$")
-_GCODE_NAME_RE = GCODE_NAME_RE
 MAX_R2_GCODE_BYTES = 100 * 1024 * 1024  # 100MB 上限
-_MAX_R2_GCODE_BYTES = MAX_R2_GCODE_BYTES
-_print_lock = asyncio.Lock()
 PRINT_READY_STATES = (PrinterState.STANDBY, PrinterState.COMPLETE, PrinterState.CANCELLED)
-_PRINT_READY_STATES = PRINT_READY_STATES
 
 
 async def resolve_or_download_gcode(safe_name: str) -> Path | None:
@@ -163,10 +153,6 @@ def cleanup_gcode_if_unreferenced(gcode_filename: str, exclude_order_id: str | N
         (settings.gcode_path / gcode_filename).unlink(missing_ok=True)
     except OSError:
         pass
-
-
-_resolve_or_download_gcode = resolve_or_download_gcode
-_cleanup_gcode_if_unreferenced = cleanup_gcode_if_unreferenced
 
 
 # ── 共用 Request Schemas ───────────────────────────────

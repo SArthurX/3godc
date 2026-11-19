@@ -26,7 +26,6 @@ from app.config import settings
 from app.services.core.runtime_config import runtime_config
 from app.services.orders.store import order_store
 from app.services.printer.base import PrinterDriver
-from app.services.printer.moonraker import moonraker
 from app.services.printer.registry import printer_registry
 
 logger = logging.getLogger(__name__)

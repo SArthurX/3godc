@@ -456,7 +456,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                 mock.patch.object(settings, "admin_token", "test-admin-secret-token"),
                 mock.patch.object(
                     commerce_router_mod,
-                    "_resolve_or_download_gcode",
+                    "resolve_or_download_gcode",
                     new=mock.AsyncMock(return_value=gcode_path),
                 ),
                 mock.patch.object(runtime_config_mod, "runtime_config", cfg_store),

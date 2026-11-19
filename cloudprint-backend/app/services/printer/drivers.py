@@ -38,33 +38,16 @@ def build_printer_auth_headers(config: PrinterConfig) -> dict[str, str]:
 class MoonrakerPrinterDriver(PrinterDriver):
     """Klipper / Moonraker 網路型列印機驅動。"""
 
-    def __init__(
-        self,
-        config: PrinterConfig,
-        *,
-        client: MoonrakerClient | None = None,
-        owns_client: bool = True,
-    ) -> None:
+    def __init__(self, config: PrinterConfig) -> None:
         super().__init__(config)
-        self._owns_client = owns_client
         headers_override = None if config.use_global_auth else build_printer_auth_headers(config)
-        if client is not None:
-            client.reconfigure(
-                base_url=config.host,
-                timeout_sec=config.timeout_sec,
-                webcam_stream_url=config.webcam_stream_url,
-                webcam_snapshot_url=config.webcam_snapshot_url,
-                headers_override=headers_override,
-            )
-            self._client = client
-        else:
-            self._client = MoonrakerClient(
-                base_url=config.host,
-                timeout_sec=config.timeout_sec,
-                webcam_stream_url=config.webcam_stream_url,
-                webcam_snapshot_url=config.webcam_snapshot_url,
-                headers_override=headers_override,
-            )
+        self._client = MoonrakerClient(
+            base_url=config.host,
+            timeout_sec=config.timeout_sec,
+            webcam_stream_url=config.webcam_stream_url,
+            webcam_snapshot_url=config.webcam_snapshot_url,
+            headers_override=headers_override,
+        )
 
     @property
     def client(self) -> MoonrakerClient:
@@ -161,8 +144,7 @@ class MoonrakerPrinterDriver(PrinterDriver):
         return url, self._client.effective_headers
 
     async def close(self) -> None:
-        if self._owns_client:
-            await self._client.close()
+        await self._client.close()
 
 
 class ManualArtifactDriver(PrinterDriver):
@@ -243,16 +225,10 @@ class ManualArtifactDriver(PrinterDriver):
         return url, build_printer_auth_headers(self._config)
 
 
-def build_printer_driver(
-    config: PrinterConfig,
-    *,
-    shared_moonraker: MoonrakerClient | None = None,
-) -> PrinterDriver:
+def build_printer_driver(config: PrinterConfig) -> PrinterDriver:
     """依驅動類型工廠建立具體 PrinterDriver 實例。"""
     driver_name = (config.driver or "moonraker").strip().lower()
     if driver_name == "moonraker":
-        if shared_moonraker is not None:
-            return MoonrakerPrinterDriver(config, client=shared_moonraker, owns_client=False)
         return MoonrakerPrinterDriver(config)
     if driver_name == "manual":
         return ManualArtifactDriver(config)

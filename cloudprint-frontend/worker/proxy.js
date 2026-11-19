@@ -62,21 +62,23 @@ export async function handleBackendProxy(request, url, env, ctx) {
         const jobId =
           orderPayload.job_id ||
           String(orderPayload.gcode_filename || backendData?.filename || '').replace(/\.gcode$/i, '')
+        const printerId = backendData?.printer_id || orderPayload.printer_id || ''
         const matCost = backendData?.pricing?.material_cost ?? 80
         const shipCost = backendData?.pricing?.shipping_cost ?? 60
         const totalPrice = backendData?.pricing?.total_price ?? matCost + shipCost
         const orderStatus = backendData?.status || 'queued'
         await env.DB.prepare(`
           INSERT INTO orders (
-            order_id, job_id, status, customer_name, customer_phone,
+            order_id, job_id, printer_id, status, customer_name, customer_phone,
             customer_email, shipping_method, shipping_store_name, shipping_store_id,
             material_cost, shipping_cost, total_price, raw_order_json
-          ) VALUES (?, ?, ?, ?, ?, ?, '7-ELEVEN', ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, '7-ELEVEN', ?, ?, ?, ?, ?, ?)
           ON CONFLICT(order_id) DO NOTHING
         `)
           .bind(
             orderId,
             jobId,
+            printerId,
             orderStatus,
             orderPayload.customer_name || '',
             orderPayload.customer_phone || '',
@@ -89,7 +91,7 @@ export async function handleBackendProxy(request, url, env, ctx) {
             JSON.stringify(backendData || orderPayload)
           )
           .run()
-        console.log(`[D1] 訂單 ${orderId} 成功同步至 D1 資料庫 (狀態: ${orderStatus})`)
+        console.log(`[D1] 訂單 ${orderId} 成功同步至 D1 資料庫 (狀態: ${orderStatus}, 機台: ${printerId || 'default'})`)
       } catch (err) {
         console.warn('[D1 Order Insert Error]:', err)
       }
@@ -107,8 +109,12 @@ export async function handleBackendProxy(request, url, env, ctx) {
       try {
         const data = await clonedResp.json()
         if (data?.dispatched && data?.order_id) {
-          await env.DB.prepare("UPDATE orders SET status = 'printing' WHERE order_id = ?").bind(data.order_id).run()
-          console.log(`[D1] 已同步更新訂單 ${data.order_id} 狀態為 printing`)
+          await env.DB.prepare(
+            "UPDATE orders SET status = 'printing', printer_id = COALESCE(NULLIF(?, ''), printer_id), updated_at = CURRENT_TIMESTAMP WHERE order_id = ?"
+          )
+            .bind(data.printer_id || '', data.order_id)
+            .run()
+          console.log(`[D1] 已同步更新訂單 ${data.order_id} 狀態為 printing (機台: ${data.printer_id || 'default'})`)
         }
       } catch (err) {
         console.warn('[D1 Dispatch Sync Error]:', err)
@@ -116,7 +122,7 @@ export async function handleBackendProxy(request, url, env, ctx) {
     })
   }
 
-  // 5.3 若管理員後台核准/取消/刪除訂單，同步更新 Cloudflare D1
+  // 5.3 若管理員後台核准/取消/改派機台/標記狀態/刪除訂單，同步更新 Cloudflare D1
   if (url.pathname.startsWith('/api/v1/admin/orders/') && response.ok && env.DB) {
     const clonedResp = response.clone()
     const parts = url.pathname.split('/')
@@ -133,10 +139,13 @@ export async function handleBackendProxy(request, url, env, ctx) {
       runBackground(ctx, async () => {
         try {
           const data = await clonedResp.json()
-          const nextStatus = data?.order?.status
-          if (nextStatus) {
-            await env.DB.prepare('UPDATE orders SET status = ? WHERE order_id = ?')
-              .bind(nextStatus, targetOrderId)
+          const nextStatus = data?.order?.status || ''
+          const nextPrinterId = data?.order?.printer_id || data?.printer_id || ''
+          if (nextStatus || nextPrinterId) {
+            await env.DB.prepare(
+              "UPDATE orders SET status = COALESCE(NULLIF(?, ''), status), printer_id = COALESCE(NULLIF(?, ''), printer_id), updated_at = CURRENT_TIMESTAMP WHERE order_id = ?"
+            )
+              .bind(nextStatus, nextPrinterId, targetOrderId)
               .run()
           }
         } catch (err) {

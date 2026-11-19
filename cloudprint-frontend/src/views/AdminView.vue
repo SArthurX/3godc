@@ -28,7 +28,6 @@ const printerFilter = ref('all')
 const searchText = ref('')
 const orders = ref([])
 const counts = ref({})
-const printer = ref(null)
 const printers = ref([])
 const defaultPrinterId = ref('')
 const selectedPrinterId = ref('')
@@ -81,7 +80,7 @@ const selectedPrinter = computed(() => {
   )
 })
 
-const selectedTelemetry = computed(() => selectedPrinter.value?.telemetry || printer.value || null)
+const selectedTelemetry = computed(() => selectedPrinter.value?.telemetry || null)
 const selectedCapabilities = computed(() => selectedPrinter.value?.capabilities || {})
 const enabledPrinters = computed(() => printers.value.filter((p) => p.enabled !== false))
 
@@ -145,7 +144,6 @@ async function fetchDashboard(silent = false) {
     identity.value = data.identity || 'admin'
     orders.value = data.orders || []
     counts.value = data.counts || {}
-    printer.value = data.printer || null
     if (Array.isArray(data.printers)) {
       printers.value = data.printers
       defaultPrinterId.value = data.default_printer_id || ''
@@ -1242,8 +1240,8 @@ onUnmounted(() => {
               <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-warm-gray">
                 <span>顧客：<strong class="text-charcoal font-medium">{{ o.customer?.name || '訪客' }}</strong>（{{ o.customer?.phone || '無電話' }}）</span>
                 <span>金額：<strong class="text-charcoal font-medium">NT$ {{ o.pricing?.total_price ?? o.pricing?.total ?? 0 }}</strong>（{{ o.pricing?.weight_g ?? '?' }}g）</span>
-                <span v-if="o.shipping?.storeName || o.shipping?.myshipOrderId">
-                  取件：{{ o.shipping?.myshipOrderId ? `賣貨便 #${o.shipping.myshipOrderId}` : `${o.shipping.storeName} (${o.shipping.storeId || ''})` }}
+                <span v-if="o.shipping?.storeName">
+                  取件：{{ o.shipping.storeName }} ({{ o.shipping.storeId || '' }})
                 </span>
                 <span class="font-mono text-[11px]">{{ o.gcode_filename || o.filename }}</span>
               </div>

@@ -23,50 +23,25 @@ import logging
 from fastapi import APIRouter, Header, HTTPException, Query, Response, WebSocket, status
 from fastapi.responses import StreamingResponse
 
-from app.services.printer.camera import camera_broadcaster
 from app.services.printer.camera_auth import (
     CAMERA_TICKET_TTL_SEC,
-    _CAMERA_TICKET_TTL_SEC,
-    _camera_tickets,
-    _consume_camera_ticket,
-    _issue_camera_ticket,
-    consume_camera_ticket,
     consume_camera_ticket_with_printer,
     is_order_on_printer,
     issue_camera_ticket,
     resolve_camera_access,
     verify_admin_auth,
-    verify_camera_access,
 )
-from app.services.printer.moonraker import PrinterTelemetry, moonraker, telemetry_broadcaster
+from app.services.printer.moonraker import PrinterTelemetry
 from app.services.printer.registry import printer_registry
 from app.services.orders.store import order_store
 from app.services.printer.dispatcher import (
     DispatchNextRequest,
     EmergencyStopRequest,
-    GCODE_NAME_RE,
-    MAX_R2_GCODE_BYTES,
-    PRINT_READY_STATES,
     PrintLocalRequest,
-    STATE_MAP,
-    _GCODE_NAME_RE,
-    _MAX_R2_GCODE_BYTES,
-    _PRINT_READY_STATES,
-    _STATE_MAP,
-    _cleanup_gcode_if_unreferenced,
-    _mask_internal_text,
-    _print_lock,
-    _resolve_or_download_gcode,
-    _telemetry_to_dict,
     build_print_queue_snapshot,
-    cleanup_gcode_if_unreferenced,
-    execute_cancel_print,
     execute_dispatch_next,
     execute_emergency_stop,
     execute_print_local,
-    mark_active_printing_orders,
-    mask_internal_text,
-    resolve_or_download_gcode,
     telemetry_to_dict,
 )
 

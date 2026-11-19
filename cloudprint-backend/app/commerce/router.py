@@ -44,9 +44,9 @@ from app.services.slicing.slicer import (
     slicer_service,
 )
 from app.services.printer.dispatcher import (
-    _GCODE_NAME_RE,
-    _cleanup_gcode_if_unreferenced,
-    _resolve_or_download_gcode,
+    GCODE_NAME_RE,
+    cleanup_gcode_if_unreferenced,
+    resolve_or_download_gcode,
 )
 
 logger = logging.getLogger(__name__)
@@ -243,13 +243,13 @@ async def check_coupon(req: ValidateCouponRequest):
 async def create_checkout(req: UnifiedCheckoutRequest):
     # 1. 檢索與驗證 G-code 檔案
     safe_name = req.gcode_filename
-    if not _GCODE_NAME_RE.fullmatch(safe_name):
+    if not GCODE_NAME_RE.fullmatch(safe_name):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="切片檔案檔名格式無效，請重新切片後再試。",
         )
 
-    target_path = await _resolve_or_download_gcode(safe_name)
+    target_path = await resolve_or_download_gcode(safe_name)
     if not target_path or not target_path.exists():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -258,7 +258,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
 
     is_safe, scan_err = scan_gcode_safety(target_path)
     if not is_safe:
-        _cleanup_gcode_if_unreferenced(safe_name)
+        cleanup_gcode_if_unreferenced(safe_name)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"G-code 安全檢查未通過: {scan_err}",
@@ -393,6 +393,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             "action": "direct",
             "provider": "none",
             "order_id": order_id,
+            "printer_id": resolved_pid,
             "access_token": access_token,
             "tracking_url": tracking_url,
             "status": "queued",
@@ -457,6 +458,7 @@ def _start_gateway_session(order_record: dict, gateway: PaymentGateway) -> dict:
         "action": session.action,
         "provider": session.provider,
         "order_id": order_id,
+        "printer_id": str(order_record.get("printer_id") or ""),
         "access_token": access_token,
         "tracking_url": tracking_url,
         "status": "pending_payment",

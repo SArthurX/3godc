@@ -186,7 +186,6 @@ class PartnerCheckoutPayload(BaseModel):
     profile_id: str = Field(default="", max_length=64)
     printer_id: str = Field(default="", max_length=32, description="目標列印機 ID（選填，優先於 profile_id / printer_tag 匹配）")
     printer_tag: str = Field(default="", max_length=32, description="目標機台標籤或驅動提示（選填，例：bambu_ams）")
-    printer_type: str = Field(default="", max_length=32, description="向下相容別名（等同 printer_tag）")
     customer: PartnerCustomer = Field(default_factory=PartnerCustomer)
     shipping: PartnerShipping = Field(default_factory=PartnerShipping)
     pricing: PartnerPricing
@@ -340,7 +339,7 @@ async def partner_checkout(
             else (str(parsed.payment.provider or "external").strip() if parsed.payment else "none")
         )
 
-        printer_hint = (parsed.printer_tag or parsed.printer_type or "").strip().lower()
+        printer_hint = (parsed.printer_tag or "").strip().lower()
         resolved_pid = printer_registry.resolve_printer_id_for_new_order(
             printer_id=parsed.printer_id,
             profile_id=parsed.profile_id.strip(),

@@ -274,6 +274,16 @@ class TestPartnerGatewayAndNonKlipperFlow(unittest.TestCase):
                     }
                 }
             )
+            rc_store.upsert_printer(
+                {
+                    "id": "ender3_main",
+                    "name": "Ender-3 Main",
+                    "driver": "moonraker",
+                    "host": "http://192.168.0.156:7125",
+                    "is_default": True,
+                },
+                is_create=True,
+            )
 
             partner_apps = json.dumps(
                 {
@@ -325,7 +335,6 @@ class TestPartnerGatewayAndNonKlipperFlow(unittest.TestCase):
                     mock.patch.object(backend_mailer, "runtime_config", rc_store),
                     mock.patch("app.services.core.runtime_config.runtime_config", rc_store),
                     mock.patch.object(settings, "admin_token", "test-admin-secret-token"),
-                    mock.patch.object(settings, "moonraker_host", "http://192.168.0.156:7125"),
                     mock.patch.object(settings, "partner_api_key", ""),
                     mock.patch.object(settings, "partner_webhook_secret", "hmac-partner-secret"),
                     mock.patch.object(settings, "partner_apps_json", partner_apps),
@@ -336,6 +345,8 @@ class TestPartnerGatewayAndNonKlipperFlow(unittest.TestCase):
                     mock.patch.object(settings, "mailer_api_key", "mailer-secret"),
                 ):
                     stack.enter_context(cm)
+                from app.services.printer.registry import printer_registry
+                printer_registry.reload()
                 client = TestClient(backend_app)
 
                 # 1. Fail-Closed 驗權檢查（未設 PARTNER_API_KEY -> 503）
@@ -553,9 +564,8 @@ class TestPartnerGatewayAndNonKlipperFlow(unittest.TestCase):
 
                     # 7. 非 Klipper 派工防護：不得派至 Ender-3 Moonraker，FIFO 亦自動跳過
                     idle_telemetry = PrinterTelemetry(state=PrinterState.STANDBY, is_connected=True)
-                    with mock.patch.object(
-                        print_dispatcher.moonraker,
-                        "get_telemetry",
+                    with mock.patch(
+                        "app.services.printer.moonraker.MoonrakerClient.get_telemetry",
                         new=mock.AsyncMock(return_value=idle_telemetry),
                     ):
                         disp_specific = client.post(
@@ -594,7 +604,7 @@ class TestPartnerGatewayAndNonKlipperFlow(unittest.TestCase):
                     timelapse_spy = mock.AsyncMock(return_value=[])
                     with (
                         mock.patch("httpx.AsyncClient.post", new=_fake_http_post),
-                        mock.patch.object(backend_mailer.moonraker, "list_timelapse_files", new=timelapse_spy),
+                        mock.patch("app.services.printer.moonraker.MoonrakerClient.list_timelapse_files", new=timelapse_spy),
                     ):
                         m_done = client.post(
                             f"/api/v1/admin/orders/{cp_order_id}/mark-status",

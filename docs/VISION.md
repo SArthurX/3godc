@@ -181,9 +181,8 @@ flowchart TD
   - **`ManualArtifactDriver` (`driver="manual"`)**：手動下載／檔案匯出履約型機台（例如 Bambu Lab A1 Mini AMS 手動期、多色或工作坊外掛機台），以一等公民身分註冊於群組並綁定專屬 `.3mf` Profile；系統不自動推檔與不輪詢 Moonraker，改由 `/admin` 下載 `.3mf` 與手動標記 `printing` / `completed`（若有加裝外接 MJPEG 鏡頭網址仍可即時觀看）。
   - **未來驅動預留**：`PrinterConfig` 已預留 `driver_options`（並自動遮罩 `access_code` 等機密鍵），日後實作 `BambuLanPrinterDriver` (FTPS + MQTT) 只需新增一個 Driver 並將機台 `driver` 切換即可，訂單與通知層零改動。
 - **`.env` 瘦身與後台熱重載 (`data/runtime_config.json`)**：
-  - 所有機台 IP (`host`)、Webcam URL、鏡頭翻轉、縮時開關、綁定 `.3mf` Profile 與標籤均透過 `/admin`「🖨️ 印表機群組管理」分頁 CRUD 並持久化寫入 `data/runtime_config.json`（權限 `0600`），儲存即熱重載連線池，免改 `.env`、免重啟容器。
-  - 首次啟動且 `runtime_config.json` 尚未有 `printers` 欄位時，若 `.env` 仍填有 `MOONRAKER_HOST` 會自動匯入為 `default_klipper` 確保零痛升級；若 `.env` 留空亦可乾淨啟動再從後台新增。
-  - **單機憑證唯寫遮罩與 SSRF 防護**：各機台可選擇「共用 `.env` 全域憑證」或「此機台獨立憑證（API Key / CF Access Service Token）」，獨立憑證採唯寫保存、API 僅回傳 `has_api_key` / `has_cf_access` 布林值永不回傳明文；所有後台輸入網址均經 `validate_printer_url()` 檢核，放行區網 IP / Tailscale / 本機 / Tunnel HTTPS，阻擋雲端 Metadata (`169.254.0.0/16`)、link-local、`file://` 與內嵌帳密。
+  - 所有機台 IP (`host`)、Webcam URL、鏡頭翻轉、縮時開關、綁定 `.3mf` Profile 與標籤均透過 `/admin`「🖨️ 印表機群組管理」分頁 CRUD 並持久化寫入 `data/runtime_config.json`（權限 `0600`），儲存即熱重載連線池，完全不依賴 `.env` 機台位址參數，免改 `.env`、免重啟容器。
+  - **單機憑證唯寫遮罩與 SSRF 防護**：各機台可選擇「共用 `.env` 全域認證（`MOONRAKER_API_KEY` / `CF_ACCESS_*`）」或「此機台獨立憑證」，獨立憑證採唯寫保存、API 僅回傳 `has_api_key` / `has_cf_access` 布林值永不回傳明文；所有後台輸入網址均經 `validate_printer_url()` 檢核，放行區網 IP / Tailscale / 本機 / Tunnel HTTPS，阻擋雲端 Metadata (`169.254.0.0/16`)、link-local、`file://` 與內嵌帳密。
 - **`printer_id` 單一事實來源與手動改派**：每筆訂單透過 `PrinterRegistry.resolve_for_order()` 依 `printer_id` → 綁定 `profile_id` → 標籤 `printer_tag` → 預設機台 正向解析負責機台；若訂單指定了尚未註冊的機台代號則 Fail-Safe 回傳 `None`，絕不誤派至其他機台。後台支援依機台篩選與對未開印訂單手動改派機台 (`POST /api/v1/admin/orders/{id}/assign-printer`)，為後續自動派單排程奠定基礎。
 
 ```mermaid

@@ -267,19 +267,12 @@ async def admin_list_orders(
 
     fleet = await _build_fleet_status_list(all_orders)
     default_pid = printer_registry.get_default_id()
-    default_entry = next((p for p in fleet if p["id"] == default_pid), fleet[0] if fleet else None)
-    printer_info = (
-        default_entry["telemetry"]
-        if default_entry
-        else telemetry_to_dict(PrinterTelemetry(error_message="尚未新增列印機"))
-    )
 
     return {
         "success": True,
         "identity": identity,
         "counts": counts,
         "orders": filtered,
-        "printer": printer_info,
         "printers": fleet,
         "default_printer_id": default_pid,
     }
@@ -1145,7 +1138,7 @@ def _build_admin_config_response(identity: str) -> dict:
             "public_frontend_url": settings.public_frontend_url,
             "public_backend_url": settings.public_backend_url,
             "r2_public_domain": settings.r2_public_domain,
-            "moonraker_configured": has_moonraker or bool(settings.moonraker_host),
+            "moonraker_configured": has_moonraker,
             "printers_count": len(fleet_drivers),
             "mailer_configured": bool(settings.mailer_url),
             "timelapse_enabled": settings.timelapse_enabled,
