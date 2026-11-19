@@ -56,6 +56,12 @@
    * `GET /api/v1/admin/slicer/profiles`（或 `GET /api/v1/slicer/profiles`）：列出所有已安裝 `.3mf` 設定檔完整材質規格與當前 `active_profile_id`。
    * `POST /api/v1/admin/slicer/profiles/{profile_id}/activate`：管理員於 `/admin` 後台一鍵切換啟用的 `.3mf` 設定檔，自動寫入 `runtime_config.json` 與 `active.json`；前台首頁、報價卡與 Cloudflare Worker 透過 `GET /api/v1/site-config` 即時同步最新 `profile_id`、`config_hash`、線材材質、色票與成型尺寸。
 
+### 1.4 多色 `.3mf` 保留切片 (`preserve_3mf`) 與多槽耗材解析
+針對由外部服務或專業工具匯出、已內含塗色分區／多物件結構的多色 `.3mf` 模型，雲端切片微服務 ([`orca/main.py`](../cloudprint-backend/orca/main.py)) 支援 `preserve_3mf=true` 模式：
+1. **ZIP 安全結構驗證 (`_validate_safe_3mf_zip`)**：檢查 ZIP Magic Bytes、條目數上限、阻擋路徑穿越（Zip Slip）與符號連結 (`S_ISLNK`)、限制解壓總量（100 MB）、確認含 `.model` 幾何檔，並嚴格拒絕夾帶 `post_process` 後處理腳本的惡意 `.3mf`。
+2. **保留原始排版與塗色**：不拆成 Binary STL，直接以原始 `.3mf` 送入 OrcaSlicer、略過 `--arrange 1`（保留多色物件相對座標）、附加 `--allow-newer-file` 參數。
+3. **32 KB 尾端與多槽克重解析**：[`gcode_metadata.py`](../cloudprint-backend/app/services/slicing/gcode_metadata.py) 與 `orca/main.py` 將 G-code 尾端讀取緩衝擴增至 32 KB，優先解析 `; total filament used [g]` 並相容多槽逗號分隔數值加總，於 `SliceResponse` 回傳各槽重量陣列 `per_slot_weights_g`。
+
 ---
 
 ## 二、擺放策略（右上角下拉選單）
@@ -137,7 +143,9 @@ job_id = hashlib.sha256(
 
 | 儲存層 | 存放內容 | 核心職責與存在意義 |
 | :--- | :--- | :--- |
-| **主後端 `data/orders.json`**<br>*(權威狀態源 Master)* | 完整訂單結構、`access_token`、狀態 (`pending_payment`/`queued`/`printing`/`completed`/`payment_failed`/`cancelled`)、訂單 SSE 訂閱者 | 1. **金流 Webhook 核對與排隊狀態升級**（付款確認後才進入 `queued`）<br>2. **FIFO 佇列派工 (`dispatch-next` / `/admin/printer/dispatch`)** 讀取來源<br>3. **Moonraker 完工每 5 秒自動同步 (`_order_status_sync`)** 與狀態即時 SSE 推播來源<br>4. **攝影機權限 (`verify_camera_access`)** 與 **優惠碼防重複核銷** 即時檢核<br>5. 讓後端在 **本機開發 / RPi / OCI** 皆能不依賴外部資料庫 100% 獨立運作 |
+| **主後端 `data/orders.json`**<br>*(權威狀態源 Master)* | 完整訂單結構、`access_token`、`printer_id`、狀態 (`pending_payment`/`queued`/`printing`/`completed`/`payment_failed`/`cancelled`)、訂單 SSE 訂閱者 | 1. **金流 Webhook 核對與排隊狀態升級**（付款確認後才進入 `queued`）<br>2. **多機台能力導向派工 (`dispatch-next` / `/admin/printer/dispatch`)** 依 `printer_id` 讀取來源<br>3. **多機台每 5 秒自動遙測同步 (`_order_status_sync`)** 與狀態即時 SSE 推播來源<br>4. **攝影機權限 (`resolve_camera_access`)** 與 **優惠碼防重複核銷** 即時檢核<br>5. 讓後端在 **本機開發 / RPi / OCI** 皆能不依賴外部資料庫 100% 獨立運作 |
+| **主後端 `data/runtime_config.json`**<br>*(營運與多機台設定，`0600`)* | 計價公式、金流/物流開關、優惠碼、公告、**已註冊列印機群組 (`printers`)** 與單機唯寫認證憑證 | 1. 取代膨脹的 `.env` 機台參數，由 `/admin` 動態 CRUD 與熱重載<br>2. Atomic Rename 寫入並套用 `0600` 檔案權限，跨 OCI 部署不遺失<br>3. API 輸出自動遮罩所有單機機密鍵（`has_api_key` / `has_cf_access` / `has_driver_secret`） |
+| **主後端 `data/fulfillment/`**<br>*(多色專案履約資產)* | 隨單附掛之原始多色工程檔 `{order_id}.3mf` | 1. 供手動履約型機台（如多色 AMS）於 `/admin` 經 Bearer 認證安全下載<br>2. 訂單逾時 24 小時自動取消或管理員刪單時同步自動清理，防磁碟堆積 |
 | **Cloudflare D1 (`env.DB`)**<br>*(邊緣快取、限流與備援 Replica)* | `slice_cache`（切片快取）、`slice_rate_limits`（IP 配額）與 `orders`（訂單副本） | 1. 切片試算命中時於 Cloudflare 邊緣 **0ms 直接回傳報價**，並持久化記錄邊緣限流配額<br>2. `worker/proxy.js` 於結帳、調度開印、管理員放行/取消/刪除時同步寫入/更新 D1 副本；`worker/orders.js` 於向後端查詢訂單成功取得最新狀態時，亦透過 `ctx.waitUntil`（`runBackground`）背景更新 D1 `orders.status`，彌補綠界 Webhook 直達 OCI 後端未經 Worker 造成的狀態落差；當主後端離線時提供 **高可用查單降級備援**<br>3. **不設公開 URL**：僅由 Cloudflare Worker 透過內部 Binding (`env.DB`) 存取，OCI 後端不直接連 D1，亦避免顧客資料外洩風險 |
 | **Cloudflare R2 (`env.R2_STORAGE`)**<br>*(大檔案物件倉庫)* | `models/{hash}.stl`（或 `.3mf`）與 `gcodes/{job_id}.gcode` | 1. 前端 3D 預覽直接由 Worker 從 R2 邊緣串流直出（後端頻寬消耗 = 0）<br>2. **需設 `R2_PUBLIC_DOMAIN`**：因為 OCI 後端運行在 Worker 外部、拿不到 `env.R2_STORAGE` binding，開印派工與後端查快取時必須透過 `${R2_PUBLIC_DOMAIN}/gcodes/{job_id}.gcode` HTTP 下載檔案（上限 100MB） |
 
@@ -160,20 +168,26 @@ job_id = hashlib.sha256(
    * 後端直接以 UTF-8 `urllib.parse.parse_qsl` 解析 `application/x-www-form-urlencoded` 表單（避免 Starlette 預設 `latin-1` 誤解碼綠界未帶 charset 之中文 `RtnMsg` 導致 `CheckMacValue` 驗章失敗）。
    * 嚴格驗證 SHA256 `CheckMacValue`（`secrets.compare_digest`），並於正式環境 (`ecpay_test_mode=False`) 忽略 `SimulatePaid=1`。若回呼缺少 `CustomField1`，會以 `MerchantTradeNo`／`trade_attempts` 反查對應訂單。
    * 共用函式 `apply_verified_payment_result()` 會核對實付金額 `TradeAmt >= expected_total`（不足時回 `400 "0|Amount Mismatch"` 拒絕入隊）、保障已付款重覆回調之冪等性，並隔離**舊嘗試單號**（當顧客已呼叫 `/repay` 產生新 `merchant_trade_no` 時，舊單號遲到的失敗通知不會將訂單覆蓋為失敗）；最終付款成功（`RtnCode=1`）升級為 `queued` 並推播給前端 SSE，失敗則標記 `payment_failed`。
-5. **工坊管理後台 (`/admin`)、主動對帳、溫和列印控制與全時攝影機**：
-   * 管理員透過 `ADMIN_TOKEN` 或 Cloudflare Zero Trust Access 進入 `/admin` (`AdminView.vue`)，可依狀態篩選訂單、執行手動放行 (`approve`)、取消 (`cancel`)、刪除 (`delete`)、切換啟用 `.3mf` 設定檔、調整計價公式／免運門檻／優惠碼／商店公告，以及隨時開啟即時攝影機彈窗 (`AdminCameraModal.vue`) 全時監看。
-   * **綠界主動對帳補單 (`POST /api/v1/admin/orders/{order_id}/sync-payment`)**：針對 `pending_payment`／`payment_failed` 之綠界訂單，後台卡片提供「**↻ 查詢綠界狀態**」按鈕，明確由管理員觸發呼叫綠界 `QueryTradeInfo/V5`（含 `TimeStamp` 與 `CheckMacValue` 雙向驗章），查詢最近嘗試之 `trade_attempts` 並經 `apply_verified_payment_result()` 同步補單（刻意不放進背景自動輪詢，避免觸發綠界端頻率限制導致 HTTP 403 封鎖）。
-   * **調度開印 (`POST /api/v1/admin/printer/dispatch`)**：開印前在 `_print_lock` 互斥鎖內比對訂單的 `profile_id`/`config_hash` 與機台當前設定檔是否一致、再次掃描 G-code 安全性，再經 `MoonrakerClient` 上傳啟動列印。
-   * **分級機台控制 (`/api/v1/admin/printer/*`)**：支援 `/pause`（Klipper `PAUSE` 暫停，不重啟韌體）、`/resume`（`RESUME` 續印）、`/cancel`（`CANCEL_PRINT` 溫和終止並退料降溫，正在列印的訂單標記為 `stopped`）、`/emergency-stop`（`M112` 硬體急停）與 `/firmware-restart`（`FIRMWARE_RESTART` 解除 `M112` 鎖死狀態）。
-6. **即時遙測與狀態同步 (SSE)**：
-   * `_order_status_sync()` 每 5 秒向 Moonraker 查詢遙測，廣播至 `/api/v1/printer/telemetry/stream`（上限 50 條並行 SSE），並在偵測到作品完工/失敗後自動更新訂單狀態並清理不再被佇列引用的 G-code。
+5. **工坊管理後台 (`/admin`)、多印表機能力導向調度與全時攝影機**：
+   * 管理員透過 `ADMIN_TOKEN` 或 Cloudflare Zero Trust Access 進入 `/admin` (`AdminView.vue`)，設有四大分頁：**訂單與佇列調度**、**印表機群組管理 (`AdminPrintersTab.vue`)**、**3MF 設定檔與材質**、**計價・金流・系統設定**。
+   * **多機台群組管理 (`/api/v1/admin/printers/*`)**：管理員可直接於前端新增／編輯／停用／測試連線／移除多台列印機（支援 `moonraker` 自動化與 `manual` 手動履約驅動），綁定各自負責的 `.3mf` Profile，無須編輯 `.env` 或重啟容器；頂部控制列可即時切換目標機台並依該機台 `capabilities` 動態渲染控制按鈕。
+   * **訂單機台指派與手動履約**：每筆訂單透過 `PrinterRegistry.resolve_for_order()` 正向解析對應機台。管理員可依機台篩選訂單、對尚未開印訂單改派機台 (`POST /api/v1/admin/orders/{id}/assign-printer`)；對於 `supports_manual_status=true` 之手動履約機台，後台提供 Bearer 驗證 `.3mf` 下載 (`GET /artifact-3mf`) 與「標記列印中／標記已完工」(`POST /mark-status`)，完工同樣觸發多品牌完工信與 Partner 狀態回呼。
+   * **綠界主動對帳補單 (`POST /api/v1/admin/orders/{order_id}/sync-payment`)**：針對 `pending_payment`／`payment_failed` 之綠界訂單，由管理員按需觸發呼叫綠界 `QueryTradeInfo/V5`（含 `TimeStamp` 與 `CheckMacValue` 雙向驗章），查詢最近嘗試之 `trade_attempts` 並經 `apply_verified_payment_result()` 同步補單。
+   * **多機台調度開印 (`POST /api/v1/admin/printer/dispatch`)**：每台機台擁有獨立的 `asyncio.Lock` 派工鎖；FIFO 模式僅抓取歸屬該 `printer_id` 之 `queued` 訂單；若目標機台 `supports_remote_dispatch=false` 或訂單指派了未註冊機台，統一回傳 `409 Conflict`；確認 `.3mf` 相容性與 G-code 安全掃描後呼叫 `driver.dispatch_artifact()` 開印。
+   * **分級機台控制 (`/api/v1/admin/printer/*`，皆支援指定 `printer_id`)**：支援 `/pause`、`/resume`、`/cancel`、`/emergency-stop` 與 `/firmware-restart`，並嚴格以 `printer_id` 隔離影響範圍——對 A 機觸發取消或 `M112` 急停絕不會波及 B 機或手動機台正在印製的訂單。
+6. **多機台即時遙測與狀態同步 (SSE)**：
+   * `_order_status_sync()` 每 5 秒巡迴 `printer_registry.list_printers()` 中所有 `supports_telemetry=true` 的機台，推播至各自專屬的 `TelemetryBroadcaster`（`/api/v1/printer/telemetry/stream?printer_id=...`），僅同步歸屬該機台的 `printing` 訂單，完工／失敗後同步觸發通知信、Partner 回呼並清理機台端不再被引用的 G-code。
 7. **非同步 Email 通知與縮時攝影交付 (`notifications/mailer.py` → `cloudprint-mailer`)**：
-   * **訂單確認信（進入 `queued` 時觸發）**：免金流下單 (`POST /api/v1/commerce/checkout`)、綠界付款驗章入隊 (`apply_verified_payment_result`)、管理員放行 (`POST /api/v1/admin/orders/{id}/approve`) 與直印排隊 (`execute_print_local`) 皆透過 `schedule_order_confirmed_email()` 非同步呼叫 `POST {MAILER_URL}/send/order-confirmed`，隨信附上含 `#token=` 的專屬追蹤連結、金額與 7-11 取件門市資訊；並透過訂單 `notifications` 欄位＋記憶體 `_inflight` 集合確保每筆訂單同一事件僅寄送一次（冪等）。
-   * **列印完工與縮時攝影通知（進入 `completed` 時觸發）**：當 `_order_status_sync()` 或 `orders.py` 查詢同步將訂單由 `printing` 轉為 `completed` 時，由 `schedule_order_completed_email()` 於背景執行：
-     1. 輪詢 Moonraker `GET /server/files/list?root=timelapse`（上限 `TIMELAPSE_WAIT_TIMEOUT_SEC`，預設 90 秒）；優先以該訂單專屬 12 碼 `gcode_stem` 精準匹配 `.mp4`（不受樹莓派時鐘偏差影響），其次才退回比對完工時間前後之最新 `.mp4`；並待連續兩次輪詢檔案大小穩定後才開始下載，避免抓到轉檔未完成的半成品。若印表機未啟用 `timelapse` root（Moonraker 回傳 `400/404`），立即停止輪詢並直接寄送純文字／HTML 完工信。
-     2. 以串流方式下載 `.mp4` 至主後端暫存目錄並透過 `multipart/form-data` 送至 `POST {MAILER_URL}/send/order-completed`，離開 `TemporaryDirectory` 後立即刪除主後端暫存檔。
-     3. `cloudprint-mailer` 收到後檢查大小：若超過 `MAILER_MAX_ATTACHMENT_MB`（預設 8 MB），以內建 `ffmpeg` 自動執行兩階段壓縮（1280p → 854p H.264 `+faststart`）並附檔寄出；無論成功或略過，均於 `finally` 立即清除 `/tmp/mailer_jobs/<job_id>` 暫存目錄，不額外佔用 R2 或本機磁碟。若主後端啟用 `TIMELAPSE_DELETE_AFTER_SEND=true`，確認附檔寄出成功後亦會順手呼叫 Moonraker 刪除機台端原縮時檔。
-   * **未設定安全降級與手動補寄**：未設定 `MAILER_URL` 時靜默略過不影響下單與列印；管理員可透過 `POST /api/v1/admin/notifications/test` 測試連線，或以 `POST /api/v1/admin/orders/{order_id}/resend-email` 手動強制補寄。
+   * **多品牌確認信（進入 `queued` 時觸發）**：依訂單優先套用 `brand_name`、`external_order_id` 與 `tracking_url`（主站訂單自動帶入 `/order/{id}#token=`），透過 `schedule_order_confirmed_email()` 非同步呼叫 `POST {MAILER_URL}/send/order-confirmed` 並以 `notifications` 欄位＋ `_inflight` 集合保證冪等。
+   * **能力導向縮時攝影與完工通知（進入 `completed` 時觸發）**：`send_order_completed_email()` 透過 `printer_registry.resolve_for_order(order)` 取得對應驅動，**僅在 `driver.capabilities.supports_timelapse=true` 時**才透過該機台驅動輪詢 `list_timelapse_files()`（上限 `TIMELAPSE_WAIT_TIMEOUT_SEC`，優先比對 12 碼 `gcode_stem` 並等待大小穩定）、串流下載至暫存送給 `cloudprint-mailer` 壓縮附檔寄出；不支援縮時的機台直接跳過輪詢並立即寄送完工信。
+
+### 5.3 外部品牌 Partner 內部整合流程 (`/api/v1/internal/partner/*`)
+
+同機 Docker 內網 (`cloudprint-edge`) 的外部品牌後端可直接串接 CloudPrint 作為統一金流／物流／履約後台（公網層已被 Worker `worker.js` 直接 `404` 封鎖）：
+
+1. **7-11 電子地圖選店 (`POST /api/v1/internal/partner/logistics/map`)**：傳入已註冊之 `app_id`，後端簽發 12 碼 hex `ExtraData` Session（綁定該品牌白名單 `allowed_origin` 與 `fallback_checkout_url`，TTL 2 小時）；顧客選完門市後 `/logistics/map/callback` 精準對原品牌網域執行 `window.opener.postMessage`。
+2. **冪等建單與收銀台 (`POST /api/v1/internal/partner/checkout`)**：以 `multipart/form-data` 提交 `payload` JSON 與選填 `gcode_file` / `source_3mf`；驗證 `tracking_url` 網域須符合白名單 `allowed_origin` 防範開放重導向；以 `(source_app, external_order_id)` 確保冪等；依 `printer_id` / `profile_id` / `printer_tag` 自動歸屬機台，並支援跳轉綠界收銀台（`ClientBackURL` 直指外部品牌追蹤頁）或 `skip_payment=true` 直接入隊。
+3. **重付、查單與 HMAC 狀態回呼**：支援 `POST /orders/{id}/repay` 重開收銀台與 `GET /orders/{id}` 查詢單一權威狀態；付款入帳或後台變更訂單狀態時，若白名單設有 `callback_url`，自動非同步發送附帶 `X-Partner-Timestamp` 與 `X-Partner-Signature` (`sha256=<HMAC-SHA256>`) 的狀態事件（失敗自動重試 3 次）。
 
 ---
 
@@ -183,12 +197,13 @@ job_id = hashlib.sha256(
 
 | 端點類型 | 防護機制 |
 |---|---|
-| 狀態變更端點 (POST/PUT/DELETE) | 強制 `X-CloudPrint-Client: 1` 自訂標頭（金流/地圖外部 Webhook 除外），跨站請求觸發 CORS preflight 被白名單攔截 |
-| 管理後台端點 (`/api/v1/admin/*`) | `require_admin` 雙軌驗證：`Authorization: Bearer <ADMIN_TOKEN>` 或 Cloudflare Zero Trust Access JWT (`Cf-Access-Jwt-Assertion` + AUD + 選填 Email 白名單) |
+| 狀態變更端點 (POST/PUT/DELETE) | 強制 `X-CloudPrint-Client: 1` 自訂標頭（金流/地圖外部 Webhook 與 `/api/v1/internal/*` 除外），跨站請求觸發 CORS preflight 被白名單攔截 |
+| 管理後台端點 (`/api/v1/admin/*`) | `require_admin` 雙軌驗證：`Authorization: Bearer <ADMIN_TOKEN>` 或 Cloudflare Zero Trust Access JWT；機台網址輸入強制通過 SSRF 檢查 (`validate_printer_url`) |
+| Partner 內網整合端點 (`/api/v1/internal/partner/*`) | Cloudflare Worker 邊緣對公網直接回 `404`；內網須通過 `Authorization: Bearer <PARTNER_API_KEY>`（Fail-Closed `503`）與 `PARTNER_APPS_JSON` 白名單驗證，並檢查 `tracking_url` 網域防開放重導向 |
 | 列印機管理端點（開印、佇列、`slicer/profiles`）| `Authorization: Bearer <ADMIN_TOKEN>`；當金流已啟用時 `print-local` 拒絕公開訪客 (`403`) |
-| 攝影機與訂單急停端點 | 管理員 `ADMIN_TOKEN`，或正於機台列印中之訂單 `X-Order-Token`（`is_order_on_printer()` 嚴格核對檔名與列印狀態，攝影機另開放完工 30 分鐘內） |
+| 攝影機與訂單急停端點 | 管理員 `ADMIN_TOKEN`，或正於對應機台列印中之訂單 `X-Order-Token`（`is_order_on_printer()` 核對檔名與列印狀態，攝影機另開放完工 30 分鐘內；一次性 ticket 精準綁定 `printer_id`） |
 | 訂單查詢與即時流 (`/orders/*`) | 192-bit `access_token` (`X-Order-Token`) 或 ≥8 碼電話驗證 (`POST /lookup`)，統一 `404` 防枚舉且個資脫敏回傳 |
-| 金流與電子地圖回呼 (`/commerce/webhook/*` 等) | SHA256 `CheckMacValue` 常數時間驗證、`TradeAmt` 實付金額比對、正式模式阻擋 `SimulatePaid=1`、UTF-8 嚴格表單解析與 HTML/JS 逃脫輸出 |
+| 金流與電子地圖回呼 (`/commerce/webhook/*` 等) | SHA256 `CheckMacValue` 常數時間驗證、`TradeAmt` 實付金額比對、正式模式阻擋 `SimulatePaid=1`、UTF-8 嚴格表單解析、`ExtraData` Session 精準 `targetOrigin` 與 HTML/JS 逃脫輸出 |
 
 ### 6.2 CORS 策略
 - `allow_origins` 限制為環境變數白名單（`cloudprint.quantumiceball.com`、`quantumiceball.com`、`api.quantumiceball.com`、`localhost:5173` 等）
@@ -200,7 +215,7 @@ job_id = hashlib.sha256(
 - 3MF 解壓炸彈防護（總容量與單檔上限）
 
 ### 6.4 G-code 安全掃描
-- 掃描危險指令（M112 等）與指令白名單
+- 採用「**危險指令黑名單 + 物理溫限保護**」（相容 Bambu AMS `T0`–`T3` 換料與各機型擴充巨集，同時嚴格阻擋 `M112`、`M500`–`M503`、`M997`、`M999`、`G30` 等危險／韌體改寫指令）
 - 噴嘴溫度 ≤ 300°C、熱床 ≤ 115°C 限制
 - 支援行號前綴、緊湊語法正則捕獲
 
@@ -212,7 +227,8 @@ job_id = hashlib.sha256(
 - Webhook HMAC-SHA256 簽章驗證
 - 容器 Port 僅綁定 `127.0.0.1`（Prod 後端 `:8000`、Orca `:8001`、Dev 後端 `:18000`），對外流量一律經 Cloudflare Tunnel
 - 正式環境關閉 `/docs` 與 `/openapi.json`
-- Cloudflare Workers（`main` 與 `develop`）皆設 `workers_dev: false` 與 `preview_urls: false`，強制僅能透過自訂網域存取；`develop` 環境額外透過 `worker.js` 注入 `X-Robots-Tag: noindex, nofollow, noarchive` 防止搜尋引擎收錄測試站
+- Cloudflare Workers（`main` 與 `develop`）皆設 `workers_dev: false` 與 `preview_urls: false`，強制僅能透過自訂網域存取；`worker.js` 於邊緣層一律對 `/api/v1/internal/*` 與 `/api/v1/commerce/internal/*` 回傳 `404`，`develop` 環境另注入 `X-Robots-Tag: noindex, nofollow, noarchive` 防止搜尋引擎收錄測試站
+- `deploy-oci.yml` 自動建立並授權 `data/fulfillment` 目錄 (`10001:10001`) 及檢查 `cloudprint-mailer` 容器健康狀態
 - sudoers 與 systemd unit 採最小權限分離
 
 ### 6.7 安全項目追蹤狀態

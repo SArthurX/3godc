@@ -14,35 +14,32 @@
 ```
 cloudprint-backend/
 ├── app/
-│   ├── main.py              ✅ FastAPI 入口、CORS 白名單、安全標頭中間件、24h 過期單清理排程
-│   ├── config.py            ✅ Pydantic Settings（含 ORCA_*、CF_ACCESS_*、PUBLIC_*_URL、PAYMENT/LOGISTICS）
+│   ├── main.py              ✅ FastAPI 入口、CORS 白名單、安全標頭中間件、多機台 5 秒遙測同步與 24h 清理排程
+│   ├── config.py            ✅ Pydantic Settings（含 ORCA_*、CF_ACCESS_*、MAILER_*、PARTNER_*、選填 MOONRAKER_*）
 │   ├── api/v1/
-│   │   ├── router.py        ✅ API 路由聚合器（含 /admin、/commerce）
-│   │   ├── admin.py         ✅ 後台訂單放行/取消/刪除、開印調度、急停與配置檢視 (/api/v1/admin/*)
+│   │   ├── router.py        ✅ API 路由聚合器（含 /admin、/commerce、/internal/partner）
+│   │   ├── admin.py         ✅ 後台訂單管理/改派/.3mf 下載、多印表機群組 CRUD、分級控制與設定 (/api/v1/admin/*)
+│   │   ├── partner.py       ✅ 外部品牌 Partner 內網整合閘道 (/api/v1/internal/partner/*)
 │   │   ├── slice.py         ✅ 切片試算 + .3mf 設定檔唯讀清單 API + G-code 下載
-│   │   ├── printer.py       ✅ 遙測、SSE、攝影機票券/快照、調度開印、急停（含金流開啟時防護）
+│   │   ├── printer.py       ✅ 多機台遙測、SSE、攝影機票券/快照、調度開印、急停（皆支援 printer_id）
 │   │   ├── printables.py    ✅ Printables 匯入
-│   │   └── orders.py        ✅ 訂單查詢（access_token / ≥8 碼電話）與單筆訂單即時 SSE (/stream)
+│   │   └── orders.py        ✅ 訂單查詢（access_token / ≥8 碼電話、依對應機台遙測同步）與即時 SSE (/stream)
 │   ├── commerce/
 │   │   ├── base.py          ✅ 金流／物流供應商抽象介面 (PaymentGateway / LogisticsGateway)
-│   │   ├── router.py        ✅ 統一結帳 (/checkout)、Webhook 驗章、7-11 電子地圖選店與回呼
+│   │   ├── router.py        ✅ 統一結帳 (/checkout)、Webhook 驗章、7-11 ExtraData 跨網域選店與 Partner HMAC 回呼
 │   │   └── providers/
 │   │       └── ecpay.py     ✅ 綠界 AioCheckOut V5 (CheckMacValue SHA256) 與 7-11 C2C 電子地圖實作
 │   ├── services/
-│   │   ├── admin_auth.py    ✅ 管理員雙軌認證（ADMIN_TOKEN Bearer + Cloudflare Zero Trust JWT）
-│   │   ├── slicer.py        ✅ ProfileManager (.3mf 解析與嚴格校驗) + OrcaSlicer CLI + 雙層快取
-│   │   ├── printables.py    ✅ Printables GraphQL 客戶端
-│   │   ├── stl_utils.py     ✅ STL 外框尺寸解析
-│   │   ├── moonraker.py     ✅ MoonrakerClient（支援 X-Api-Key 與 CF Zero Trust Service Token）
-│   │   ├── orders.py        ✅ LocalOrderStore（access_token、防覆寫、SSE 狀態推播訂閲）
-│   │   ├── coupons.py       ✅ 伺服器端優惠碼核銷
-│   │   ├── gcode_utils.py   ✅ G-code 安全掃描器（指令白名單與溫度限制）
+│   │   ├── core/            ✅ admin_auth.py（雙軌認證）、runtime_config.py（動態設定＋多機台群組與唯寫遮罩持久化）
+│   │   ├── orders/          ✅ store.py（LocalOrderStore + data/fulfillment/ + 外部單號查找）、coupons.py
+│   │   ├── slicing/         ✅ slicer.py、profiles.py、gcode_metadata.py（32KB 多槽克重）、gcode_utils.py（黑名單＋溫限）
+│   │   ├── printer/         ✅ base.py、drivers.py、registry.py、moonraker.py、camera.py、camera_auth.py、dispatcher.py
 │   │   └── notifications/
-│   │       └── mailer.py    ✅ 冪等訂單確認信、moonraker-timelapse 輪詢抓取與郵件微服務派送
+│   │       └── mailer.py    ✅ 冪等多品牌確認信、能力導向縮時抓取與郵件微服務派送
 │   └── schemas/
 │       └── slice.py         ✅ Pydantic models
 ├── orca/
-│   ├── main.py              ✅ 雲端無頭切片微服務（僅載入容器內建受信任 .3mf 設定檔）
+│   ├── main.py              ✅ 雲端無頭切片微服務（支援 preserve_3mf 多色 .3mf 保留切片、ZIP 安全檢核與多槽克重）
 │   ├── Dockerfile           ✅ 自動偵測 x86_64 / ARM64 (aarch64) 封裝 OrcaSlicer AppImage + profiles/
 │   └── profiles/
 │       ├── active.json      ✅ 明確指定預設啟用之 .3mf 設定檔 ID
@@ -87,7 +84,12 @@ cloudprint-frontend/src/
 │   ├── StoreSelector.vue       ✅ 7-11 門市選擇（支援綠界 C2C 電子地圖彈窗與 Mock 降級）
 │   ├── OrderTimeline.vue       ✅ 訂單進度時間軸
 │   ├── PrinterStatus.vue       ✅ 溫度儀表
-│   └── LiveStream.vue          ✅ WebSocket 攝影機串流（60s Ticket 驗證）
+│   ├── LiveStream.vue          ✅ WebSocket 攝影機串流（綁定 printer_id 之 60s Ticket 驗證）
+│   └── admin/
+│       ├── AdminPrintersTab.vue ✅ 多印表機群組 CRUD、連線測試、唯寫憑證與 .3mf Profile 綁定
+│       ├── AdminProfilesTab.vue ✅ .3mf 切片設定檔上傳、規格預覽與熱切換
+│       ├── AdminSettingsTab.vue ✅ 動態計價、金流／物流開關、優惠碼與站點設定
+│       └── AdminCameraModal.vue ✅ 多機台全時段懸浮攝影機與能力導向控制窗
 │
 ├── utils/
 │   └── paymentForm.js          ✅ 共用金流 POST 表單同頁跳轉 (_self) 與訂單權杖保存
@@ -96,7 +98,7 @@ cloudprint-frontend/src/
     ├── HomeView.vue            ✅ 首頁（預覽分頁 + 切片自動切換）
     ├── CheckoutView.vue        ✅ 結帳頁（統一 /commerce/checkout + 綠界同頁跳轉 + 優惠碼）
     ├── OrderView.vue           ✅ 訂單追蹤（待機確認、重新付款 /repay + 訂單 SSE/輪詢 + 攝影機）
-    └── AdminView.vue           ✅ 工坊管理控制台（/admin 雙軌認證、訂單審核、綠界對帳與開印急停）
+    └── AdminView.vue           ✅ 工坊管理控制台（/admin 多機台切換、訂單改派、.3mf 下載與手動履約）
 ```
 
 ### ⏳ 待完成與進階功能
@@ -106,10 +108,11 @@ cloudprint-frontend/src/
 - [x] 綠界 ECPay 金流整合（AioCheckOut V5、SHA256 CheckMacValue 與實付金額驗證）
 - [x] 綠界 C2C 7-11 電子地圖門市選取整合（尚待擴充完工自動開立託運單）
 - [x] 後台管理 Admin Panel（`/admin` + `/api/v1/admin/*` + 雙軌認證）
+- [x] Resend / SMTP / Mock 獨立郵件與縮時壓縮通知微服務 (`cloudprint-mailer`)
+- [x] 多印表機驅動抽象層 (`PrinterDriver` / `PrinterRegistry`)、後台動態機台群組管理 (`runtime_config.json`) 與外部品牌 Partner 整合閘道
 - [ ] 正式資料庫（PostgreSQL + Alembic）
 - [ ] 綠界 C2C 自動開立物流託運單／寄件代碼
-- [ ] Resend 郵件通知
-- [ ] 多機台農場調度
+- [ ] 智慧自動派單排程演算法與 `BambuLanPrinterDriver` (FTPS + MQTT)
 
 ---
 
@@ -435,6 +438,25 @@ cloudprint-frontend/src/
   - 訂單進入 `completed`（[`main.py`](../cloudprint-backend/app/main.py) 與 [`orders.py`](../cloudprint-backend/app/api/v1/orders.py)）時於背景輪詢等待 `moonraker-timelapse` 轉檔完成並確認檔案大小穩定後串流下載、呼叫 `cloudprint-mailer` 壓縮夾帶寄出並立刻清除暫存；若印表機未裝外掛或逾時則降級照常寄出完工信。
 - [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) 新增 `POST /api/v1/admin/notifications/test` 與 `POST /api/v1/admin/orders/{order_id}/resend-email`；[`store.py`](../cloudprint-backend/app/services/orders/store.py) 公開脫敏移除 `notifications`；[`AdminSettingsTab.vue`](../cloudprint-frontend/src/components/admin/AdminSettingsTab.vue) 顯示 Email 微服務連線狀態。
 - **自動化測試與建置驗證**：新增 [`tests/test_mailer.py`](../cloudprint-backend/tests/test_mailer.py)，執行 `tests/test_smoke.py` + `tests/test_mailer.py` 全部 22 項測試通過（`Ran 22 tests in 0.275s OK`），前端 `npm run build` 建置成功。
+
+---
+
+## 十三、多色 `.3mf` 切片、多印表機驅動抽象、`.env` 瘦身與 Partner 內部整合介面（2026-11-19）
+
+### 1. 多色 `.3mf` 保留切片與寬容 G-code 安全掃描 (`d37d145`)
+- [`orca/main.py`](../cloudprint-backend/orca/main.py)：新增 `preserve_3mf` 參數（保留原始 `.3mf` 塗色與多物件相對座標、略過 `--arrange 1`、附加 `--allow-newer-file`），新增 `_validate_safe_3mf_zip()` 防 Zip Slip / symlink / 超限 / `post_process` 腳本注入，並於 `SliceResponse` 回傳各槽耗材克重 `per_slot_weights_g`。
+- [`gcode_metadata.py`](../cloudprint-backend/app/services/slicing/gcode_metadata.py)：尾端讀取緩衝自 5 KB 擴充至 32 KB，優先解析 `total filament used [g]` 並支援逗號分隔多槽耗材加總。
+- [`gcode_utils.py`](../cloudprint-backend/app/services/slicing/gcode_utils.py)：改採「危險指令黑名單 + 物理溫限（噴頭 300°C / 熱床 115°C）」，相容多色 AMS `T0`–`T3` 換料與各機型擴充巨集。
+
+### 2. 多印表機驅動抽象層 (`PrinterDriver` / `PrinterRegistry`) 與 `.env` 瘦身 (`c919007`)
+- 新增 [`base.py`](../cloudprint-backend/app/services/printer/base.py)、[`drivers.py`](../cloudprint-backend/app/services/printer/drivers.py) 與 [`registry.py`](../cloudprint-backend/app/services/printer/registry.py)，以 `PrinterDriver` 介面、`PrinterCapabilities` 能力宣告與 `printer_id` 單一事實來源取代單機假設；實作 `MoonrakerPrinterDriver` 與 `ManualArtifactDriver`（並預留 `driver_options` 供日後擴充 `BambuLanPrinterDriver`）。
+- [`runtime_config.py`](../cloudprint-backend/app/services/core/runtime_config.py)、[`config.py`](../cloudprint-backend/app/config.py)、[`.env.example`](../cloudprint-backend/.env.example) 與 [`docker-compose.yml`](../cloudprint-backend/docker-compose.yml)：機台 IP、Webcam URL、鏡頭翻轉、綁定 `.3mf` Profile 改由 `/admin` 持久化寫入 `data/runtime_config.json`（權限 `0600`）並熱重載；支援首次啟動自動從 `.env` 匯入預設機台（`.env` 的 `MOONRAKER_HOST` / `WEBCAM_*` 降為選填），單機憑證支援共用 `.env` 或唯寫遮罩儲存，並內建 `validate_printer_url()` 防範 SSRF（阻擋 `169.254.0.0/16` Metadata / link-local / 非 HTTP 協定）。
+- 全面重構 [`dispatcher.py`](../cloudprint-backend/app/services/printer/dispatcher.py)、[`main.py`](../cloudprint-backend/app/main.py)、[`orders.py`](../cloudprint-backend/app/api/v1/orders.py)、[`printer.py`](../cloudprint-backend/app/api/v1/printer.py)、[`camera.py`](../cloudprint-backend/app/services/printer/camera.py)、[`camera_auth.py`](../cloudprint-backend/app/services/printer/camera_auth.py) 與 [`notifications/mailer.py`](../cloudprint-backend/app/services/notifications/mailer.py)：多台機台具備獨立 `MoonrakerClient`、派工鎖、遙測／攝影機廣播器與綁定 `printer_id` 之一次性 Ticket；急停／取消僅影響目標機台訂單；完工縮時抓取依 `capabilities.supports_timelapse` 決定。
+
+### 3. 外部品牌 Partner 內部整合閘道 (`/api/v1/internal/partner/*`) 與 `/admin` 多機台介面
+- 新增 [`partner.py`](../cloudprint-backend/app/api/v1/partner.py) 並搭配 [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) 與 [`store.py`](../cloudprint-backend/app/services/orders/store.py)：提供 12 碼 `ExtraData` 跨網域 7-11 電子地圖選店、冪等建單（含 `data/fulfillment/{id}.3mf` 儲存與 24h／刪單清理、`tracking_url` 防開放重導向白名單）、重付 `/repay`、查單與 HMAC-SHA256 狀態回呼（3 次重試）；[`worker.js`](../cloudprint-frontend/worker.js) 於公網邊緣直接封鎖 `/api/v1/internal/*` 回 `404`。
+- 前端新增 [`AdminPrintersTab.vue`](../cloudprint-frontend/src/components/admin/AdminPrintersTab.vue) 並全面升級 [`AdminView.vue`](../cloudprint-frontend/src/views/AdminView.vue)、[`AdminCameraModal.vue`](../cloudprint-frontend/src/components/admin/AdminCameraModal.vue) 與 [`LiveStream.vue`](../cloudprint-frontend/src/components/LiveStream.vue)：支援多機台頂部切換、能力驅動控制列、機台 CRUD 與儲存前連線測試、訂單依機台篩選與手動改派 (`assign-printer`)、`.3mf` Bearer 下載與手動履約狀態標記。
+- **自動化測試與建置驗證**：新增 [`tests/test_partner.py`](../cloudprint-backend/tests/test_partner.py) 與 [`tests/test_printers_fleet.py`](../cloudprint-backend/tests/test_printers_fleet.py)，全後端 **29 / 29 項測試通過**（`Ran 29 tests in 0.531s OK`），前端 `npm run build` 64 modules 與 `node --check worker.js` 均通過。
 
 ---
 

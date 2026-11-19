@@ -11,13 +11,13 @@
 | **`ADMIN_TOKEN`** | OCI／樹莓派／本地後端 `cloudprint-backend/.env` | `Authorization: Bearer <ADMIN_TOKEN>` | **最高管理員金鑰（CLI / API / 應急通用）**。用於登入 `/admin`、呼叫 `/api/v1/admin/*`、查看 `.3mf` 設定檔清單、查看佇列、調度開印、緊急停止與強制測試直印 (`print-local`)。**不需**設在前端或 Cloudflare Worker。 |
 | **`CF_ACCESS_TEAM_DOMAIN`<br>`CF_ACCESS_AUD`<br>`CF_ACCESS_ALLOWED_EMAILS`** | OCI／後端 `.env` + Cloudflare Zero Trust Access App | `Cf-Access-Jwt-Assertion` Header（由 Cloudflare Access 自動注入） | **管理後台 (`/admin`) 單一登入雙軌 JWT 驗證（選填）**。後端至 `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` 取得 JWKS 驗證 RS256/ES256 簽章、`aud`、`iss` 與選填 Email 白名單；設定後管理員透過瀏覽器進入 `/admin` 可免手動輸入 `ADMIN_TOKEN`。不設定也不影響 `ADMIN_TOKEN` 獨立運作。 |
 | **`access_token`** | 顧客下單時由後端自動產生（192-bit `token_urlsafe(24)`） | `X-Order-Token: <access_token>` 或 `POST /orders/lookup` Body（前端網址僅放 `#token=...` Fragment） | **顧客單筆訂單專屬憑證**。用於查詢訂單進度、訂閱訂單狀態 SSE (`/orders/{id}/stream`)、換取攝影機 WebSocket 一次性連線票券 (`ticket`)，以及在自身訂單實際於機台列印期間觸發緊急停止。 |
-| **`camera ticket`** | 呼叫 `POST /api/v1/printer/camera/ticket` 動態簽發 | `ws://.../api/v1/printer/camera/ws?ticket=<ticket>` | **攝影機 WebSocket 一次性連線票券**。60 秒內有效且單次消費即銷毀 (`_consume_camera_ticket`)，解決瀏覽器 WebSocket 無法自訂 Header 的問題，同時避免 `access_token` 暴露於網址 Log。 |
+| **`camera ticket`** | 呼叫 `POST /api/v1/printer/camera/ticket` 或 `/api/v1/admin/printer/camera/ticket?printer_id=...` 動態簽發 | `ws://.../api/v1/printer/camera/ws?ticket=<ticket>` | **攝影機 WebSocket 一次性連線票券（綁定 `printer_id`）**。60 秒內有效且單次消費即銷毀 (`consume_camera_ticket_with_printer`)，解決瀏覽器 WebSocket 無法自訂 Header 的問題，同時避免 `access_token` 暴露於網址 Log。 |
 | **`ECPAY_MERCHANT_ID`<br>`ECPAY_HASH_KEY` / `ECPAY_HASH_IV`** | `cloudprint-backend/.env.commerce`（或 `.env`） | 伺服器端計算 SHA256 `CheckMacValue` | **綠界金流 (AioCheckOut V5) 與 7-11 C2C 物流 (`ECPAY_LOGISTICS_*`) 金鑰**。當 `ECPAY_TEST_MODE=true` 時自動採用綠界 Stage 測試特店金鑰；正式環境 (`false`) 驗證背景 Webhook `CheckMacValue` 與 `TradeAmt`。 |
 | **`ORCA_API_KEY`** | OCI `.env` + Cloudflare Worker Secret (`npx wrangler secret put ORCA_API_KEY`) | `Authorization: Bearer <ORCA_API_KEY>` | **雲端切片微服務內部通訊金鑰**。OCI `orca-slicer` 強制要求設定此金鑰，防止外部路人直接打免費切片算力。因 `wrangler.json` 設有 `"keep_vars": true`，Worker 端只需設定一次即永久保留。 |
 | **`MAILER_API_KEY`** | OCI 主後端 `.env` + `.env.mailer` | `Authorization: Bearer <MAILER_API_KEY>` | **獨立郵件通知微服務 (`cloudprint-mailer`) 內部驗證金鑰**。常數時間比對保護 `/send/*` 端點，防止未授權濫發郵件；該微服務僅掛載於 `cloudprint-edge` 內網，不對外公開 Port。 |
 | **`RESEND_API_KEY` / `SMTP_PASSWORD`** | 僅存於 `cloudprint-backend/.env.mailer`（已列入 `.gitignore`） | 由 `cloudprint-mailer` 內部對外呼叫 Resend HTTPS API 或 SMTP | **實際寄信供應商機密金鑰**。採最小暴露隔離原則，主後端與前端完全不接觸發信金鑰，僅透過 `MAILER_URL` + `MAILER_API_KEY` 請求微服務代發。 |
-| **`MOONRAKER_API_KEY`** | OCI 後端 `.env` + 印表機 Moonraker (`/access/api_key`) | `X-Api-Key: <MOONRAKER_API_KEY>` | **Moonraker 跨網控制金鑰**。當 OCI 主後端透過 Cloudflare Tunnel (`moonraker.quantumiceball.com`) 跨網連回家中印表機時，因帶有外網 `X-Forwarded-For` 標頭，需附帶此金鑰通過 Moonraker 授權校驗。 |
-| **`CF_ACCESS_CLIENT_ID`<br>`CF_ACCESS_CLIENT_SECRET`** | OCI 後端 `.env` + Cloudflare Zero Trust -> Service Auth | `CF-Access-Client-Id`<br>`CF-Access-Client-Secret` | **Cloudflare Zero Trust 機器通行證 (Service Token)**。用於鎖定家中暴露的硬體通道（`moonraker.quantumiceball.com` 與 `webcam.quantumiceball.com`），阻擋一切外網路人存取，僅放行持有此 Token 的 OCI 主後端。 |
+| **`PARTNER_API_KEY`<br>`PARTNER_WEBHOOK_SECRET`<br>`PARTNER_APPS_JSON`** | OCI 主後端 `.env`（選填；未設 `PARTNER_API_KEY` 時 Fail-Closed `503`） | 進站：`Authorization: Bearer <PARTNER_API_KEY>`<br>出站回呼：`X-Partner-Signature: sha256=<HMAC-SHA256>` + `X-Partner-Timestamp` | **外部品牌 Partner 內網整合驗證金鑰與白名單**。僅供同機 Docker `cloudprint-edge` 內網呼叫 `/api/v1/internal/partner/*`（公網已被 Worker 直接 `404` 封鎖）；`PARTNER_APPS_JSON` 限制各品牌 `allowed_origin`、`fallback_checkout_url` 與選填 `callback_url`。 |
+| **`MOONRAKER_API_KEY`**<br>**`CF_ACCESS_CLIENT_ID` / `SECRET`** | 選填共用憑證存於 `.env`；亦可改在 `/admin`「印表機群組管理」針對單一機台以**唯寫遮罩**存入 `data/runtime_config.json`（權限 `0600`） | `X-Api-Key` / `CF-Access-Client-Id` / `CF-Access-Client-Secret` | **列印機跨網控制與零信任機器通行證**。後台管理多台列印機時，每台機台皆可選擇「共用 `.env`」或設定獨立唯寫憑證（API 永不回傳明文，僅顯示 `has_api_key` / `has_cf_access`）。 |
 | **`CF_TUNNEL_TOKEN`** | OCI 後端 `.env` + Cloudflare Zero Trust -> Tunnels | 容器啟動參數 `--token` | **Cloudflare Named Tunnel 連線權杖**。供 `cloudprint-tunnel` 容器主動建立加密通道，將 `api.quantumiceball.com` 與 `orca.quantumiceball.com` 路由至 OCI 內部容器 (`backend:8000` / `orca:8000`)，主機完全免開防火牆 Port。 |
 | **`GITHUB_WEBHOOK_SECRET`** | 樹莓派 Webhook 服務 + GitHub Repo Settings | `X-Hub-Signature-256` (HMAC-SHA256) | **樹莓派端自動部署簽章金鑰**。驗證 `git push` 自動部署的 HMAC-SHA256 簽章（OCI 端則改用免開 Port 的 GitHub Actions Self-Hosted Runner）。 |
 
@@ -34,16 +34,23 @@
 
 | 方法 | 路徑 | 所在檔案 | 功能說明 | 未授權時的行為 |
 | :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/admin/orders` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 取得所有狀態（含 `pending_payment`、`queued`、`printing` 等）訂單列表、統計數與即時機台遙測 | 回傳 `401 Unauthorized` |
+| `GET` | `/api/v1/admin/orders` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 取得所有狀態訂單（支援 `?printer_id=` 篩選與附掛 `printer_capabilities`）、統計數與多機台群組即時狀態 (`printers`) | 回傳 `401 Unauthorized` |
 | `POST` | `/api/v1/admin/orders/{order_id}/approve` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員手動將待付款／失敗／已取消訂單放行進入 `queued` 排隊佇列（併同步 D1） | 回傳 `401`（若已開印/完工回 `409`） |
+| `POST` | `/api/v1/admin/orders/{order_id}/assign-printer` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 將未開印訂單手動改派至群組內其他啟用中的列印機 (`printer_id`) | 回傳 `401`（列印中／完工回 `409`） |
+| `GET` | `/api/v1/admin/orders/{order_id}/artifact-3mf` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 下載訂單附帶之 `.3mf` 工程檔（存於 `data/fulfillment/`） | 回傳 `401`（無檔回 `404`） |
+| `POST` | `/api/v1/admin/orders/{order_id}/mark-status` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 更新手動履約型機台 (`supports_manual_status=true`) 訂單狀態 (`printing` / `completed`)，完工自動寄信與發送 Partner 回呼 | 回傳 `401`（自動化機台回 `400`） |
 | `POST` | `/api/v1/admin/orders/{order_id}/sync-payment` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員主動呼叫綠界 `QueryTradeInfo/V5` API 查詢最近嘗試單號並驗章補單，避免背景輪詢遭綠界限流 (HTTP 403) | 回傳 `401`（金額異常回 `409`） |
 | `POST` | `/api/v1/admin/orders/{order_id}/resend-email` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員強制補寄訂單確認信 (`order_confirmed`) 或列印完工縮時信 (`order_completed`) | 回傳 `401`（未設 `MAILER_URL` 回 `503`） |
 | `POST` | `/api/v1/admin/notifications/test` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員發送測試信驗證 `cloudprint-mailer` 連線與發信驅動設定 | 回傳 `401`（未設 `MAILER_URL` 回 `503`） |
 | `POST` | `/api/v1/admin/orders/{order_id}/cancel` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員取消尚未開印之訂單並清理無其他佇列引用的 G-code（併同步 D1） | 回傳 `401`（若正在列印回 `409`） |
-| `DELETE` | `/api/v1/admin/orders/{order_id}` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 永久刪除測試或已終止訂單紀錄（併同步 D1） | 回傳 `401`（若正在列印回 `409`） |
-| `POST` | `/api/v1/admin/printer/dispatch` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 在互斥鎖保護下開印指定訂單或 FIFO 佇列下一筆（共用 `execute_dispatch_next`） | 回傳 `401` |
-| `POST` | `/api/v1/admin/printer/emergency-stop` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 觸發機台緊急停止 (`M112`)，需帶 `{"confirm": true}` | 回傳 `401` / `400` |
-| `GET` | `/api/v1/admin/config` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 檢視非敏感系統配置、計價參數、金流模式、公開網址與 Zero Trust 啟用狀態 | 回傳 `401` |
+| `DELETE` | `/api/v1/admin/orders/{order_id}` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 永久刪除測試或已終止訂單紀錄（併清理 `data/fulfillment/{id}.3mf` 與同步 D1） | 回傳 `401`（若正在列印回 `409`） |
+| `GET/POST` | `/api/v1/admin/printers` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 查詢全群組已註冊列印機（遮罩憑證＋能力＋即時狀態）或新增列印機至 `runtime_config.json`（含 SSRF 檢查） | 回傳 `401`（無效 URL 回 `400`） |
+| `PUT/DELETE` | `/api/v1/admin/printers/{printer_id}` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 更新既有列印機設定（保留既有唯寫機密、熱重載連線池）或移除閒置機台 | 回傳 `401`（列印中機台刪除回 `409`） |
+| `POST` | `/api/v1/admin/printers/test-connection`<br>`/api/v1/admin/printers/{printer_id}/test` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 儲存前測試草稿連線（含 SSRF 防護）或測試已儲存機台即時連線 | 回傳 `401` / `400` |
+| `POST` | `/api/v1/admin/printer/dispatch` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 在該機台獨立互斥鎖保護下開印指定訂單或指定 `printer_id` 之 FIFO 下一筆 | 回傳 `401`（非遠端派工／未註冊機台回 `409`） |
+| `POST` | `/api/v1/admin/printer/pause`<br>`/resume` · `/cancel` · `/firmware-restart` · `/emergency-stop` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 針對指定 `printer_id`（預設系統預設機台）執行暫停、續印、溫和終止、韌體重啟或 `M112` 急停，影響範圍嚴格隔離於該機台 | 回傳 `401` / `400` / `409` |
+| `POST` | `/api/v1/admin/printer/camera/ticket` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 不限狀態隨時換取綁定 `?printer_id=` 之 60 秒一次性攝影機 WebSocket 連線票券 | 回傳 `401` |
+| `GET/PUT` | `/api/v1/admin/config` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 檢視或熱更新計價公式、金流模式、優惠碼、網站設定與機台群組摘要 | 回傳 `401` |
 
 #### B. 傳統 `ADMIN_TOKEN` Bearer 端點
 以下端點維持驗證 `Authorization: Bearer <ADMIN_TOKEN>`：
@@ -108,6 +115,17 @@
 | `POST` | `/send/order-completed` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 同上；接收 `multipart/form-data`（`payload` JSON + 選填 `timelapse` `.mp4`，上限 `MAILER_MAX_UPLOAD_MB`），必要時以 `ffmpeg` 壓縮至 `MAILER_MAX_ATTACHMENT_MB` 內並於 `finally` 立即清除暫存 |
 | `POST` | `/send/test` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 同上；供管理後台發送連線測試信 |
 
+#### D. 外部品牌 Partner 內網整合端點 (`/api/v1/internal/partner/*`，僅限內網 `Authorization: Bearer <PARTNER_API_KEY>`)
+
+> **邊緣阻擋**：Cloudflare Worker ([`worker.js`](../cloudprint-frontend/worker.js)) 於公網層對 `/api/v1/internal/*` 與 `/api/v1/commerce/internal/*` 一律回傳 `404`，避免內部閘道自公網被探測；內網呼叫須通過 `PARTNER_API_KEY`（未設回 `503`、未帶回 `401`、帶錯回 `403`）與 `PARTNER_APPS_JSON` 白名單驗證（未註冊 `app_id` 回 `400`）。
+
+| 方法 | 路徑 | 所在檔案 | 說明與防護機制 |
+| :--- | :--- | :--- | :--- |
+| `POST` | `/api/v1/internal/partner/logistics/map` | [`partner.py`](../cloudprint-backend/app/api/v1/partner.py) | 簽發含 12 碼 `ExtraData` Session 的綠界 7-11 電子地圖表單，選店後精準 `postMessage` 至白名單 `allowed_origin` |
+| `POST` | `/api/v1/internal/partner/checkout` | [`partner.py`](../cloudprint-backend/app/api/v1/partner.py) | `multipart/form-data`（`payload` + 選填 `gcode_file` / `source_3mf`）；驗證 `tracking_url` 網域須吻合 `allowed_origin` 防開放重導向、以 `(source_app, external_order_id)` 保證冪等並自動解析 `printer_id` |
+| `POST` | `/api/v1/internal/partner/orders/{identifier}/repay` | [`partner.py`](../cloudprint-backend/app/api/v1/partner.py) | 針對待付款／付款失敗的 Partner 訂單重新產生新 `MerchantTradeNo` 付款表單（已付款回 `409`） |
+| `GET` | `/api/v1/internal/partner/orders/{identifier}` | [`partner.py`](../cloudprint-backend/app/api/v1/partner.py) | 查詢單一權威訂單最新狀態、`printer_id`、`printer_driver` 與是否附帶 `.3mf` |
+
 ---
 
 ## 三、設定與維運常見問答
@@ -128,7 +146,12 @@
 - **一般顧客前台購物完全不受影響**：上傳模型、切片報價、7-11 選店、綠界結帳與追蹤自己的訂單皆正常。
 - **管理員端點預設安全關閉 (Fail-Closed)**：所有需要管理權限的端點會直接回傳 `503` 或 `401` 拒絕執行，絕不會因為沒設密碼就變成公開免驗證。
 
-### Q4：如何在瀏覽器 Console 快速以管理員身分呼叫 API？
+### Q4：列印機 IP 與認證憑證現在要寫在 `.env` 還是 `/admin` 後台？
+- **建議統一在 `/admin` →「🖨️ 印表機群組管理」新增與維護**，後端會自動寫入 `data/runtime_config.json`（權限 `0600`）並熱重載連線池，不需再把一堆 `MOONRAKER_HOST`、`WEBCAM_*` 堆進 `.env` 也不必重啟容器。
+- **既有部署零痛相容**：如果伺服器 `.env` 原本已經寫了 `MOONRAKER_HOST` / `WEBCAM_*`，首次啟動且 `runtime_config.json` 尚未存過 `printers` 時會自動匯入為 `default_klipper`；只要你在後台儲存過機台設定後，就可以安全把 `.env` 裡的 `MOONRAKER_HOST` / `WEBCAM_*` 刪掉瘦身。
+- **憑證兩種選擇**：每台機台可選擇「共用 `.env` 全域 `MOONRAKER_API_KEY` / `CF_ACCESS_*`」，或改填「此機台獨立憑證」（唯寫遮罩儲存，API 永不回傳明文）。
+
+### Q5：如何在瀏覽器 Console 快速以管理員身分呼叫 API？
 
 ```javascript
 // 1. 瀏覽器新分頁查看機台即時快照

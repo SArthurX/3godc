@@ -175,10 +175,24 @@ flowchart TD
   - 後台 `/admin` 可直接一鍵切換啟用的 `.3mf` 設定檔（`POST /api/v1/admin/slicer/profiles/{profile_id}/activate`），寫入 `runtime_config.json` 與 `active.json`，並透過 `/api/v1/site-config` 同步給 Worker 帶入切片 `profile_id`。
 - **嚴格指定機制（Fail-Fast）**：若請求未帶 `profile_id` 且系統未設定 `active_profile_id`，或指定的 `{profile_id}.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意抓檔案替補。
 
-#### 4.2 硬體控制與全時攝影機監看 (Hardware & Camera)
-- **分級列印控制 (`/api/v1/admin/printer/*`)**：除了硬體緊急停止 (`POST /emergency-stop`，執行 `M112` 並觸發 Klipper MCU Shutdown 鎖死)，提供日常安全的 **暫停列印 (`POST /pause`)**、**恢復列印 (`POST /resume`)**、**溫和終止 (`POST /cancel`，執行 `CANCEL_PRINT` 自動降溫並歸位噴頭)**，以及 `M112` 後免 SSH 救回機台的 **韌體重啟 (`POST /firmware-restart`)**。
-- **全時段即時攝影機小視窗 (`AdminCameraModal.vue` + `POST /api/v1/admin/printer/camera/ticket`)**：管理員在 `/admin` 不論機台是否正在列印，皆可隨時開啟攝影機視窗觀看即時串流或快照，並可即時切換畫面垂直翻轉／水平鏡像。
-- **多機台農場擴充規劃**：未來可依 [5.4 節](#54-多機台農場擴展表規劃中) 擴充 `printers` 註冊表與依機台分流派工。
+#### 4.2 多印表機驅動抽象層與群組管理 (`PrinterDriver` / `PrinterRegistry` / `AdminPrintersTab.vue`)
+- **統一驅動抽象取代單機特例**：比照 `commerce` 金流外掛設計，`app/services/printer/` 定義 `PrinterDriver` 介面與 `PrinterCapabilities` 能力宣告（`supports_remote_dispatch`、`supports_telemetry`、`supports_camera`、`supports_timelapse`、`supports_pause_resume`、`supports_cancel`、`supports_emergency_stop`、`supports_firmware_restart`、`supports_manual_status`、`artifact_format`、`max_colors`）：
+  - **`MoonrakerPrinterDriver` (`driver="moonraker"`)**：Klipper / Moonraker 網路自動化機台，具備完整遠端推檔開印、5 秒背景遙測、分級控制（`PAUSE` / `RESUME` / `CANCEL_PRINT` / `FIRMWARE_RESTART` / `M112`）、MJPEG 即時鏡頭與 `moonraker-timelapse` 縮時抓取。每台機台擁有獨立的 `MoonrakerClient`、`asyncio.Lock` 派工鎖與廣播器，多台機台並存時互不阻塞、急停不誤傷其他機台工單。
+  - **`ManualArtifactDriver` (`driver="manual"`)**：手動下載／檔案匯出履約型機台（例如 Bambu Lab A1 Mini AMS 手動期、多色或工作坊外掛機台），以一等公民身分註冊於群組並綁定專屬 `.3mf` Profile；系統不自動推檔與不輪詢 Moonraker，改由 `/admin` 下載 `.3mf` 與手動標記 `printing` / `completed`（若有加裝外接 MJPEG 鏡頭網址仍可即時觀看）。
+  - **未來驅動預留**：`PrinterConfig` 已預留 `driver_options`（並自動遮罩 `access_code` 等機密鍵），日後實作 `BambuLanPrinterDriver` (FTPS + MQTT) 只需新增一個 Driver 並將機台 `driver` 切換即可，訂單與通知層零改動。
+- **`.env` 瘦身與後台熱重載 (`data/runtime_config.json`)**：
+  - 所有機台 IP (`host`)、Webcam URL、鏡頭翻轉、縮時開關、綁定 `.3mf` Profile 與標籤均透過 `/admin`「🖨️ 印表機群組管理」分頁 CRUD 並持久化寫入 `data/runtime_config.json`（權限 `0600`），儲存即熱重載連線池，免改 `.env`、免重啟容器。
+  - 首次啟動且 `runtime_config.json` 尚未有 `printers` 欄位時，若 `.env` 仍填有 `MOONRAKER_HOST` 會自動匯入為 `default_klipper` 確保零痛升級；若 `.env` 留空亦可乾淨啟動再從後台新增。
+  - **單機憑證唯寫遮罩與 SSRF 防護**：各機台可選擇「共用 `.env` 全域憑證」或「此機台獨立憑證（API Key / CF Access Service Token）」，獨立憑證採唯寫保存、API 僅回傳 `has_api_key` / `has_cf_access` 布林值永不回傳明文；所有後台輸入網址均經 `validate_printer_url()` 檢核，放行區網 IP / Tailscale / 本機 / Tunnel HTTPS，阻擋雲端 Metadata (`169.254.0.0/16`)、link-local、`file://` 與內嵌帳密。
+- **`printer_id` 單一事實來源與手動改派**：每筆訂單透過 `PrinterRegistry.resolve_for_order()` 依 `printer_id` → 綁定 `profile_id` → 標籤 `printer_tag` → 預設機台 正向解析負責機台；若訂單指定了尚未註冊的機台代號則 Fail-Safe 回傳 `None`，絕不誤派至其他機台。後台支援依機台篩選與對未開印訂單手動改派機台 (`POST /api/v1/admin/orders/{id}/assign-printer`)，為後續自動派單排程奠定基礎。
+
+```mermaid
+flowchart LR
+    Order["訂單 (printer_id / profile_id / printer_tag)"] --> Reg["PrinterRegistry<br>(runtime_config.json 熱重載)"]
+    Reg --> D1["MoonrakerPrinterDriver<br>遠端派工 · 遙測 · 縮時 · 鏡頭"]
+    Reg --> D2["ManualArtifactDriver<br>.3mf 下載 · 手動標記 · 選配鏡頭"]
+    Reg -. "未來擴充" .-> D3["BambuLanPrinterDriver<br>FTPS + MQTT"]
+```
 
 #### 4.3 計價、金流與營運規則熱更新 (`RuntimeConfigStore`)
 - 後台 `/admin` 可直接修改並持久化至 `data/runtime_config.json`（透過 `GET /api/v1/site-config` 即時同步至前台與 Cloudflare Worker）：
@@ -225,6 +239,16 @@ sequenceDiagram
     Mailer-->>Backend: 200 OK (記錄 timelapse_attached 與 bytes)
 ```
 
+#### 4.5 外部品牌共用平台與 Partner 內部整合閘道 (`/api/v1/internal/partner/*`)
+為了讓同機內網 (`cloudprint-edge`) 上的其他垂直品牌服務（例如地形模型或客製化文創站）在不拆動 CloudPrint 既有金流、訂單與切片架構的前提下複用完整製造與收款基礎設施，系統提供內網專用的 Partner 閘道：
+
+- **雙層隔離與 Fail-Closed 安全**：
+  - **邊緣封鎖**：Cloudflare Worker ([`worker.js`](../cloudprint-frontend/worker.js)) 在公網層直接對 `/api/v1/internal/*` 與 `/api/v1/commerce/internal/*` 回傳 `404 NOT_FOUND`，確保端點僅能由同機 Docker 內網呼叫。
+  - **金鑰與白名單驗證**：未設定 `PARTNER_API_KEY` 時一律回 `503` 關閉；每次呼叫須通過 `Authorization: Bearer <PARTNER_API_KEY>` 並命中 `PARTNER_APPS_JSON` 白名單（嚴格限制 `allowed_origin`、`fallback_checkout_url` 與選填 `callback_url`），防止開放重導向。
+- **共用能力**：
+  - **跨網域 7-11 電子地圖選店**：透過 12 碼 hex `ExtraData` Session 表（TTL 2 小時），使綠界 `/logistics/map/callback` 精準以 `window.opener.postMessage(data, allowed_origin)` 回傳原品牌前端。
+  - **冪等結帳、重付與即時查單**：以 `(source_app, external_order_id)` 保證冪等；支援同單附掛 `source_3mf`（保存於 `data/fulfillment/{order_id}.3mf` 供 `/admin` 下載，逾時取消／刪單同步清理）、自訂 `brand_name` / `item_name` / `tracking_url`（綠界 `ClientBackURL` 與多品牌確認／完工信均直接導回外部品牌追蹤頁），以及付款／狀態變更時發送帶 `X-Partner-Signature`（HMAC-SHA256，失敗重試 3 次）之非同步回呼。
+
 ### 動態切片安全原則与多模型自動排盤
 
 切片請求讀取當前啟用的 `{profile_id}.3mf` 後，由 `ProfileManager` 提取 `Metadata/project_settings.config`，並自動附帶 `--arrange 1` 由 OrcaSlicer 執行多模型熱床自動排盤（若同盤模型總面積超出單一熱床導致溢出至 `plate_2.gcode`，後端立即攔截並回傳 HTTP 422 `MODEL_OVERSIZE`）：
@@ -245,7 +269,7 @@ OrcaSlicer \
 - `app/services/core/`：`admin_auth.py`（雙軌管理員驗證）、`runtime_config.py`（後台動態設定持久化）
 - `app/services/orders/`：`store.py`（訂單狀態機與 SSE 推播）、`coupons.py`（優惠碼核銷與動態清單）
 - `app/services/slicing/`：`slicer.py`（三層快取與 CLI/遠端調度）、`profiles.py`（`.3mf` 規格解析與切換）、`gcode_metadata.py`（G-code 解析與動態計價）、`gcode_utils.py`（G-code 安全掃描）、`stl_utils.py`、`threemf_utils.py`、`printables.py`
-- `app/services/printer/`：`moonraker.py`（Moonraker 客戶端、控制指令與 `moonraker-timelapse` 查詢／下載）、`camera.py`（WebSocket 影像廣播）、`camera_auth.py`（攝影機權限與一次性 ticket 簽發）、`dispatcher.py`（派工鎖、溫和終止／急停與 G-code 下載）
+- `app/services/printer/`：`base.py`（`PrinterDriver` / `PrinterCapabilities` / `PrinterConfig` 與 SSRF URL 驗證）、`drivers.py`（`MoonrakerPrinterDriver` 與 `ManualArtifactDriver`）、`registry.py`（`PrinterRegistry` 群組註冊、熱重載與 `resolve_for_order`）、`moonraker.py`（多實例 `MoonrakerClient` 與 `moonraker-timelapse`）、`camera.py`（多機台 WebSocket 影像廣播）、`camera_auth.py`（綁定 `printer_id` 之攝影機權限與一次性 ticket）、`dispatcher.py`（多機台派工鎖、能力導向調度與精準急停）
 - `app/services/notifications/`：`mailer.py`（冪等訂單確認信、完工縮時輪詢下載與呼叫獨立 `cloudprint-mailer` 微服務）
 
 ---
@@ -357,16 +381,15 @@ erDiagram
     SLICER_PROFILES ||--o{ ACTIVE_RECIPE : "組合構成"
 ```
 
-### 5.4 多機台農場擴展表（規劃中）
+### 5.4 多機台農場管理（機台註冊與能力調度已落地，自動派單演算法規劃中）
 
-#### `printers` — 機台註冊表
-- 記錄農場內所有 3D 印表機的規格、連線參數與健康狀態
-- 支援 `moonraker` / `bambu_mqtt` / `octoprint` 驅動類型
-- 狀態機：`idle` | `printing` | `paused` | `error` | `offline` | `maintenance`
+#### `printers` — 機台群組註冊表（✅ 已落地於 `data/runtime_config.json`）
+- 由 `RuntimeConfigStore` 持久化、`PrinterRegistry` 熱重載，透過 `/admin` 介面動態新增／編輯／停用／測試連線／刪除。
+- 現行已支援 `moonraker`（Klipper 網路自動化）與 `manual`（手動下載 `.3mf`／`gcode` 履約）兩大驅動，並預留 `driver_options` 供未來無痛掛接 `bambu_lan` (FTPS+MQTT) 或 `octoprint`。
+- 訂單透過 `printer_id` 單一事實來源與綁定 `profile_ids` 對應至目標機台，並支援後台手動改派 (`assign-printer`)。
 
-#### `print_jobs` — 列印佇列與派工表
-- 解耦「使用者訂單」與「實體列印任務」，支援拆單、重印、排隊與優先級插單
-- 智慧分派：硬體邊界過濾 → 線材匹配優先 → 負載最佳化
+#### `print_jobs` — 智慧自動派單與佇列排程（規劃中）
+- 在既有 `PrinterRegistry` 與 `assign-printer` 基礎上，進一步解耦「訂單」與「排程任務」，支援拆單、重印與負載最佳化自動派單演算法（硬體邊界過濾 → 綁定線材／色槽匹配 → 閒置機台優先）。
 
 #### `materials` — 材質與規格表
 - 定義前台選單之耗材選項（材質、色彩、密度、溫度、單價）
@@ -391,20 +414,27 @@ erDiagram
 
 | 方法 | 路徑 | 說明 |
 | :--- | :--- | :--- |
-| `GET` | `/api/v1/admin/orders` | 查詢所有狀態訂單、各狀態統計數與即時機台狀態 |
+| `GET` | `/api/v1/admin/orders` | 查詢所有狀態訂單（支援 `?printer_id=` 篩選與附掛 `printer_capabilities`）、統計數與全機台群組即時狀態 (`printers`) |
 | `POST` | `/api/v1/admin/orders/{order_id}/approve` | 手動放行訂單進入 `queued` 排隊佇列 |
+| `POST` | `/api/v1/admin/orders/{order_id}/assign-printer` | 將未開印訂單手動改派至群組內其他啟用中的列印機 (`printer_id`) |
+| `GET` | `/api/v1/admin/orders/{order_id}/artifact-3mf` | 下載訂單附帶之 `.3mf` 工程檔（存於 `data/fulfillment/`） |
+| `POST` | `/api/v1/admin/orders/{order_id}/mark-status` | 手動更新手動履約型機台 (`supports_manual_status=true`) 訂單狀態（`printing` / `completed`），完工自動寄信與發送 Partner 回呼 |
 | `POST` | `/api/v1/admin/orders/{order_id}/sync-payment` | 主動呼叫綠界 `QueryTradeInfo/V5` 對帳查詢並驗章補單 |
 | `POST` | `/api/v1/admin/orders/{order_id}/resend-email` | 管理員手動補寄指定訂單之確認信 (`order_confirmed`) 或完工縮時信 (`order_completed`) |
 | `POST` | `/api/v1/admin/notifications/test` | 管理員發送測試信，驗證 `cloudprint-mailer` 微服務連線與發信驅動設定 |
 | `POST` | `/api/v1/admin/orders/{order_id}/cancel` | 取消尚未開印訂單並清理未引用 G-code |
-| `DELETE` | `/api/v1/admin/orders/{order_id}` | 刪除測試或已終止訂單紀錄 |
-| `POST` | `/api/v1/admin/printer/dispatch` | 開印指定訂單或 FIFO 佇列下一筆 |
-| `POST` | `/api/v1/admin/printer/pause` | 暫停目前列印任務 (`PAUSE`，不重啟韌體) |
-| `POST` | `/api/v1/admin/printer/resume` | 繼續已暫停的列印任務 (`RESUME`) |
-| `POST` | `/api/v1/admin/printer/cancel` | 溫和終止目前列印任務 (`CANCEL_PRINT`，退料降溫、不重啟韌體) |
-| `POST` | `/api/v1/admin/printer/firmware-restart` | 執行 `FIRMWARE_RESTART`（供 `M112` 急停後遠端復歸） |
-| `POST` | `/api/v1/admin/printer/emergency-stop` | 觸發機台緊急停止 (`M112`) |
-| `POST` | `/api/v1/admin/printer/camera/ticket` | 管理員不限狀態隨時換取 60 秒即時攝影機 WebSocket 連線票券 |
+| `DELETE` | `/api/v1/admin/orders/{order_id}` | 刪除測試或已終止訂單紀錄（同步清理 `data/fulfillment/{id}.3mf`） |
+| `GET/POST` | `/api/v1/admin/printers` | 查詢所有已註冊列印機（含能力、佇列數、即時遙測與遮罩憑證狀態）或新增列印機至 `runtime_config.json` |
+| `PUT/DELETE` | `/api/v1/admin/printers/{printer_id}` | 更新既有列印機設定（熱重載連線池、唯寫憑證保護）或移除閒置列印機（列印中回 `409`） |
+| `POST` | `/api/v1/admin/printers/test-connection` | 儲存前測試草稿機台連線（含 SSRF 檢查與既有機密回補） |
+| `POST` | `/api/v1/admin/printers/{printer_id}/test` | 測試指定已儲存列印機即時連線 |
+| `POST` | `/api/v1/admin/printer/dispatch` | 開印指定訂單或指定機台 (`printer_id`) 之 FIFO 佇列下一筆 |
+| `POST` | `/api/v1/admin/printer/pause` | 暫停指定機台 (`printer_id`) 目前列印任務 (`PAUSE`，不重啟韌體) |
+| `POST` | `/api/v1/admin/printer/resume` | 繼續指定機台 (`printer_id`) 已暫停的列印任務 (`RESUME`) |
+| `POST` | `/api/v1/admin/printer/cancel` | 溫和終止指定機台 (`printer_id`) 列印任務 (`CANCEL_PRINT`，僅影響該機台訂單) |
+| `POST` | `/api/v1/admin/printer/firmware-restart` | 對指定機台 (`printer_id`) 執行 `FIRMWARE_RESTART` |
+| `POST` | `/api/v1/admin/printer/emergency-stop` | 對指定機台 (`printer_id`) 觸發緊急停止 (`M112`，隔離不影響其他機台) |
+| `POST` | `/api/v1/admin/printer/camera/ticket` | 管理員不限狀態隨時換取綁定 `printer_id` 之 60 秒即時攝影機連線票券 |
 | `GET` | `/api/v1/admin/slicer/profiles` | 列出所有已安裝 `.3mf` 設定檔與完整材質規格（線材、色票、溫度、層高、成型尺寸） |
 | `POST` | `/api/v1/admin/slicer/profiles/{profile_id}/activate` | 線上切換目前預設啟用之 `.3mf` 切片設定檔（寫入 `runtime_config.json` 與 `active.json`） |
 | `GET/PUT` | `/api/v1/admin/config` | 讀取或熱更新計價公式、免運門檻、金流/物流開關、優惠碼、網站公告、攝影機翻轉與營運限制 |
@@ -437,13 +467,22 @@ erDiagram
 | `POST` | `/send/order-completed` | 寄送完工通知信（`multipart/form-data`：`payload` JSON + 選填 `timelapse` `.mp4`，自動壓縮並寄完即刪） |
 | `POST` | `/send/test` | 發送連線測試信件 |
 
-### 後台動態設定與前台選項端點 (規劃中)
+### 外部品牌 Partner 內部整合端點 (`/api/v1/internal/partner/*`，內網專用，已實作)
+
+Cloudflare Worker 在公網邊緣直接封鎖 `/api/v1/internal/*` 回傳 `404`；僅供同機 Docker 內網 (`cloudprint-edge`) 攜帶 `Authorization: Bearer <PARTNER_API_KEY>` 並通過 `PARTNER_APPS_JSON` 白名單驗證後呼叫：
 
 | 方法 | 路徑 | 說明 |
 | :--- | :--- | :--- |
-| `GET/PUT` | `/api/v1/admin/settings` | 線上系統設定／計價規則讀寫 |
-| `POST` | `/api/v1/admin/settings/test-connection` | 測試 Moonraker / Webcam 連線 |
-| `GET` | `/api/v1/config/options` | 前台選單（可用線材、品質、計價規則） |
+| `POST` | `/api/v1/internal/partner/logistics/map` | 發放含 12 碼 `ExtraData` Session 的綠界 7-11 電子地圖表單，選店後精準 `postMessage` 回原品牌網域 |
+| `POST` | `/api/v1/internal/partner/checkout` | `multipart/form-data`（`payload` JSON + 選填 `gcode_file` / `source_3mf`）冪等建單、支援綠界結帳或 `skip_payment=true`、驗證 `tracking_url` 網域白名單並自動綁定 `printer_id` |
+| `POST` | `/api/v1/internal/partner/orders/{identifier}/repay` | 針對待付款／付款失敗之 Partner 訂單重新產生新 `MerchantTradeNo` 付款表單 |
+| `GET` | `/api/v1/internal/partner/orders/{identifier}` | 以 `external_order_id` 或內部 `order_id` 查詢權威訂單狀態、`printer_id` 與 `printer_driver` |
+
+### 前台進階選單端點 (規劃中)
+
+| 方法 | 路徑 | 說明 |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/config/options` | 前台選單（可用機台、線材、品質、計價規則） |
 
 ### 其餘現行已實作端點
 
@@ -499,12 +538,12 @@ erDiagram
 | `PRICE_PER_GRAM` | `3` | 每克單價 |
 | `MIN_PRINT_FEE` | `80` | 最低起印費 |
 | `SHIPPING_FEE` | `60` | 運費預設值（`.env.example` 示範設為 `38`）|
-| `MOONRAKER_HOST` | `http://192.168.0.156:7125` | Moonraker API URL（雲端 OCI 填 `https://moonraker.quantumiceball.com`） |
-| `MOONRAKER_API_KEY` | `""` | Moonraker 跨網授權金鑰（透過 Tunnel 連線時自動帶入 `X-Api-Key`） |
-| `WEBCAM_STREAM_URL` | `http://...` | 攝影機 MJPEG 串流 URL |
-| `WEBCAM_SNAPSHOT_URL` | `http://...` | 攝影機快照 URL |
-| `CF_ACCESS_CLIENT_ID` | `""` | Cloudflare Zero Trust Service Token ID（保護遠端硬體 Tunnel） |
-| `CF_ACCESS_CLIENT_SECRET` | `""` | Cloudflare Zero Trust Service Token Secret |
+| `MOONRAKER_HOST` | `""` *(選填)* | 首次啟動自動匯入預設機台之 Moonraker URL；建議改由 `/admin`「印表機群組管理」寫入 `data/runtime_config.json` |
+| `MOONRAKER_API_KEY` | `""` *(選填)* | 全域共用 Moonraker 授權金鑰（機台於後台可選「共用 `.env`」或設定單機獨立唯寫金鑰） |
+| `WEBCAM_STREAM_URL` | `""` *(選填)* | 首次啟動自動匯入預設機台之攝影機 MJPEG 串流 URL（建議由 `/admin` 維護） |
+| `WEBCAM_SNAPSHOT_URL` | `""` *(選填)* | 首次啟動自動匯入預設機台之攝影機快照 URL（建議由 `/admin` 維護） |
+| `CF_ACCESS_CLIENT_ID` | `""` *(選填)* | 全域共用 Cloudflare Zero Trust Service Token ID（亦支援於 `/admin` 設定單機獨立憑證） |
+| `CF_ACCESS_CLIENT_SECRET` | `""` *(選填)* | 全域共用 Cloudflare Zero Trust Service Token Secret |
 | `CF_ACCESS_TEAM_DOMAIN` | `""` | Cloudflare Zero Trust 團隊網域（供 `/admin` JWT 驗證，選填）|
 | `CF_ACCESS_AUD` | `""` | Zero Trust Access Application Audience (AUD) Tag |
 | `CF_ACCESS_ALLOWED_EMAILS` | `""` | 允許登入管理後台之 Email 白名單（逗號分隔，選填）|
@@ -525,6 +564,9 @@ erDiagram
 | `MAILER_FROM_NAME` / `MAILER_FROM_EMAIL` | — | `.env.mailer`：寄件者名稱與已驗證之寄件信箱 |
 | `RESEND_API_KEY` / `SMTP_*` | — | `.env.mailer`：Resend API Key 或 SMTP 主機／帳號／應用程式密碼 |
 | `MAILER_MAX_ATTACHMENT_MB` | `8` | `.env.mailer`：單封郵件 MP4 附件上限（MB），超過自動以 `ffmpeg` 壓縮 |
+| `PARTNER_API_KEY` | `""` *(選填)* | 主後端 `.env`：外部品牌 Partner 內網呼叫 `/api/v1/internal/partner/*` 之 Bearer 驗證金鑰（留空則 `503` Fail-Closed） |
+| `PARTNER_WEBHOOK_SECRET` | `""` *(選填)* | 主後端 `.env`：寄送訂單付款／狀態變更回呼時計算 `X-Partner-Signature` (HMAC-SHA256) 之共享金鑰 |
+| `PARTNER_APPS_JSON` | `""` *(選填)* | 主後端 `.env`：外部品牌白名單單行 JSON（限定各 `app_id` 之 `allowed_origin`、`fallback_checkout_url` 與選填 `callback_url`） |
 | `OCI_DEPLOY_MODE` | `orca-only` | OCI 容器編排模式（`orca-only` 僅跑切片；`full` 同時啟動主後端 + 切片 + 郵件微服務） |
 | `MAX_CONCURRENT_SLICES` | `2` | 單機最大同時切片並行數 |
 | `CF_TUNNEL_TOKEN` | — | Cloudflare Named Tunnel 容器連線權杖 |
@@ -557,15 +599,17 @@ erDiagram
 - [ ] 綠界自動建立 7-11 C2C 物流託運單／寄件代碼 API
 - [ ] 擴充非即時付款方式（ATM 虛擬帳號 / 超商代碼等 `ALL` 選項與 3~7 天未繳逾期追蹤）
 
-### Phase 5：通知、外網部署與上線營運
+### Phase 5：通知、外網部署與上線營運 ✅
 - [x] OCI Ampere A1 (`--profile full`) + Cloudflare Workers/R2/D1 線上雲端架構部署（停用公開 `.workers.dev` 與 Preview URLs）
 - [x] `main`（正式）/ `develop`（測試）雙環境隔離與自動化部署（`deploy-frontend.yml` + `deploy-oci.yml` 經 `cloudprint-edge` 共用 `orca-slicer` 與 Tunnel）
 - [x] GitHub Actions 自動化測試與前端建置驗證流水線 (`ci.yml`)
-- [ ] Resend Email 通知自動化
+- [x] 獨立 Email 通知與縮時攝影壓縮微服務 (`cloudprint-mailer`：Resend / SMTP / Mock + `moonraker-timelapse` 自動附檔)
+- [x] 外部品牌 Partner 內網整合介面 (`/api/v1/internal/partner/*`、跨網域 7-11 選店、多色 `.3mf` 切片與多品牌通知)
 
 ### Phase 6：多機台農場與進階排盤
-- [x] 多模型同時上傳、份數調整與 OrcaSlicer `--arrange 1` 自動排盤
-- [ ] 多機台節點註冊與動態派工排程 (`printers` / `print_jobs`)
+- [x] 多模型同時上傳、份數調整與 OrcaSlicer `--arrange 1` 自動排盤（含多色 `.3mf` `preserve_3mf` 模式）
+- [x] 多印表機驅動抽象層 (`PrinterDriver` / `PrinterRegistry`)、後台動態機台群組管理 (`runtime_config.json`) 與訂單手動改派 (`assign-printer`)
+- [ ] 自動派單排程演算法 (`print_jobs` 負載平衡) 與 `BambuLanPrinterDriver` (FTPS + MQTT) 實作
 - [ ] 線材料捲餘量追蹤與會員作品展示櫃
 
 ---

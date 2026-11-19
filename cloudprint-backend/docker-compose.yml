@@ -64,15 +64,10 @@ services:
       - PRICE_PER_GRAM=${PRICE_PER_GRAM:-3}
       - MIN_PRINT_FEE=${MIN_PRINT_FEE:-80}
       - SHIPPING_FEE=${SHIPPING_FEE:-60}
-      # 可指向區網 IP (若跑在 RPi) 或 RPi 的 Printer Bridge Tunnel (若跑在 OCI)
-      - MOONRAKER_HOST=${MOONRAKER_HOST}
-      - MOONRAKER_API_KEY=${MOONRAKER_API_KEY:-}
-      - WEBCAM_STREAM_URL=${WEBCAM_STREAM_URL}
-      - WEBCAM_SNAPSHOT_URL=${WEBCAM_SNAPSHOT_URL}
-      - CF_ACCESS_CLIENT_ID=${CF_ACCESS_CLIENT_ID:-}
-      - CF_ACCESS_CLIENT_SECRET=${CF_ACCESS_CLIENT_SECRET:-}
-      # PAYMENT_PROVIDER / LOGISTICS_PROVIDER / PUBLIC_* 由 env_file (.env 與 .env.commerce) 直接帶入，
-      # 不可列於此處以免被只讀 .env / host shell 的 environment 插值蓋回預設或清空
+      # MOONRAKER_* / WEBCAM_* / CF_ACCESS_* / PAYMENT_PROVIDER / LOGISTICS_PROVIDER /
+      # PUBLIC_* / MAILER_* / PARTNER_* 統一由上方 env_file (.env 與 .env.commerce) 帶入，
+      # 不可列於此處以免 .env 瘦身省略機台參數時出現空值覆寫或 Compose 警告；
+      # 多台列印機 IP 與鏡頭網址亦建議改由 /admin「印表機管理」寫入 ./data/runtime_config.json。
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
