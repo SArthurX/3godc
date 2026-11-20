@@ -278,6 +278,27 @@ class LocalOrderStore:
         logger.info(f"🗑️ 已移除訂單紀錄: {oid}")
         return removed
 
+    def find_by_merchant_trade_no(self, merchant_trade_no: str) -> Optional[dict[str, Any]]:
+        """依金流交易編號（含歷次重付 trade_attempts）全量查找訂單。"""
+        if not merchant_trade_no:
+            return None
+        for record in self._orders.values():
+            if record.get("merchant_trade_no") == merchant_trade_no or merchant_trade_no in (
+                record.get("trade_attempts") or []
+            ):
+                return record
+        return None
+
+    def has_coupon_usage(self, phone: str, coupon_code: str) -> bool:
+        """該手機是否已有未終止（含 pending_payment）的訂單使用過此優惠碼。"""
+        for record in self._orders.values():
+            if record.get("status") in ("failed", "cancelled", "stopped", "payment_failed"):
+                continue
+            existing_phone = re.sub(r"\D", "", str((record.get("customer") or {}).get("phone") or ""))
+            if existing_phone == phone and (record.get("pricing") or {}).get("coupon_code") == coupon_code:
+                return True
+        return False
+
     def list_all(self, limit: int = 50) -> list[dict[str, Any]]:
         """取得所有訂單（依建立時間倒序，僅供後台內部調用）。"""
         sorted_orders = sorted(

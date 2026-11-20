@@ -241,6 +241,13 @@ async def check_coupon(req: ValidateCouponRequest):
 
 @router.post("/checkout", summary="統一結帳入口（支援可插拔金流跳轉或免付款排隊）")
 async def create_checkout(req: UnifiedCheckoutRequest):
+    norm_phone = re.sub(r"\D", "", req.customer_phone or "")
+    if not re.fullmatch(r"09\d{8}", norm_phone):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="請填寫有效的台灣手機號碼（09 開頭共 10 碼）。",
+        )
+
     # 1. 檢索與驗證 G-code 檔案
     safe_name = req.gcode_filename
     if not GCODE_NAME_RE.fullmatch(safe_name):
@@ -295,18 +302,11 @@ async def create_checkout(req: UnifiedCheckoutRequest):
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"無效或已過期的優惠碼: '{req.coupon_code}'",
             )
-        norm_phone = re.sub(r"\D", "", req.customer_phone or "")
-        if norm_phone:
-            for existing_order in all_existing:
-                if existing_order.get("status") in ("failed", "cancelled", "stopped", "pending_payment"):
-                    continue
-                existing_phone = re.sub(r"\D", "", str((existing_order.get("customer") or {}).get("phone") or ""))
-                existing_coupon = (existing_order.get("pricing") or {}).get("coupon_code")
-                if existing_phone == norm_phone and existing_coupon == coupon.code:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=f"此手機號碼已使用過優惠碼 '{coupon.code}'，每組門號限折抵一次。",
-                    )
+        if order_store.has_coupon_usage(norm_phone, coupon.code):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"此手機號碼已使用過優惠碼 '{coupon.code}'，每組門號限折抵一次。",
+            )
         discount_amount = coupon.discount
         applied_coupon = coupon.code
 
@@ -363,7 +363,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         "created_at": now.isoformat(),
         "customer": {
             "name": req.customer_name or "工藝訪客",
-            "phone": req.customer_phone or "",
+            "phone": norm_phone,
             "email": req.customer_email or "",
         },
         "shipping": {
@@ -654,12 +654,9 @@ async def payment_webhook(provider: str, request: Request):
 
     resolved_order_id = result.order_id
     if not resolved_order_id and result.merchant_trade_no:
-        for candidate in order_store.list_all(limit=500):
-            if candidate.get("merchant_trade_no") == result.merchant_trade_no or result.merchant_trade_no in (
-                candidate.get("trade_attempts") or []
-            ):
-                resolved_order_id = str(candidate.get("id") or candidate.get("orderId") or "").strip()
-                break
+        matched = order_store.find_by_merchant_trade_no(result.merchant_trade_no)
+        if matched:
+            resolved_order_id = str(matched.get("id") or matched.get("orderId") or "").strip()
 
     if resolved_order_id:
         ok, msg = apply_verified_payment_result(

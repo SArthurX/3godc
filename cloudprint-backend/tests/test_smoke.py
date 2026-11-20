@@ -765,6 +765,36 @@ class TestECPayCreditFlow(unittest.TestCase):
                 self.assertEqual(sync_paid.json()["status"], "queued")
                 self.assertEqual(orders_store.get(order_2_id)["payment_status"], "paid")
 
+                # 9. 手機號碼後端必填驗證；同門號尚有待付款的同優惠碼訂單時不可再折抵
+                coupon_body = {
+                    "gcode_filename": gcode_name,
+                    "shipping_store_id": "131386",
+                    "coupon_code": "WELCOME20",
+                }
+                for bad_phone in ("", "12345", "0812345678"):
+                    bad = client.post(
+                        "/api/v1/commerce/checkout",
+                        headers={"X-CloudPrint-Client": "1"},
+                        json={**coupon_body, "customer_phone": bad_phone},
+                    )
+                    self.assertEqual(bad.status_code, 400, bad_phone)
+
+                first = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={**coupon_body, "customer_phone": "0911-222-333"},
+                )
+                self.assertEqual(first.status_code, 200, first.text)
+                self.assertEqual(first.json()["status"], "pending_payment")
+                self.assertEqual(orders_store.get(first.json()["order_id"])["customer"]["phone"], "0911222333")
+
+                stacked = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={**coupon_body, "customer_phone": "0911222333"},
+                )
+                self.assertEqual(stacked.status_code, 400)
+
 
 class TestOrcaProfileSyncFallback(unittest.TestCase):
     """驗證共享 orca-slicer 在 CUSTOM_PROFILES_DIR 唯讀 (:ro) 時能退回寫入 SYNCED_PROFILES_DIR。"""
