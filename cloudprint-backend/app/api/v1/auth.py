@@ -1,0 +1,326 @@
+"""
+CloudPrint SaaS — Authentication & Shop Onboarding API (/api/v1/auth/*)
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.db.base import get_db
+from app.db.models import Printer, RefreshToken, SlicerProfile, Tenant, TenantMembership, User
+from app.services.billing.plans import DEFAULT_PRICING_DEFAULTS, PLAN_ENTITLEMENTS, get_plan_entitlements
+from app.services.security.auth import (
+    REFRESH_COOKIE_NAME,
+    TenantContext,
+    clear_auth_cookies,
+    create_access_token,
+    get_tenant_context,
+    set_auth_cookies,
+)
+from app.services.security.crypto import (
+    generate_opaque_token,
+    hash_opaque_token,
+    hash_password,
+    verify_password,
+)
+
+router = APIRouter()
+
+_EMAIL_RE = re.compile(r"^[^@\s<>\"']+@[^@\s<>\"']+\.[^@\s<>\"']+$")
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,48}$")
+_RESERVED_SLUGS = frozenset({
+    "admin",
+    "dashboard",
+    "api",
+    "auth",
+    "login",
+    "register",
+    "signup",
+    "guide",
+    "contact",
+    "order",
+    "orders",
+    "checkout",
+    "pricing",
+    "plans",
+    "docs",
+    "health",
+    "static",
+    "assets",
+    "s",
+    "shop",
+    "shops",
+    "app",
+    "www",
+})
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=8, max_length=128)
+    display_name: str = Field(default="", max_length=80)
+    shop_name: str = Field(..., min_length=2, max_length=120)
+    shop_slug: str = Field(..., min_length=3, max_length=48)
+    region: str = Field(default="TW", max_length=16)
+    currency: str = Field(default="TWD", max_length=8)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+def _serialize_session(user: User, tenant: Tenant, role: str) -> dict:
+    return {
+        "user": {
+            "id": user.id,
+            "email": user.email,
+            "display_name": user.display_name,
+            "is_superadmin": user.is_superadmin,
+        },
+        "tenant": {
+            "id": tenant.id,
+            "slug": tenant.slug,
+            "name": tenant.name,
+            "region": tenant.region,
+            "locale": tenant.locale,
+            "currency": tenant.currency,
+            "plan": tenant.plan,
+            "shop_url": f"/s/{tenant.slug}",
+        },
+        "role": role,
+        "entitlements": get_plan_entitlements(tenant.plan),
+    }
+
+
+async def _issue_session_cookies(
+    db: AsyncSession,
+    response: Response,
+    *,
+    user: User,
+    tenant: Tenant,
+    role: str,
+) -> None:
+    access_token = create_access_token(user_id=user.id, tenant_id=tenant.id, role=role)
+    raw_refresh = generate_opaque_token(32)
+    expires_at = datetime.now(timezone.utc) + timedelta(days=max(1, int(settings.refresh_token_ttl_days or 30)))
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=hash_opaque_token(raw_refresh),
+            expires_at=expires_at,
+        )
+    )
+    await db.commit()
+    set_auth_cookies(response, access_token=access_token, refresh_token=raw_refresh)
+
+
+@router.post("/register", status_code=status.HTTP_201_CREATED, summary="註冊新帳號並建立專屬 3D 代印賣場")
+async def register(
+    req: RegisterRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    email = req.email.strip().lower()
+    if not _EMAIL_RE.fullmatch(email):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="電子信箱格式不正確。")
+
+    slug = req.shop_slug.strip().lower()
+    if not _SLUG_RE.fullmatch(slug) or slug in _RESERVED_SLUGS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="商店網址代號須為 3~48 碼小寫英數字或連字號，且不可使用系統保留字。",
+        )
+
+    existing_user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if existing_user:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="此電子信箱已被註冊。")
+
+    existing_slug = (await db.execute(select(Tenant).where(Tenant.slug == slug))).scalar_one_or_none()
+    if existing_slug:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="此商店網址代號已被使用，請換一個。")
+
+    region = "GLOBAL" if req.region.strip().upper() == "GLOBAL" else "TW"
+    locale = "en" if region == "GLOBAL" else "zh-TW"
+    currency = req.currency.strip().upper()
+    if currency not in ("TWD", "USD", "EUR", "JPY"):
+        currency = "TWD" if region == "TW" else "USD"
+
+    default_shipping = (
+        [{"code": "cvs", "label": "7-ELEVEN 店到店取貨", "enabled": True}]
+        if region == "TW"
+        else [{"code": "flat_address", "label": "Standard Shipping", "enabled": True}]
+    )
+
+    user = User(
+        email=email,
+        password_hash=hash_password(req.password),
+        display_name=(req.display_name or email.split("@")[0]).strip()[:80],
+    )
+    tenant = Tenant(
+        slug=slug,
+        name=req.shop_name.strip()[:120],
+        region=region,
+        locale=locale,
+        currency=currency,
+        plan="free",
+        slice_quota_monthly=0,
+        branding_json={
+            "tagline": "上傳 3D 模型，即時透明報價",
+            "announcement": "",
+            "contact_email": email,
+            "contact_phone": "",
+            "contact_hours": "",
+            "contact_location": "",
+        },
+        pricing_defaults_json=dict(DEFAULT_PRICING_DEFAULTS),
+        commerce_config_json={
+            "payment_provider": "none",
+            "logistics_provider": "mock",
+            "ecpay_test_mode": True,
+            "ecpay_payment_methods": "Credit",
+        },
+        shipping_methods_json=default_shipping,
+    )
+    db.add(user)
+    db.add(tenant)
+    await db.flush()
+
+    membership = TenantMembership(tenant_id=tenant.id, user_id=user.id, role="owner")
+    starter_profile = SlicerProfile(
+        tenant_id=tenant.id,
+        slug="pla-standard",
+        display_name="PLA 標準霧面",
+        machine_name="Standard FDM Printer",
+        process_name="0.20mm Standard",
+        filament_type="PLA",
+        filament_name="PLA 霧面",
+        filament_color="#D4C5B3",
+        layer_height=0.2,
+        infill_density="15%",
+        nozzle_diameter=0.4,
+        nozzle_target=205.0,
+        bed_target=60.0,
+        build_volume_json={"x": 220.0, "y": 220.0, "z": 240.0},
+        is_public=True,
+        is_default=True,
+        sort_order=0,
+    )
+    starter_printer = Printer(
+        tenant_id=tenant.id,
+        code="printer-1",
+        name="主機台 #1",
+        driver_type="manual",
+        artifact_format="gcode",
+        capabilities_json={
+            "supports_remote_dispatch": False,
+            "supports_telemetry": False,
+            "supports_camera": False,
+            "supports_manual_status": True,
+        },
+        enabled=True,
+        is_default=True,
+    )
+    db.add_all([membership, starter_profile, starter_printer])
+    await _issue_session_cookies(db, response, user=user, tenant=tenant, role="owner")
+    return {"success": True, **_serialize_session(user, tenant, "owner")}
+
+
+@router.post("/login", summary="登入商店管理帳號")
+async def login(
+    req: LoginRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    email = req.email.strip().lower()
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if not user or not verify_password(req.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="電子信箱或密碼錯誤。",
+        )
+
+    membership = (
+        await db.execute(select(TenantMembership).where(TenantMembership.user_id == user.id))
+    ).scalars().first()
+    if not membership:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="此帳號尚未歸屬任何商店。")
+
+    tenant = await db.get(Tenant, membership.tenant_id)
+    if not tenant or not tenant.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="所屬商店已停用。")
+
+    await _issue_session_cookies(db, response, user=user, tenant=tenant, role=membership.role)
+    return {"success": True, **_serialize_session(user, tenant, membership.role)}
+
+
+@router.post("/refresh", summary="使用 Refresh Cookie 換發新的 Access Token")
+async def refresh_session(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    raw_refresh = (request.cookies.get(REFRESH_COOKIE_NAME) or "").strip()
+    if not raw_refresh:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少更新憑證，請重新登入。")
+
+    token_hash = hash_opaque_token(raw_refresh)
+    rec = (
+        await db.execute(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+    ).scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if not rec or rec.revoked_at is not None or rec.expires_at.replace(tzinfo=timezone.utc) < now:
+        clear_auth_cookies(response)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登入已失效，請重新登入。")
+
+    user = await db.get(User, rec.user_id)
+    if not user:
+        clear_auth_cookies(response)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="帳號不存在。")
+
+    membership = (
+        await db.execute(select(TenantMembership).where(TenantMembership.user_id == user.id))
+    ).scalars().first()
+    tenant = await db.get(Tenant, membership.tenant_id) if membership else None
+    if not membership or not tenant or not tenant.is_active:
+        clear_auth_cookies(response)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="所屬商店無效。")
+
+    rec.revoked_at = now
+    await _issue_session_cookies(db, response, user=user, tenant=tenant, role=membership.role)
+    return {"success": True, **_serialize_session(user, tenant, membership.role)}
+
+
+@router.post("/logout", summary="登出並撤銷當前 Refresh Token")
+async def logout(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    raw_refresh = (request.cookies.get(REFRESH_COOKIE_NAME) or "").strip()
+    if raw_refresh:
+        token_hash = hash_opaque_token(raw_refresh)
+        rec = (
+            await db.execute(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+        ).scalar_one_or_none()
+        if rec and rec.revoked_at is None:
+            rec.revoked_at = datetime.now(timezone.utc)
+            await db.commit()
+    clear_auth_cookies(response)
+    return {"success": True}
+
+
+@router.get("/me", summary="取得當前登入帳號、所屬商店與方案權限")
+async def get_me(ctx: TenantContext = Depends(get_tenant_context)):
+    return {
+        "success": True,
+        **_serialize_session(ctx.user, ctx.tenant, ctx.role),
+        "available_plans": list(PLAN_ENTITLEMENTS.values()),
+    }

@@ -216,7 +216,9 @@ async def lifespan(app: FastAPI):
     from app.services.printer.registry import printer_registry
 
     # Startup
+    from app.db.base import init_db
     install_log_stream_handler()
+    await init_db()
     settings.upload_path.mkdir(parents=True, exist_ok=True)
     settings.gcode_path.mkdir(parents=True, exist_ok=True)
 
