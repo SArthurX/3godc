@@ -3,6 +3,12 @@ import { handleGcodeStream, handleModelDownload, handleTimelapseStream } from '.
 import { handleSliceEstimate } from './worker/slice.js'
 import { handleOrderQuery } from './worker/orders.js'
 import { handleBackendProxy } from './worker/proxy.js'
+import {
+  handleRobotsTxt,
+  handleSitemapXml,
+  handleLlmsTxt,
+  enhanceHtmlResponse,
+} from './worker/seo.js'
 
 async function routeRequest(request, env, ctx) {
     const url = new URL(request.url)
@@ -33,6 +39,22 @@ async function routeRequest(request, env, ctx) {
       url.pathname.startsWith('/api/v1/commerce/internal/')
     ) {
       return jsonResponse({ error: 'NOT_FOUND', detail: '找不到指定的端點' }, 404)
+    }
+
+    // ── 0.2 SEO / AEO / GEO 邊緣端點 (/robots.txt, /sitemap.xml, /llms.txt, /llms-full.txt) ──
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      if (url.pathname === '/robots.txt') {
+        return handleRobotsTxt(url, env)
+      }
+      if (url.pathname === '/sitemap.xml') {
+        return handleSitemapXml(url, env)
+      }
+      if (url.pathname === '/llms.txt') {
+        return handleLlmsTxt(url, env, { full: false })
+      }
+      if (url.pathname === '/llms-full.txt') {
+        return handleLlmsTxt(url, env, { full: true })
+      }
     }
 
     // ── 0.5 網站公開設定同步 (/api/v1/site-config)：從後端拉取即時材質/計價/公告，並合併 Worker Secret 聯絡資訊 ──
@@ -125,8 +147,28 @@ async function routeRequest(request, env, ctx) {
       return handleBackendProxy(request, url, env, ctx)
     }
 
-    // ── 6. 前端靜態網站託管 (Cloudflare Workers Assets) ──
-    return env.ASSETS.fetch(request)
+    // ── 6. 前端靜態網站託管 (Cloudflare Workers Assets) + 邊緣 SEO / AEO / GEO 強化 ──
+    const isHtmlNavigation =
+      (request.method === 'GET' || request.method === 'HEAD') &&
+      (!/\.[a-z0-9]{2,6}$/i.test(url.pathname) || url.pathname.endsWith('.html'))
+
+    let assetRequest = request
+    if (isHtmlNavigation) {
+      // 移除條件式快取標頭，確保能取得完整 200 HTML 供 HTMLRewriter 注入最新動態 SEO/JSON-LD
+      const cleanHeaders = new Headers(request.headers)
+      cleanHeaders.delete('if-none-match')
+      cleanHeaders.delete('if-modified-since')
+      assetRequest = new Request(request.url, {
+        method: request.method,
+        headers: cleanHeaders,
+      })
+    }
+
+    const assetResp = await env.ASSETS.fetch(assetRequest)
+    if (isHtmlNavigation) {
+      return enhanceHtmlResponse(assetResp, url, env)
+    }
+    return assetResp
 }
 
 export default {
