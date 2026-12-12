@@ -23,6 +23,12 @@ from app.api.v1 import shops as shops_mod
 from app.config import settings
 from app.db import base as db_base
 from app.main import app
+from app.services.security.rate_limit import (
+    login_limiter,
+    order_lookup_limiter,
+    register_limiter,
+    shop_quote_limiter,
+)
 
 
 def _make_cube_stl(size: float = 30.0) -> bytes:
@@ -52,6 +58,8 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
             tenant_storage = tmp_root / "tenants"
 
             asyncio.run(db_base.reset_engine())
+            for lim in (login_limiter, register_limiter, order_lookup_limiter, shop_quote_limiter):
+                lim.reset()
 
             with (
                 mock.patch.object(settings, "database_url", db_url),
@@ -67,6 +75,7 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                 client_a = TestClient(app)
                 client_b = TestClient(app)
                 public_client = TestClient(app)
+                csrf = {"X-CloudPrint-Client": "1"}
 
                 # 1. Register Tenant A (free) and Tenant B (will upgrade to pro)
                 reg_a = client_a.post(
@@ -99,9 +108,17 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                 )
                 self.assertEqual(reg_b.status_code, 201, reg_b.text)
 
-                # 2. Free plan blocks agent_ws printer
+                # 2. CSRF defense-in-depth: Cookie-authenticated mutation WITHOUT X-CloudPrint-Client must fail (403)
+                no_csrf = client_a.post(
+                    "/api/v1/dashboard/printers",
+                    json={"code": "no-csrf", "name": "No CSRF", "driver_type": "manual"},
+                )
+                self.assertEqual(no_csrf.status_code, 403)
+
+                # 2b. Free plan blocks agent_ws printer
                 blocked_agent = client_a.post(
                     "/api/v1/dashboard/printers",
+                    headers=csrf,
                     json={"code": "voron-1", "name": "Voron 2.4", "driver_type": "agent_ws"},
                 )
                 self.assertEqual(blocked_agent.status_code, 403)
@@ -109,6 +126,7 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                 # 3. Tenant A configures BYOG ECPay secrets -> stored encrypted, returned masked
                 upd_a = client_a.put(
                     "/api/v1/dashboard/tenant",
+                    headers=csrf,
                     json={
                         "commerce_config": {"payment_provider": "none"},
                         "commerce_secrets": {
@@ -142,6 +160,7 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                 # 5. Tenant A creates coupon OPEN30 & customer checks out at /s/alpha-3d
                 c_a = client_a.post(
                     "/api/v1/dashboard/coupons",
+                    headers=csrf,
                     json={"code": "OPEN30", "discount_amount": 30, "description": "開幕折30"},
                 )
                 self.assertEqual(c_a.status_code, 201, c_a.text)
@@ -185,6 +204,7 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                 self.assertEqual(
                     client_b.post(
                         f"/api/v1/dashboard/orders/{order_a_id}/status",
+                        headers=csrf,
                         json={"status": "completed"},
                     ).status_code,
                     404,
@@ -203,13 +223,14 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                 )
 
                 # 7. Tenant B upgrades to Pro -> gets OrcaSlicer quote_mode & gcode_available=True
-                up_b = client_b.post("/api/v1/dashboard/plan", json={"plan": "pro"})
+                up_b = client_b.post("/api/v1/dashboard/plan", headers=csrf, json={"plan": "pro"})
                 self.assertEqual(up_b.status_code, 200, up_b.text)
                 self.assertEqual(up_b.json()["entitlements"]["quote_engine"], "orca")
 
                 # Tenant B adds PETG profile with NT$ 6/g override
                 petg = client_b.post(
                     "/api/v1/dashboard/profiles/manual",
+                    headers=csrf,
                     json={
                         "slug": "petg-clear",
                         "display_name": "PETG 透明",
@@ -237,15 +258,18 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                 )
 
                 # 8. Studio plan unlocks agent_ws printer registration
-                up_studio = client_b.post("/api/v1/dashboard/plan", json={"plan": "studio"})
+                up_studio = client_b.post("/api/v1/dashboard/plan", headers=csrf, json={"plan": "studio"})
                 self.assertEqual(up_studio.status_code, 200)
                 ok_agent = client_b.post(
                     "/api/v1/dashboard/printers",
+                    headers=csrf,
                     json={"code": "voron-1", "name": "Voron 2.4", "driver_type": "agent_ws"},
                 )
                 self.assertEqual(ok_agent.status_code, 201, ok_agent.text)
 
             asyncio.run(db_base.reset_engine())
+            for lim in (login_limiter, register_limiter, order_lookup_limiter, shop_quote_limiter):
+                lim.reset()
 
 
 if __name__ == "__main__":

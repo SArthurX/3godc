@@ -77,8 +77,21 @@ def decode_access_token(token: str) -> dict[str, Any]:
     return payload
 
 
-def set_auth_cookies(response: Response, *, access_token: str, refresh_token: str) -> None:
-    secure = settings.effective_cookie_secure
+def set_auth_cookies(
+    response: Response,
+    *,
+    access_token: str,
+    refresh_token: str,
+    request: Request | None = None,
+) -> None:
+    is_https = bool(
+        request
+        and (
+            request.url.scheme == "https"
+            or (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower() == "https"
+        )
+    )
+    secure = settings.effective_cookie_secure or is_https
     response.set_cookie(
         key=ACCESS_COOKIE_NAME,
         value=access_token,
@@ -102,6 +115,20 @@ def set_auth_cookies(response: Response, *, access_token: str, refresh_token: st
 def clear_auth_cookies(response: Response) -> None:
     response.delete_cookie(key=ACCESS_COOKIE_NAME, path="/")
     response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/api/v1/auth")
+
+
+def enforce_cookie_csrf(request: Request) -> None:
+    """Cookie 認證之狀態變更請求必須帶自訂防跨站標頭 (X-CloudPrint-Client: 1)，搭配 SameSite=Lax 雙重防禦 CSRF。"""
+    if request.method.upper() in ("GET", "HEAD", "OPTIONS"):
+        return
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        return
+    if (request.headers.get("X-CloudPrint-Client") or "").strip() != "1":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="缺少安全請求標頭 (X-CloudPrint-Client)，已拒絕跨站請求。",
+        )
 
 
 def _extract_raw_access_token(request: Request) -> str:
@@ -140,6 +167,7 @@ async def get_tenant_context(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="請先登入管理帳號。",
         )
+    enforce_cookie_csrf(request)
 
     payload = decode_access_token(raw_token)
     user_id = str(payload["sub"])

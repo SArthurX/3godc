@@ -56,7 +56,7 @@ export async function registerAccount(payload) {
   const resp = await fetch('/api/v1/auth/register', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
     body: JSON.stringify(payload),
   })
   const data = await resp.json().catch(() => ({}))
@@ -72,7 +72,7 @@ export async function loginAccount(email, password) {
   const resp = await fetch('/api/v1/auth/login', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
     body: JSON.stringify({ email, password }),
   })
   const data = await resp.json().catch(() => ({}))
@@ -86,7 +86,11 @@ export async function loginAccount(email, password) {
 
 export async function logoutAccount() {
   try {
-    await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include' })
+    await fetch('/api/v1/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-CloudPrint-Client': '1' },
+    })
   } catch (_) {}
   clearSessionState()
 }

@@ -864,7 +864,13 @@ async def download_order_model(
     if not target.is_relative_to(tenant_root) or not target.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型檔案不存在或已過期。")
 
-    return FileResponse(target, filename=job.original_filename or target.name, media_type="application/octet-stream")
+    safe_dl_name = re.sub(r"[\r\n\"'\\/]+", "_", Path(job.original_filename or target.name).name).strip()[:120] or "model.stl"
+    return FileResponse(
+        target,
+        filename=safe_dl_name,
+        media_type="application/octet-stream",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.delete("/orders/{order_id}", summary="刪除本商店非列印中訂單")

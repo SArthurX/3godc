@@ -10,7 +10,7 @@ CloudPrint SaaS — Public Multi-Tenant Storefront API (/api/v1/shops/{slug}/*)
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
 import math
@@ -22,7 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.commerce.providers.ecpay import ECPayGateway, ECPaySettings
@@ -36,6 +36,7 @@ from app.services.billing.plans import (
     merge_pricing_defaults,
 )
 from app.services.security.crypto import decrypt_secret_dict, generate_opaque_token, hash_opaque_token
+from app.services.security.rate_limit import get_client_ip, order_lookup_limiter, shop_quote_limiter
 from app.services.slicing.geometric_estimator import estimate_mesh_geometry, format_duration_human
 from app.services.slicing.slicer import normalize_strength, slicer_service
 
@@ -44,6 +45,13 @@ router = APIRouter()
 
 TENANT_STORAGE_ROOT = Path("data/tenants")
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+_GCODE_PREVIEW_TTL_HOURS = 24
+
+
+def _safe_filename(raw: str | None, fallback: str = "model.stl") -> str:
+    base = Path(str(raw or fallback)).name
+    cleaned = re.sub(r"[\r\n\"'\\/]+", "_", base).strip()
+    return cleaned[:120] or fallback
 
 
 async def _resolve_active_tenant(slug: str, db: AsyncSession) -> Tenant:
@@ -140,6 +148,7 @@ async def get_shop_public_config(slug: str, db: AsyncSession = Depends(get_db)):
 @router.post("/{slug}/quote", summary="多租戶模型估價（免費版走純幾何算法；進階／專業版走 OrcaSlicer 精準切片）")
 async def quote_shop_model(
     slug: str,
+    request: Request,
     file: list[UploadFile] | None = File(None),
     files: list[UploadFile] | None = File(None),
     profile_id: str | None = Form(None),
@@ -150,6 +159,7 @@ async def quote_shop_model(
     enable_support: bool = Form(True),
     db: AsyncSession = Depends(get_db),
 ):
+    shop_quote_limiter.check(f"quote:{get_client_ip(request)}", detail="估價請求過於頻繁，請稍後再試。")
     tenant = await _resolve_active_tenant(slug, db)
     entitlements = get_plan_entitlements(tenant.plan)
 
@@ -189,7 +199,7 @@ async def quote_shop_model(
     total_bytes = 0
     hasher = hashlib.sha256()
     for idx, up in enumerate(uploads):
-        fname = up.filename or f"model_{idx}.stl"
+        fname = _safe_filename(up.filename, f"model_{idx}.stl")
         data = await up.read(_MAX_UPLOAD_BYTES - total_bytes + 1)
         total_bytes += len(data)
         if total_bytes > _MAX_UPLOAD_BYTES:
@@ -386,12 +396,22 @@ async def get_shop_job_gcode(slug: str, job_id: str, db: AsyncSession = Depends(
     if not job or not job.gcode_available or not job.gcode_storage_key:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="找不到此估價任務的 G-code 檔案。")
 
+    if job.created_at:
+        created = job.created_at if job.created_at.tzinfo else job.created_at.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - created > timedelta(hours=_GCODE_PREVIEW_TTL_HOURS):
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail="G-code 預覽已超過 24 小時保存期限，請重新切片。")
+
     target = Path(job.gcode_storage_key).resolve()
     tenant_root = (TENANT_STORAGE_ROOT / tenant.id).resolve()
     if not target.is_relative_to(tenant_root) or not target.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="G-code 檔案已過期。")
 
-    return FileResponse(target, filename=f"{job.job_key}.gcode", media_type="text/plain")
+    return FileResponse(
+        target,
+        filename=f"{job.job_key}.gcode",
+        media_type="text/plain; charset=utf-8",
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 
 # ── Coupon Validation & Checkout ────────────────────────────────────────
@@ -515,11 +535,19 @@ async def checkout_shop_order(
         now = datetime.now(timezone.utc)
         if not c or (c.expires_at and c.expires_at.replace(tzinfo=timezone.utc) < now):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="無效或已過期的優惠碼。")
-        if c.max_uses is not None and c.used_count >= c.max_uses:
+        # 原子條件遞增 used_count，避免併發下單超用 max_uses
+        res_upd = await db.execute(
+            update(Coupon)
+            .where(
+                Coupon.id == c.id,
+                or_(Coupon.max_uses.is_(None), Coupon.used_count < Coupon.max_uses),
+            )
+            .values(used_count=Coupon.used_count + 1)
+        )
+        if res_upd.rowcount == 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="優惠碼已達使用上限。")
         discount_amount = c.discount_amount
         applied_coupon_code = c.code
-        c.used_count += 1
 
     final_total = max(pricing_calc["shipping_cost"], pricing_calc["subtotal"] - discount_amount)
     gateway = _build_tenant_ecpay_gateway(tenant)
@@ -639,9 +667,11 @@ async def checkout_shop_order(
 async def lookup_shop_order(
     slug: str,
     req: ShopOrderLookupRequest,
+    request: Request,
     x_order_token: str | None = Header(default=None, alias="X-Order-Token"),
     db: AsyncSession = Depends(get_db),
 ):
+    order_lookup_limiter.check(f"lookup:{get_client_ip(request)}", detail="查詢過於頻繁，請稍後再試。")
     tenant = await _resolve_active_tenant(slug, db)
     order = (
         await db.execute(

@@ -143,7 +143,7 @@ async function markOrderStatus(orderId, targetStatus) {
   const resp = await fetch(`/api/v1/dashboard/orders/${encodeURIComponent(orderId)}/status`, {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
     body: JSON.stringify({ status: targetStatus }),
   })
   const data = await resp.json().catch(() => ({}))
@@ -156,7 +156,7 @@ async function createManualProfile() {
   const resp = await fetch('/api/v1/dashboard/profiles/manual', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
     body: JSON.stringify(newProfile),
   })
   const data = await resp.json().catch(() => ({}))
@@ -178,6 +178,7 @@ async function submit3mfUpload() {
   const resp = await fetch('/api/v1/dashboard/profiles/upload-3mf', {
     method: 'POST',
     credentials: 'include',
+    headers: { 'X-CloudPrint-Client': '1' },
     body: fd,
   })
   const data = await resp.json().catch(() => ({}))
@@ -194,6 +195,7 @@ async function deleteProfile(id) {
   const resp = await fetch(`/api/v1/dashboard/profiles/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'include',
+    headers: { 'X-CloudPrint-Client': '1' },
   })
   if (resp.ok) {
     notify('已刪除材質設定檔')
@@ -205,7 +207,7 @@ async function createPrinter() {
   const resp = await fetch('/api/v1/dashboard/printers', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
     body: JSON.stringify(newPrinter),
   })
   const data = await resp.json().catch(() => ({}))
@@ -221,6 +223,7 @@ async function deletePrinter(id) {
   const resp = await fetch(`/api/v1/dashboard/printers/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'include',
+    headers: { 'X-CloudPrint-Client': '1' },
   })
   if (resp.ok) {
     notify('已移除機台')
@@ -232,7 +235,7 @@ async function createCoupon() {
   const resp = await fetch('/api/v1/dashboard/coupons', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
     body: JSON.stringify(newCoupon),
   })
   const data = await resp.json().catch(() => ({}))
@@ -247,6 +250,7 @@ async function deleteCoupon(id) {
   const resp = await fetch(`/api/v1/dashboard/coupons/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'include',
+    headers: { 'X-CloudPrint-Client': '1' },
   })
   if (resp.ok) await loadCoupons()
 }
@@ -267,7 +271,7 @@ async function saveTenantSettings() {
   const resp = await fetch('/api/v1/dashboard/tenant', {
     method: 'PUT',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
     body: JSON.stringify(payload),
   })
   const data = await resp.json().catch(() => ({}))
@@ -283,7 +287,7 @@ async function switchPlan(plan) {
   const resp = await fetch('/api/v1/dashboard/plan', {
     method: 'POST',
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
     body: JSON.stringify({ plan }),
   })
   const data = await resp.json().catch(() => ({}))

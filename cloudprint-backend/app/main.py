@@ -202,6 +202,50 @@ async def _storage_cleanup_loop():
                             logger.info(f"🧹 已自動清理過期暫存檔: {fpath.name}")
                     except OSError:
                         pass
+
+            # 清理各 SaaS 租戶超過 24 小時且未綁定任何訂單之估價暫存模型與 G-code（防磁碟耗盡）
+            tenants_root = Path("data/tenants")
+            if tenants_root.is_dir():
+                try:
+                    from sqlalchemy import select
+                    from app.db.base import get_session_factory
+                    from app.db.models import Order, SliceJob
+
+                    referenced_paths: set[str] = set()
+                    factory = get_session_factory()
+                    async with factory() as db:
+                        rows = (
+                            await db.execute(
+                                select(SliceJob.model_storage_key, SliceJob.gcode_storage_key)
+                                .join(Order, Order.slice_job_id == SliceJob.id)
+                                .where(Order.status.in_(("pending_payment", "queued", "printing")))
+                            )
+                        ).all()
+                        for m_key, g_key in rows:
+                            if m_key:
+                                referenced_paths.add(str(Path(m_key).resolve()))
+                            if g_key:
+                                referenced_paths.add(str(Path(g_key).resolve()))
+
+                    for tenant_dir in tenants_root.iterdir():
+                        if not tenant_dir.is_dir():
+                            continue
+                        for sub in ("models", "gcodes"):
+                            sub_dir = tenant_dir / sub
+                            if not sub_dir.is_dir():
+                                continue
+                            for fpath in sub_dir.iterdir():
+                                if not fpath.is_file() or fpath.name.startswith("."):
+                                    continue
+                                try:
+                                    if str(fpath.resolve()) in referenced_paths:
+                                        continue
+                                    if now_ts - fpath.stat().st_mtime > max_age_sec:
+                                        fpath.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                except Exception as cleanup_err:
+                    logger.warning(f"清理租戶估價暫存檔略過: {cleanup_err}")
         except asyncio.CancelledError:
             raise
         except Exception as e:

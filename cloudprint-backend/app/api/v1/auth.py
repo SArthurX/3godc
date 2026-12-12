@@ -21,6 +21,7 @@ from app.services.security.auth import (
     TenantContext,
     clear_auth_cookies,
     create_access_token,
+    enforce_cookie_csrf,
     get_tenant_context,
     set_auth_cookies,
 )
@@ -30,6 +31,7 @@ from app.services.security.crypto import (
     hash_password,
     verify_password,
 )
+from app.services.security.rate_limit import get_client_ip, login_limiter, register_limiter
 
 router = APIRouter()
 
@@ -107,6 +109,7 @@ async def _issue_session_cookies(
     user: User,
     tenant: Tenant,
     role: str,
+    request: Request | None = None,
 ) -> None:
     access_token = create_access_token(user_id=user.id, tenant_id=tenant.id, role=role)
     raw_refresh = generate_opaque_token(32)
@@ -119,15 +122,17 @@ async def _issue_session_cookies(
         )
     )
     await db.commit()
-    set_auth_cookies(response, access_token=access_token, refresh_token=raw_refresh)
+    set_auth_cookies(response, access_token=access_token, refresh_token=raw_refresh, request=request)
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, summary="註冊新帳號並建立專屬 3D 代印賣場")
 async def register(
     req: RegisterRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
+    register_limiter.check(f"reg:{get_client_ip(request)}", detail="註冊嘗試過於頻繁，請稍後再試。")
     email = req.email.strip().lower()
     if not _EMAIL_RE.fullmatch(email):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="電子信箱格式不正確。")
@@ -229,17 +234,19 @@ async def register(
         is_default=True,
     )
     db.add_all([membership, starter_profile, starter_printer])
-    await _issue_session_cookies(db, response, user=user, tenant=tenant, role="owner")
+    await _issue_session_cookies(db, response, user=user, tenant=tenant, role="owner", request=request)
     return {"success": True, **_serialize_session(user, tenant, "owner")}
 
 
 @router.post("/login", summary="登入商店管理帳號")
 async def login(
     req: LoginRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     email = req.email.strip().lower()
+    login_limiter.check(f"login:{get_client_ip(request)}:{email}", detail="登入嘗試次數過多，請 5 分鐘後再試。")
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if not user or not verify_password(req.password, user.password_hash):
         raise HTTPException(
@@ -257,7 +264,7 @@ async def login(
     if not tenant or not tenant.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="所屬商店已停用。")
 
-    await _issue_session_cookies(db, response, user=user, tenant=tenant, role=membership.role)
+    await _issue_session_cookies(db, response, user=user, tenant=tenant, role=membership.role, request=request)
     return {"success": True, **_serialize_session(user, tenant, membership.role)}
 
 
@@ -267,6 +274,7 @@ async def refresh_session(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
+    enforce_cookie_csrf(request)
     raw_refresh = (request.cookies.get(REFRESH_COOKIE_NAME) or "").strip()
     if not raw_refresh:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="缺少更新憑證，請重新登入。")
@@ -294,7 +302,7 @@ async def refresh_session(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="所屬商店無效。")
 
     rec.revoked_at = now
-    await _issue_session_cookies(db, response, user=user, tenant=tenant, role=membership.role)
+    await _issue_session_cookies(db, response, user=user, tenant=tenant, role=membership.role, request=request)
     return {"success": True, **_serialize_session(user, tenant, membership.role)}
 
 
@@ -304,6 +312,7 @@ async def logout(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
+    enforce_cookie_csrf(request)
     raw_refresh = (request.cookies.get(REFRESH_COOKIE_NAME) or "").strip()
     if raw_refresh:
         token_hash = hash_opaque_token(raw_refresh)
