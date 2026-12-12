@@ -32,6 +32,16 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _parse_iso_dt(value: object) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
 async def _order_status_sync():
     """多機台背景排程：每 5 秒巡迴所有支援遙測之列印機，廣播 SSE 並精準同步該機台之 printing 訂單。"""
     from app.commerce.router import schedule_partner_status_callback
@@ -39,6 +49,9 @@ async def _order_status_sync():
     from app.services.orders.store import order_store
     from app.services.printer.moonraker import PrinterState
     from app.services.printer.registry import printer_registry
+
+    startup_grace_sec = 30.0
+    never_started_timeout_sec = 120.0
 
     while True:
         try:
@@ -49,7 +62,8 @@ async def _order_status_sync():
             ]
             if drivers:
                 all_orders = order_store.list_all(limit=None)
-                now_iso = datetime.now(timezone.utc).isoformat()
+                now_dt = datetime.now(timezone.utc)
+                now_iso = now_dt.isoformat()
                 for drv in drivers:
                     try:
                         t = await drv.get_telemetry()
@@ -70,8 +84,16 @@ async def _order_status_sync():
                             continue
                         order_file = Path(o.get("gcode_filename") or o.get("filename") or "").name
                         mine = bool(order_file and order_file == current)
+                        seen_on_printer = bool(o.get("seen_on_printer"))
                         transitioned_event = ""
                         updated_order = None
+
+                        if mine and t.state in (PrinterState.PRINTING, PrinterState.PAUSED):
+                            if not seen_on_printer:
+                                order_store.update(oid, {"seen_on_printer": True})
+                                o["seen_on_printer"] = True
+                            continue
+
                         if mine and t.state == PrinterState.COMPLETE:
                             updated_order = order_store.update(oid, {"status": "completed", "finished_at": now_iso})
                             schedule_order_completed_email(oid)
@@ -80,9 +102,30 @@ async def _order_status_sync():
                             updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
                             transitioned_event = "failed"
                         elif not mine and t.is_connected:
-                            updated_order = order_store.update(oid, {"status": "completed", "finished_at": now_iso})
-                            schedule_order_completed_email(oid)
-                            transitioned_event = "completed"
+                            started_dt = _parse_iso_dt(o.get("started_at")) or _parse_iso_dt(o.get("created_at"))
+                            elapsed_sec = (now_dt - started_dt).total_seconds() if started_dt else never_started_timeout_sec
+
+                            # 剛下發開印後保留啟動寬限期，等待 Klipper/Moonraker 載入檔案並回報 printing
+                            if not seen_on_printer and elapsed_sec < startup_grace_sec:
+                                continue
+
+                            if t.state in (PrinterState.ERROR, PrinterState.CANCELLED):
+                                updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                                transitioned_event = "failed"
+                            elif t.state == PrinterState.COMPLETE or (
+                                seen_on_printer
+                                and t.state in (PrinterState.STANDBY, PrinterState.PRINTING, PrinterState.PAUSED)
+                            ):
+                                updated_order = order_store.update(oid, {"status": "completed", "finished_at": now_iso})
+                                schedule_order_completed_email(oid)
+                                transitioned_event = "completed"
+                            elif not seen_on_printer and elapsed_sec >= never_started_timeout_sec and t.state == PrinterState.STANDBY:
+                                logger.warning(
+                                    f"⚠️ 訂單 {oid} 開印後超過 {int(never_started_timeout_sec)} 秒仍未在機台 "
+                                    f"{drv.printer_id} 偵測到列印狀態，標記為 failed（不誤發完工信）"
+                                )
+                                updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                                transitioned_event = "failed"
 
                         if transitioned_event and updated_order:
                             schedule_partner_status_callback(updated_order, transitioned_event)

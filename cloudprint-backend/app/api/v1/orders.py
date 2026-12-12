@@ -10,14 +10,12 @@ import json
 import logging
 import re
 import secrets
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Header, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.services.notifications.mailer import schedule_order_completed_email
 from app.services.orders.store import order_store, sanitize_order_for_public
 from app.services.printer.moonraker import PrinterState
 from app.services.printer.registry import printer_registry
@@ -117,43 +115,18 @@ async def _resolve_and_authorize_order(
         )
         enriched["printer_state"] = telemetry.state.value
 
-        oid = order.get("id") or order.get("orderId")
         order_file = Path(order.get("gcode_filename") or order.get("filename") or "").name
         current_file = Path(telemetry.filename or "").name
         is_mine = bool(order_file and order_file == current_file)
 
+        # 查詢端點保持唯讀，不直接改寫訂單狀態；由背景 _order_status_sync 單一權威路徑負責
+        # 狀態轉移、完工通知信、合作夥伴 webhook 回調與遠端 G-code 清理，避免競態與漏發。
         if order.get("status") == "printing":
             if is_mine and telemetry.state in (PrinterState.PRINTING, PrinterState.PAUSED):
                 enriched["status"] = "printing"
                 enriched["progress"] = round(telemetry.progress * 100, 1)
             elif is_mine and telemetry.state == PrinterState.COMPLETE:
-                now_iso = datetime.now(timezone.utc).isoformat()
-                enriched["status"] = "completed"
                 enriched["progress"] = 100
-                enriched["finished_at"] = now_iso
-                if oid:
-                    order_store.update(oid, {"status": "completed", "finished_at": now_iso})
-                    order["status"] = "completed"
-                    order["finished_at"] = now_iso
-                    schedule_order_completed_email(oid)
-            elif is_mine and telemetry.state in (PrinterState.ERROR, PrinterState.CANCELLED):
-                now_iso = datetime.now(timezone.utc).isoformat()
-                enriched["status"] = "failed"
-                enriched["finished_at"] = now_iso
-                if oid:
-                    order_store.update(oid, {"status": "failed", "finished_at": now_iso})
-                    order["status"] = "failed"
-                    order["finished_at"] = now_iso
-            elif not is_mine and telemetry.is_connected:
-                now_iso = datetime.now(timezone.utc).isoformat()
-                enriched["status"] = "completed"
-                enriched["progress"] = 100
-                enriched["finished_at"] = now_iso
-                if oid:
-                    order_store.update(oid, {"status": "completed", "finished_at": now_iso})
-                    order["status"] = "completed"
-                    order["finished_at"] = now_iso
-                    schedule_order_completed_email(oid)
     else:
         enriched["is_printer_connected"] = bool(driver)
         enriched["printer_state"] = "manual" if driver else "unknown"

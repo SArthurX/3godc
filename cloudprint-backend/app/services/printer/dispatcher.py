@@ -262,7 +262,9 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
     access_token = secrets.token_urlsafe(24)
 
     queue_position = sum(1 for o in all_existing if o.get("status") in ("queued", "printing")) + 1
-    initial_status = "printing" if is_admin else "queued"
+    # 即使管理員直接開印，也先以 queued 建立紀錄，待 G-code 上傳並成功啟動列印後才轉為 printing，
+    # 避免上傳期間背景同步誤判機台空閒而提前將訂單標記為 completed。
+    initial_status = "queued"
 
     active_profile_id = None
     active_config_hash = None
@@ -392,6 +394,18 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"向「{driver.name}」上傳或啟動列印時失敗，請檢查機台狀態。",
             )
+
+        started_iso = datetime.now(timezone.utc).isoformat()
+        order_record["status"] = "printing"
+        order_record["started_at"] = started_iso
+        order_store.update(
+            order_id,
+            {
+                "status": "printing",
+                "printer_id": driver.printer_id,
+                "started_at": started_iso,
+            },
+        )
 
     cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
 
