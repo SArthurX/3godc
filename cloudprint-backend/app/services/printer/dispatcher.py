@@ -143,7 +143,7 @@ async def resolve_or_download_gcode(safe_name: str) -> Path | None:
 
 def cleanup_gcode_if_unreferenced(gcode_filename: str, exclude_order_id: str | None = None) -> None:
     """當訂單開印完成下發或失敗時，若無其他 queued 訂單引用同一份 G-code，則刪除本地檔案釋放空間。"""
-    for o in order_store.list_all(limit=500):
+    for o in order_store.list_all(limit=None):
         oid = o.get("id") or o.get("orderId")
         if exclude_order_id and oid == exclude_order_id:
             continue
@@ -229,7 +229,7 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
             weight_g = cached.weight_g
 
     raw_mat, raw_ship, calculated_total = calculate_price(weight_g)
-    all_existing = order_store.list_all(limit=500)
+    all_existing = order_store.list_all(limit=None)
 
     discount_amount = 0
     applied_coupon: str | None = None
@@ -490,7 +490,7 @@ async def execute_dispatch_next(
                 detail=f"機台「{driver.name}」目前狀態為 '{telemetry.state.value}'（非空閒就緒狀態），無法調度新任務。",
             )
 
-        all_orders = order_store.list_all(limit=500)
+        all_orders = order_store.list_all(limit=None)
         queued_orders = [o for o in all_orders if o.get("status") == "queued"]
         queued_orders.sort(key=lambda x: x.get("created_at", ""))
 
@@ -606,7 +606,7 @@ async def execute_dispatch_next(
 
 async def build_print_queue_snapshot(printer_id: str | None = None) -> dict:
     """查詢當前在佇列中等待開印的訂單清單與機台狀態（支援依 printer_id 篩選）。"""
-    all_orders = order_store.list_all(limit=500)
+    all_orders = order_store.list_all(limit=None)
     queued_orders = [o for o in all_orders if o.get("status") == "queued"]
     queued_orders.sort(key=lambda x: x.get("created_at", ""))
 
@@ -666,7 +666,7 @@ async def mark_active_printing_orders(
     if active_order and (active_order.get("id") or active_order.get("orderId")):
         affected = [active_order]
     elif mark_all_printing:
-        all_printing = [o for o in order_store.list_all(limit=500) if o.get("status") == "printing"]
+        all_printing = [o for o in order_store.list_all(limit=None) if o.get("status") == "printing"]
         if printer_id:
             affected = [o for o in all_printing if _order_belongs_to_printer(o, printer_id)]
         else:
@@ -688,7 +688,7 @@ async def mark_active_printing_orders(
                     (other.get("id") or other.get("orderId")) != oid
                     and other.get("status") in ("queued", "printing")
                     and Path(other.get("gcode_filename") or other.get("filename") or "").name == safe
-                    for other in order_store.list_all(limit=500)
+                    for other in order_store.list_all(limit=None)
                 )
                 if not still_needed:
                     drv = printer_registry.get(printer_id) if printer_id else printer_registry.resolve_for_order(o)

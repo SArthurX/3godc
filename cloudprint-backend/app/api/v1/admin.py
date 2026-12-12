@@ -241,7 +241,7 @@ async def admin_list_orders(
     limit: int = Query(default=200, ge=1, le=500),
     identity: str = Depends(require_admin),
 ):
-    all_orders = order_store.list_all(limit=500)
+    all_orders = order_store.list_all(limit=None)
     counts: dict[str, int] = {
         "all": len(all_orders),
         "pending_payment": 0,
@@ -631,7 +631,7 @@ async def admin_mark_manual_order_status(
 
 @router.get("/printers", summary="管理員取得所有已註冊列印機、能力與即時狀態")
 async def admin_list_printers(identity: str = Depends(require_admin)):
-    all_orders = order_store.list_all(limit=500)
+    all_orders = order_store.list_all(limit=None)
     fleet = await _build_fleet_status_list(all_orders)
     return {
         "success": True,
@@ -701,7 +701,7 @@ async def admin_create_printer(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     printer_registry.reload()
-    all_orders = order_store.list_all(limit=500)
+    all_orders = order_store.list_all(limit=None)
     fleet = await _build_fleet_status_list(all_orders)
     created_entry = next((p for p in fleet if p["id"] == saved["id"]), None)
     logger.info(f"🖨️ 管理員 ({identity}) 新增列印機: {saved['id']} ({saved['driver']} / {saved['name']})")
@@ -730,7 +730,7 @@ async def admin_update_printer(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
     printer_registry.reload()
-    all_orders = order_store.list_all(limit=500)
+    all_orders = order_store.list_all(limit=None)
     fleet = await _build_fleet_status_list(all_orders)
     updated_entry = next((p for p in fleet if p["id"] == saved["id"]), None)
     logger.info(f"🖨️ 管理員 ({identity}) 更新列印機: {saved['id']} ({saved['driver']} / {saved['name']})")
@@ -749,7 +749,7 @@ async def admin_delete_printer(
     identity: str = Depends(require_admin),
 ):
     clean_id = printer_id.strip().lower()
-    all_orders = order_store.list_all(limit=500)
+    all_orders = order_store.list_all(limit=None)
     for o in all_orders:
         if o.get("status") != "printing":
             continue

@@ -48,7 +48,7 @@ async def _order_status_sync():
                 if drv.capabilities.supports_telemetry
             ]
             if drivers:
-                all_orders = order_store.list_all(limit=500)
+                all_orders = order_store.list_all(limit=None)
                 now_iso = datetime.now(timezone.utc).isoformat()
                 for drv in drivers:
                     try:
@@ -112,7 +112,7 @@ async def _storage_cleanup_loop():
         try:
             now_dt = datetime.now(timezone.utc)
             now_ts = time.time()
-            all_orders = order_store.list_all(limit=500)
+            all_orders = order_store.list_all(limit=None)
             for o in all_orders:
                 if o.get("status") != "pending_payment":
                     continue
@@ -140,7 +140,7 @@ async def _storage_cleanup_loop():
 
             active_files = {
                 Path(o.get("gcode_filename") or o.get("filename") or "").name
-                for o in order_store.list_all(limit=500)
+                for o in order_store.list_all(limit=None)
                 if o.get("status") in ("queued", "printing")
             }
             for folder in (settings.upload_path, settings.gcode_path):

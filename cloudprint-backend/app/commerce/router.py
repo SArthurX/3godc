@@ -290,7 +290,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
     craft_fee = pricing_calc["craft_fee"]
     subtotal = pricing_calc["subtotal"]
 
-    all_existing = order_store.list_all(limit=500)
+    all_existing = order_store.list_all(limit=None)
 
     # 3. 驗證優惠碼
     discount_amount = 0
@@ -713,6 +713,18 @@ async def create_logistics_map(req: LogisticsMapRequest):
     return res
 
 
+def _safe_json_for_script(obj: Any) -> str:
+    """安全序列化為可嵌入 <script> 區塊的 JSON，防止 </script> 跳出與行終止符注入 (XSS)。"""
+    return (
+        json.dumps(obj, ensure_ascii=False)
+        .replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 @router.post(
     "/logistics/map/callback",
     summary="接收超商電子地圖選店結果並回傳給前端視窗",
@@ -731,21 +743,25 @@ async def logistics_map_callback(request: Request):
     extra_data = str(form.get("ExtraData") or "").strip()
     target_origin, fallback_url = resolve_map_session(extra_data)
 
+    if not fallback_url.startswith(("https://", "http://", "/")):
+        fallback_url = "/checkout"
+
     store_obj = {
         "storeId": store_id,
         "storeName": store_name,
         "storeAddress": store_address,
         "address": store_address,
     }
-    store_payload = json.dumps(
+    store_payload = _safe_json_for_script(
         {
             "type": "CLOUDPRINT_CVS_STORE_SELECTED",
             "store": store_obj,
-        },
-        ensure_ascii=False,
+        }
     )
     encoded_store = urllib.parse.quote(json.dumps(store_obj, ensure_ascii=False), safe="")
     fallback_with_store = f"{fallback_url.split('#', 1)[0]}#cvs_store={encoded_store}" if store_id else fallback_url
+    safe_target_origin = _safe_json_for_script(target_origin)
+    safe_fallback_href = _safe_json_for_script(fallback_with_store)
     safe_name = html.escape(store_name or "7-ELEVEN 門市")
     safe_id = html.escape(store_id)
 
@@ -772,14 +788,17 @@ async def logistics_map_callback(request: Request):
         localStorage.setItem('cloudprint_selected_cvs_store', JSON.stringify(data.store));
       }} catch (e) {{}}
       if (window.opener && !window.opener.closed) {{
-        window.opener.postMessage(data, {json.dumps(target_origin)});
+        window.opener.postMessage(data, {safe_target_origin});
         window.close();
       }} else {{
-        window.location.href = {json.dumps(fallback_with_store)};
+        window.location.href = {safe_fallback_href};
       }}
     }})();
   </script>
 </body>
 </html>"""
-    return HTMLResponse(content=html_content)
+    return HTMLResponse(
+        content=html_content,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 

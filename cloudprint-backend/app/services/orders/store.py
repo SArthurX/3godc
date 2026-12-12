@@ -299,14 +299,14 @@ class LocalOrderStore:
                 return True
         return False
 
-    def list_all(self, limit: int = 50) -> list[dict[str, Any]]:
-        """取得所有訂單（依建立時間倒序，僅供後台內部調用）。"""
+    def list_all(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """取得所有訂單（依建立時間倒序；limit=None 時回傳全量，避免超過筆數上限時漏掃活躍單）。"""
         sorted_orders = sorted(
             self._orders.values(),
             key=lambda x: x.get("created_at", ""),
             reverse=True,
         )
-        return sorted_orders[:limit]
+        return sorted_orders if limit is None else sorted_orders[:limit]
 
 
 # 全域單例

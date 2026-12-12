@@ -604,12 +604,19 @@ class TestECPayCreditFlow(unittest.TestCase):
                 map_cb = client.post(
                     "/api/v1/commerce/logistics/map/callback",
                     content=urllib.parse.urlencode(
-                        {"CVSStoreID": "131386", "CVSStoreName": "台科門市", "CVSAddress": "台北市大安區"}
+                        {
+                            "CVSStoreID": "131386",
+                            "CVSStoreName": "台科門市</script><script>alert(1)</script>",
+                            "CVSAddress": "台北市大安區",
+                        }
                     ).encode("utf-8"),
                     headers={"Content-Type": "application/x-www-form-urlencoded"},
                 )
                 self.assertEqual(map_cb.status_code, 200)
                 self.assertIn("#cvs_store=", map_cb.text)
+                self.assertNotIn("</script><script>alert(1)</script>", map_cb.text)
+                self.assertIn("\\u003c/script\\u003e", map_cb.text)
+                self.assertEqual(map_cb.headers.get("x-content-type-options"), "nosniff")
                 cfg_store.update({"commerce": {"logistics_provider": "mock"}})
 
                 # 5. 舊的嘗試編號 (trade_no_1) 失敗回調不應覆蓋較新的 trade_no_2

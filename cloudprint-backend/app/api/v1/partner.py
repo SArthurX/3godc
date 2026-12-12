@@ -333,7 +333,7 @@ async def partner_checkout(
                 )
 
         gateway = None if parsed.skip_payment else get_payment_gateway()
-        all_existing = order_store.list_all(limit=500)
+        all_existing = order_store.list_all(limit=None)
         queue_position = sum(1 for o in all_existing if o.get("status") in ("queued", "printing")) + 1
         initial_status = "pending_payment" if gateway else "queued"
         initial_pay_status = "unpaid" if gateway else "paid"
