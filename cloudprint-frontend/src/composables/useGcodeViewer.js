@@ -65,7 +65,31 @@ export function useGcodeViewer() {
   let material = null
   let animationFrameId = null
   let resizeObserver = null
+  let colorSchemeQuery = null
   let container = null
+
+  const getGridColors = () => {
+    const isDark =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+    return isDark ? [0x5E564E, 0x3A342F] : [0xC4B8A9, 0xE0D5C8]
+  }
+
+  const rebuildGridHelper = () => {
+    if (!scene) return
+    if (gridHelper) {
+      scene.remove(gridHelper)
+      gridHelper.geometry?.dispose()
+      gridHelper.material?.dispose()
+    }
+    const [centerColor, lineColor] = getGridColors()
+    gridHelper = new THREE.GridHelper(BED_SIZE, 22, centerColor, lineColor)
+    gridHelper.position.y = -0.1
+    scene.add(gridHelper)
+  }
+
+  const handleThemeChange = () => rebuildGridHelper()
 
   // 解析結果
   let sourcePositions = null
@@ -166,10 +190,8 @@ export function useGcodeViewer() {
     controls.minDistance = 10
     controls.maxDistance = 800
 
-    // Build plate grid: stone #C4B8A9 center line, clay #E0D5C8 grid
-    gridHelper = new THREE.GridHelper(BED_SIZE, 22, 0xC4B8A9, 0xE0D5C8)
-    gridHelper.position.y = -0.1
-    scene.add(gridHelper)
+    // Build plate grid synced with browser light/dark theme
+    rebuildGridHelper()
 
     // Nozzle marker: terracotta #C4956A
     nozzle = new THREE.Mesh(
@@ -182,6 +204,10 @@ export function useGcodeViewer() {
     resizeObserver = new ResizeObserver(() => handleResize())
     resizeObserver.observe(containerEl)
     window.addEventListener('resize', handleResize)
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
+      colorSchemeQuery.addEventListener?.('change', handleThemeChange)
+    }
 
     animate()
   }
@@ -355,6 +381,10 @@ export function useGcodeViewer() {
       resizeObserver = null
     }
     window.removeEventListener('resize', handleResize)
+    if (colorSchemeQuery) {
+      colorSchemeQuery.removeEventListener?.('change', handleThemeChange)
+      colorSchemeQuery = null
+    }
 
     disposeToolpath()
 

@@ -37,6 +37,39 @@
   --font-body: 'Inter', 'Noto Sans JP', system-ui, sans-serif;
 }
 
+/* ── Auto Theme Sync (依瀏覽器深淺色自動切換炭灰工藝主題) ── */
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      /* Background & Surface — Warm Charcoal Atelier (炭灰職人窯燒風) */
+      --color-cream: #1E1C1A;
+      --color-oatmeal: #262320;
+      --color-linen: #2E2A27;
+
+      /* Borders & Subtle */
+      --color-clay: #433D38;
+      --color-stone: #5E564E;
+
+      /* Text */
+      --color-charcoal: #F2EDE6;
+      --color-warm-gray: #BDB4A8;
+      --color-light-gray: #91887C;
+
+      /* Accent */
+      --color-terracotta: #D6A474;
+      --color-copper: #C48F5C;
+
+      /* Status */
+      --color-sage: #9AB897;
+      --color-rose: #D48E8E;
+    }
+  }
+}
+
 /* ── Base Styles ──────────────────────────────── */
 
 ::selection {

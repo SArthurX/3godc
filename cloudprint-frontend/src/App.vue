@@ -3,6 +3,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { ref, computed, onMounted } from 'vue'
 import { pricingInfo, contactInfo, slicerConfig, loadSiteConfig, formatPricePerMinute } from './composables/useSiteConfig.js'
 import { useOnboardingGuide } from './composables/useOnboardingGuide.js'
+import BrandLogo from './components/BrandLogo.vue'
 import GuideModal from './components/GuideModal.vue'
 
 const route = useRoute()
@@ -54,10 +55,8 @@ function onPricingFocusOut(event) {
       <div class="max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
         <!-- Logo -->
         <router-link to="/" class="group flex items-center gap-3">
-          <div class="w-8 h-8 rounded-full border border-clay flex items-center justify-center group-hover:border-terracotta transition-colors duration-300">
-            <svg aria-hidden="true" class="w-4 h-4 text-terracotta" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-              <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
+          <div class="w-9 h-9 rounded-full border border-clay bg-oatmeal/70 flex items-center justify-center text-charcoal group-hover:border-terracotta transition-colors duration-300">
+            <BrandLogo class="w-5 h-5" />
           </div>
           <div>
             <span class="font-heading text-xl text-charcoal tracking-wide">CloudPrint</span>

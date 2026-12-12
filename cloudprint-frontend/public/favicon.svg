@@ -1,22 +1,40 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <!-- CloudPrint 3D Printing Layered Craft Icon -->
+  <style>
+    .frame { stroke: #2C2825; }
+    .cloud { stroke: #2C2825; fill: #2C2825; fill-opacity: 0.08; }
+    .accent { stroke: #C4956A; fill: #C4956A; }
+    @media (prefers-color-scheme: dark) {
+      .frame { stroke: #F2EDE6; }
+      .cloud { stroke: #F2EDE6; fill: #F2EDE6; fill-opacity: 0.1; }
+      .accent { stroke: #D6A474; fill: #D6A474; }
+    }
+  </style>
+  <!-- CloudPrint: 3D Printer Gantry + Isometric Print + Cloud Base -->
   <path
-    d="M16 3L28 9.5L16 16L4 9.5Z"
-    stroke="#C4956A"
+    class="frame"
+    d="M7 20.4V6.4C7 5.07 8.07 4 9.4 4H22.6C23.93 4 25 5.07 25 6.4V20.4"
     stroke-width="2"
     stroke-linecap="round"
+  />
+  <path class="frame" d="M7 9H25" stroke-width="1.3" opacity="0.4" />
+  <path class="accent" d="M13.5 6.8H18.5V10.1L16 13.2L13.5 10.1V6.8Z" stroke="none" />
+  <path
+    class="accent"
+    d="M16 14.8L20.5 17.3V22.3L16 24.8L11.5 22.3V17.3L16 14.8Z"
+    fill-opacity="0.2"
+    stroke-width="1.9"
     stroke-linejoin="round"
   />
   <path
-    d="M4 16L16 22.5L28 16"
-    stroke="#C4956A"
-    stroke-width="2"
-    stroke-linecap="round"
+    class="accent"
+    d="M11.5 17.3L16 19.8L20.5 17.3M16 19.8V24.8"
+    fill="none"
+    stroke-width="1.5"
     stroke-linejoin="round"
   />
   <path
-    d="M4 22.5L16 29L28 22.5"
-    stroke="#C4956A"
+    class="cloud"
+    d="M9.8 21.2C8.9 20.2 7.2 20.2 6.4 21.3C4.4 21.6 3 23.2 3 25C3 27 4.6 28.5 6.7 28.5H25.3C27.4 28.5 29 27 29 25C29 23.2 27.6 21.6 25.6 21.3C24.8 20.2 23.1 20.2 22.2 21.2"
     stroke-width="2"
     stroke-linecap="round"
     stroke-linejoin="round"

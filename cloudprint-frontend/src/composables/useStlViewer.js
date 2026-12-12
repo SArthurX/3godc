@@ -43,7 +43,34 @@ export function useStlViewer(buildVolumeRef = null) {
   let scanStartTime = 0
   let animationFrameId = null
   let resizeObserver = null
+  let colorSchemeQuery = null
   let container = null
+
+  const getGridColors = () => {
+    const isDark =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+    return isDark ? [0x5E564E, 0x3A342F] : [0xC4B8A9, 0xE0D5C8]
+  }
+
+  const rebuildGridHelper = () => {
+    if (!scene) return
+    if (gridHelper) {
+      scene.remove(gridHelper)
+      gridHelper.geometry?.dispose()
+      gridHelper.material?.dispose()
+    }
+    const limit = buildVolumeRef?.value
+    const plateSize = Math.max(limit?.x || 220, limit?.y || 220)
+    const divisions = Math.max(10, Math.round(plateSize / 10))
+    const [centerColor, lineColor] = getGridColors()
+    gridHelper = new THREE.GridHelper(plateSize, divisions, centerColor, lineColor)
+    gridHelper.position.y = -0.1
+    scene.add(gridHelper)
+  }
+
+  const handleThemeChange = () => rebuildGridHelper()
 
   const handleResize = () => {
     if (!container || !renderer || !camera) return
@@ -154,15 +181,9 @@ export function useStlViewer(buildVolumeRef = null) {
     bottomLight.position.set(40, -220, 40)
     scene.add(bottomLight)
 
-    // ── Grid Floor (同步啟用 3MF 熱床跨距) ──────
-    // Center line: stone #C4B8A9, grid lines: clay #E0D5C8
+    // ── Grid Floor (同步啟用 3MF 熱床跨距與深淺色主題) ──
     // 微微下移 0.1mm 避免與模型底面 (y=0) 發生 Z-fighting 閃爍
-    const limit = buildVolumeRef?.value
-    const plateSize = Math.max(limit?.x || 220, limit?.y || 220)
-    const divisions = Math.max(10, Math.round(plateSize / 10))
-    gridHelper = new THREE.GridHelper(plateSize, divisions, 0xC4B8A9, 0xE0D5C8)
-    gridHelper.position.y = -0.1
-    scene.add(gridHelper)
+    rebuildGridHelper()
 
     // Subtle soft shadow ground plane
     const shadowGeo = new THREE.PlaneGeometry(300, 300)
@@ -173,10 +194,14 @@ export function useStlViewer(buildVolumeRef = null) {
     shadowPlane.receiveShadow = true
     scene.add(shadowPlane)
 
-    // ── Resize Observer & Window Resize ───────────
+    // ── Resize Observer, Window Resize & Theme Sync ─
     resizeObserver = new ResizeObserver(() => handleResize())
     resizeObserver.observe(containerEl)
     window.addEventListener('resize', handleResize)
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
+      colorSchemeQuery.addEventListener?.('change', handleThemeChange)
+    }
 
     // ── Animation Loop ────────────────────────────
     animate()
@@ -467,6 +492,10 @@ export function useStlViewer(buildVolumeRef = null) {
     }
 
     window.removeEventListener('resize', handleResize)
+    if (colorSchemeQuery) {
+      colorSchemeQuery.removeEventListener?.('change', handleThemeChange)
+      colorSchemeQuery = null
+    }
 
     disposeCurrentGroup()
 
