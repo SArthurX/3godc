@@ -158,13 +158,12 @@ class TestMultiColorSlicingAndGcodeSafety(unittest.TestCase):
     def test_orca_preserve_3mf_cli_and_security(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            profiles_dir = tmp_root / "profiles"
             custom_dir = tmp_root / "custom"
             synced_dir = tmp_root / "synced"
             jobs_dir = tmp_root / "jobs"
-            for d in (profiles_dir, custom_dir, synced_dir, jobs_dir):
+            for d in (custom_dir, synced_dir, jobs_dir):
                 d.mkdir(parents=True, exist_ok=True)
-            (profiles_dir / "bambu_ams.3mf").write_bytes(_make_profile_3mf())
+            (custom_dir / "bambu_ams.3mf").write_bytes(_make_profile_3mf())
 
             captured_cmds: list[list[str]] = []
 
@@ -186,7 +185,6 @@ class TestMultiColorSlicingAndGcodeSafety(unittest.TestCase):
 
             with (
                 mock.patch.object(orca_main, "ORCA_API_KEY", "test-orca-key"),
-                mock.patch.object(orca_main, "PROFILES_DIR", profiles_dir),
                 mock.patch.object(orca_main, "CUSTOM_PROFILES_DIR", custom_dir),
                 mock.patch.object(orca_main, "SYNCED_PROFILES_DIR", synced_dir),
                 mock.patch.object(orca_main, "JOBS_DIR", jobs_dir),

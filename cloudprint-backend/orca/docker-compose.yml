@@ -14,7 +14,6 @@ services:
       - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-}
       - MAX_CONCURRENT_SLICES=${MAX_CONCURRENT_SLICES:-2}
     volumes:
-      - ./profiles:/app/profiles:ro
       - ./custom_profiles:/app/data/profiles
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]

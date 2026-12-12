@@ -319,12 +319,6 @@ function requestDelete(profileId) {
                     {{ prof.filament_type || '未標示' }}
                   </span>
                   <span
-                    class="px-2 py-0.5 rounded-full text-[10px] border"
-                    :class="prof.source === 'uploaded' ? 'border-copper/30 bg-copper/10 text-copper' : 'border-clay bg-linen text-warm-gray'"
-                  >
-                    {{ prof.source === 'uploaded' ? '後台上傳' : '內建基底' }}
-                  </span>
-                  <span
                     v-if="prof.is_active || prof.profile_id === activeProfileId"
                     class="px-2 py-0.5 rounded-full text-[11px] font-medium border border-sage/40 bg-sage/15 text-sage"
                   >
@@ -403,7 +397,7 @@ function requestDelete(profileId) {
           </span>
 
           <div class="flex items-center gap-2 shrink-0">
-            <template v-if="prof.deletable && !(prof.is_active || prof.profile_id === activeProfileId)">
+            <template v-if="!(prof.is_active || prof.profile_id === activeProfileId)">
               <button
                 v-if="confirmDeleteId === prof.profile_id"
                 type="button"

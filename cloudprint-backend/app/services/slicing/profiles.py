@@ -4,7 +4,7 @@ CloudPrint Backend — 3MF 切片設定檔解析與管理 (ProfileManager)
 職責：
 1. 嚴格驗證並從 OrcaSlicer 匯出的 `.3mf` 專案檔 (`Metadata/project_settings.config`) 解析機台、工藝、線材與成型範圍
 2. 防護惡意 3MF 上傳（ZIP 炸彈、路徑穿越、符號連結、post_process 腳本注入、缺少關鍵安全參數）
-3. 統一管理管理員網頁上傳目錄 (`data/profiles/`) 與版本庫基底目錄 (`orca/profiles/`)，上傳檔持久化且優先覆蓋
+3. 統一管理管理員於 /admin 網頁上傳之 .3mf 設定檔（持久化於 `data/profiles/`），全面支援新增、切換與刪除
 """
 
 from __future__ import annotations
@@ -69,8 +69,8 @@ class ThreeMFProfile:
     bed_target: float
     build_volume: tuple[float, float, float]
     cli_settings_json: bytes
-    source: str = "builtin"
-    deletable: bool = False
+    source: str = "uploaded"
+    deletable: bool = True
 
     def to_dict(self, active_id: str | None = None) -> dict:
         return {
@@ -293,8 +293,8 @@ def _parse_3mf_bytes(
     profile_id: str,
     path: Path,
     *,
-    source: str = "builtin",
-    deletable: bool = False,
+    source: str = "uploaded",
+    deletable: bool = True,
 ) -> ThreeMFProfile:
     """驗證並解析 .3mf 二進位內容中的 Metadata/project_settings.config。"""
     filename = path.name
@@ -400,19 +400,8 @@ class ProfileManager:
         return (backend_root / configured).resolve()
 
     @property
-    def profiles_dir(self) -> Path:
-        configured = Path(settings.orca_profiles_dir)
-        if configured.is_absolute():
-            return configured
-        backend_root = Path(__file__).resolve().parents[3]
-        cand = backend_root / configured
-        if cand.exists():
-            return cand.resolve()
-        return (backend_root / "orca" / "profiles").resolve()
-
-    @property
     def active_config_path(self) -> Path:
-        return self.profiles_dir / "active.json"
+        return self.custom_profiles_dir / "active.json"
 
     def validate_profile_id(self, profile_id: str) -> str:
         clean = (profile_id or "").strip()
@@ -430,14 +419,10 @@ class ProfileManager:
         if custom_path.is_file():
             return custom_path, "uploaded", True
 
-        builtin_path = self.profiles_dir / f"{profile_id}.3mf"
-        if builtin_path.is_file():
-            return builtin_path, "builtin", False
-
         return None
 
     def get_active_profile_id(self) -> str | None:
-        """讀取當前明確指定的預設 profile_id（優先讀 data/runtime_config.json，次讀 active.json，再讀 ORCA_ACTIVE_PROFILE）。
+        """讀取當前明確指定的預設 profile_id（優先讀 data/runtime_config.json，次讀 data/profiles/active.json，再讀 ORCA_ACTIVE_PROFILE）。
         絕不自動猜測或隨便抓取目錄下的檔案。
         """
         runtime_active = runtime_config.get_active_profile_id()
@@ -449,18 +434,17 @@ class ProfileManager:
             except SlicerProfileError:
                 pass
 
-        for folder in (self.custom_profiles_dir, self.profiles_dir):
-            active_file = folder / "active.json"
-            if active_file.is_file():
-                try:
-                    data = json.loads(active_file.read_text(encoding="utf-8"))
-                    active_id = str(data.get("active_profile_id") or "").strip()
-                    if active_id:
-                        clean = self.validate_profile_id(active_id)
-                        if self._find_profile_file(clean):
-                            return clean
-                except Exception as e:
-                    logger.warning(f"讀取 {active_file} 失敗: {e}")
+        active_file = self.custom_profiles_dir / "active.json"
+        if active_file.is_file():
+            try:
+                data = json.loads(active_file.read_text(encoding="utf-8"))
+                active_id = str(data.get("active_profile_id") or "").strip()
+                if active_id:
+                    clean = self.validate_profile_id(active_id)
+                    if self._find_profile_file(clean):
+                        return clean
+            except Exception as e:
+                logger.warning(f"讀取 {active_file} 失敗: {e}")
 
         env_active = (settings.orca_active_profile or "").strip()
         if env_active:
@@ -471,16 +455,15 @@ class ProfileManager:
         return None
 
     def set_active_profile_id(self, profile_id: str) -> ThreeMFProfile:
-        """設定預設啟用的 3MF 設定檔（先確認檔案存在且合法，寫入 runtime_config.json 與 active.json）。"""
+        """設定預設啟用的 3MF 設定檔（先確認檔案存在且合法，寫入 runtime_config.json 與 data/profiles/active.json）。"""
         prof = self.get_profile(profile_id)
         runtime_config.set_active_profile_id(prof.profile_id)
         payload = json.dumps({"active_profile_id": prof.profile_id}, indent=2, ensure_ascii=False) + "\n"
-        for folder in (self.custom_profiles_dir, self.profiles_dir):
-            try:
-                folder.mkdir(parents=True, exist_ok=True)
-                (folder / "active.json").write_text(payload, encoding="utf-8")
-            except OSError as e:
-                logger.debug(f"無法寫入 {folder / 'active.json'}（唯讀掛載屬正常現象）: {e}")
+        try:
+            self.custom_profiles_dir.mkdir(parents=True, exist_ok=True)
+            (self.custom_profiles_dir / "active.json").write_text(payload, encoding="utf-8")
+        except OSError as e:
+            logger.debug(f"無法寫入 {self.custom_profiles_dir / 'active.json'}: {e}")
         return prof
 
     def get_profile(self, profile_id: str | None = None) -> ThreeMFProfile:
@@ -526,14 +509,12 @@ class ProfileManager:
         return prof.path.read_bytes()
 
     def list_profiles(self) -> tuple[str | None, list[ThreeMFProfile]]:
-        """列出上傳目錄與內建目錄所有合法的 .3mf 設定檔（同 ID 以上傳版本優先）。"""
+        """列出後台上傳目錄 (data/profiles/) 中所有合法的 .3mf 設定檔。"""
         active_id = self.get_active_profile_id()
         seen_ids: set[str] = set()
 
-        for folder in (self.custom_profiles_dir, self.profiles_dir):
-            if not folder.is_dir():
-                continue
-            for p in sorted(folder.glob("*.3mf")):
+        if self.custom_profiles_dir.is_dir():
+            for p in sorted(self.custom_profiles_dir.glob("*.3mf")):
                 try:
                     pid = self.validate_profile_id(p.stem)
                     seen_ids.add(pid)
@@ -583,7 +564,7 @@ class ProfileManager:
         return prof
 
     def delete_profile(self, profile_id: str) -> None:
-        """刪除後台上傳的 .3mf 設定檔（禁止刪除當前啟用中的預設設定檔或唯讀內建檔）。"""
+        """刪除後台上傳的 .3mf 設定檔（禁止刪除當前啟用中的預設設定檔）。"""
         clean_id = self.validate_profile_id(profile_id)
         active_id = self.get_active_profile_id()
         if clean_id == active_id:
@@ -597,13 +578,6 @@ class ProfileManager:
             custom_path.unlink()
             self._cache.pop(clean_id, None)
             return
-
-        builtin_path = self.profiles_dir / f"{clean_id}.3mf"
-        if builtin_path.is_file():
-            raise SlicerProfileError(
-                f"'{clean_id}.3mf' 為系統唯讀內建設定檔，無法從網頁刪除（可透過上傳同名檔案覆寫）。",
-                code="BUILTIN_PROFILE_READONLY",
-            )
 
         raise SlicerProfileError(f"找不到要刪除的 3MF 設定檔: '{clean_id}.3mf'", code="PROFILE_NOT_FOUND")
 

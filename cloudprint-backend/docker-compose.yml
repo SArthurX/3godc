@@ -21,7 +21,6 @@ services:
       - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-}
       - MAX_CONCURRENT_SLICES=${MAX_CONCURRENT_SLICES:-2}
     volumes:
-      - ./orca/profiles:/app/profiles:ro
       - ./data/profiles:/app/data/profiles:ro
       - ./orca/custom_profiles:/app/synced_profiles
     healthcheck:
@@ -54,7 +53,6 @@ services:
       - PORT=8000
       - ENVIRONMENT=${ENVIRONMENT:-production}
       - ADMIN_TOKEN=${ADMIN_TOKEN}
-      - ORCA_PROFILES_DIR=/app/orca/profiles
       - CUSTOM_PROFILES_DIR=/app/data/profiles
       - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-}
       # 同機容器內網直連 orca 切片服務，0 網路延遲
@@ -72,7 +70,6 @@ services:
       - ./data:/app/data
       - ./uploads:/app/uploads
       - ./gcodes:/app/gcodes
-      - ./orca/profiles:/app/orca/profiles:ro
     depends_on:
       - orca
     healthcheck:

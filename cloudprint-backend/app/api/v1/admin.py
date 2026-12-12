@@ -1069,7 +1069,7 @@ async def admin_delete_profile(
     except SlicerProfileError as e:
         if e.code == "PROFILE_NOT_FOUND":
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
-        if e.code in {"PROFILE_IN_USE", "BUILTIN_PROFILE_READONLY"}:
+        if e.code == "PROFILE_IN_USE":
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
 

@@ -36,11 +36,10 @@ app = FastAPI(
     openapi_url="/openapi.json" if _ENABLE_DOCS else None,
 )
 
-PROFILES_DIR = Path(os.getenv("ORCA_PROFILES_DIR", str(Path(__file__).parent / "profiles")))
 CUSTOM_PROFILES_DIR = Path(os.getenv("ORCA_CUSTOM_PROFILES_DIR", "/app/data/profiles"))
 SYNCED_PROFILES_DIR = Path(os.getenv("ORCA_SYNCED_PROFILES_DIR", "/app/synced_profiles"))
-ACTIVE_CONFIG_FILE = PROFILES_DIR / "active.json"
 CUSTOM_ACTIVE_CONFIG_FILE = CUSTOM_PROFILES_DIR / "active.json"
+SYNCED_ACTIVE_CONFIG_FILE = SYNCED_PROFILES_DIR / "active.json"
 DEFAULT_ACTIVE_PROFILE = os.getenv("ORCA_ACTIVE_PROFILE", "").strip()
 
 ORCA_BIN = os.getenv("ORCA_BIN", "/usr/local/bin/orca-slicer")
@@ -402,17 +401,14 @@ def _find_profile_file(profile_id: str) -> tuple[Path, str, bool] | None:
         target = directory / f"{profile_id}.3mf"
         if target.is_file():
             return target, "uploaded", True
-    builtin_target = PROFILES_DIR / f"{profile_id}.3mf"
-    if builtin_target.is_file():
-        return builtin_target, "builtin", False
     return None
 
 
 def get_active_profile_id() -> str | None:
-    """讀取當前明確指定的 active_profile_id（依序讀 custom active.json、builtin active.json、ORCA_ACTIVE_PROFILE）。
+    """讀取當前明確指定的 active_profile_id（依序讀 custom active.json、synced active.json、ORCA_ACTIVE_PROFILE）。
     絕不自動猜測或隨便抓取目錄下的檔案。
     """
-    for cfg_path in (CUSTOM_ACTIVE_CONFIG_FILE, ACTIVE_CONFIG_FILE):
+    for cfg_path in (CUSTOM_ACTIVE_CONFIG_FILE, SYNCED_ACTIVE_CONFIG_FILE):
         if cfg_path.is_file():
             try:
                 data = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -437,8 +433,8 @@ def _extract_profile_meta_from_proj(
     profile_id: str,
     filename: str,
     *,
-    source: str = "builtin",
-    deletable: bool = False,
+    source: str = "uploaded",
+    deletable: bool = True,
 ) -> dict:
     if not isinstance(proj, dict):
         raise ValueError(f"3MF 設定檔 '{filename}' 的 project_settings.config 必須為 JSON 物件")
@@ -566,7 +562,7 @@ def _parse_3mf_profile_bytes(
 
 
 def load_3mf_profile(profile_id: str | None = None) -> dict:
-    """從 custom 或 builtin profiles 目錄讀取 {profile_id}.3mf 內嵌設定。
+    """從管理後台上傳/同步目錄讀取 {profile_id}.3mf 內嵌設定。
     嚴格遵守不盲猜原則：若未傳入 profile_id 且未設定 active_profile_id，直接拋出 ValueError。
     """
     target_id = (profile_id or "").strip()
@@ -625,17 +621,19 @@ def root():
 
 @app.get("/health")
 def health():
+    orca_bin_exists = Path(ORCA_BIN).exists()
     try:
         prof = load_3mf_profile()
         return {
             "status": "ok",
+            "configured": True,
             "active_profile_id": prof["profile_id"],
             "config_hash": prof["config_hash"],
             "profile_3mf": prof["filename"],
             "filament": prof["filament"],
             "machine": prof["machine"],
             "process": prof["process"],
-            "orca_bin_exists": Path(ORCA_BIN).exists(),
+            "orca_bin_exists": orca_bin_exists,
             "profiles": {
                 "profile_3mf": True,
                 "machine": True,
@@ -643,11 +641,30 @@ def health():
                 "filament": True,
             },
         }
+    except (ValueError, FileNotFoundError):
+        # 尚未透過 /admin 上傳並啟用 3MF 設定檔屬全新安裝之正常狀態，服務本身仍可接受 /profiles 上傳同步
+        return {
+            "status": "ok",
+            "configured": False,
+            "active_profile_id": None,
+            "config_hash": None,
+            "profile_3mf": None,
+            "filament": None,
+            "machine": None,
+            "process": None,
+            "orca_bin_exists": orca_bin_exists,
+            "profiles": {
+                "profile_3mf": False,
+                "machine": False,
+                "process": False,
+                "filament": False,
+            },
+        }
     except Exception as e:
         logger.warning(f"健康檢查讀取 3MF 設定檔失敗: {e}")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="切片設定檔未就緒或格式無效",
+            detail="切片設定檔格式異常",
         )
 
 
@@ -672,7 +689,7 @@ def get_config_hash(profile_id: str | None = None):
 def list_profiles():
     active_id = get_active_profile_id()
     seen_ids: dict[str, Path] = {}
-    for directory in (PROFILES_DIR, SYNCED_PROFILES_DIR, CUSTOM_PROFILES_DIR):
+    for directory in (SYNCED_PROFILES_DIR, CUSTOM_PROFILES_DIR):
         if directory.is_dir():
             for p in sorted(directory.glob("*.3mf")):
                 seen_ids[p.stem] = p
@@ -856,7 +873,7 @@ async def slice_model(
             detail="單次同盤列印最多支援 20 件模型",
         )
 
-    # 0. 嚴格解析內建 3MF 切片設定（絕不盲猜，且不接受呼叫端直接傳入任意設定 JSON）
+    # 0. 嚴格解析後台管理的 3MF 切片設定（絕不盲猜，且不接受呼叫端直接傳入任意設定 JSON）
     try:
         prof = load_3mf_profile(profile_id)
     except Exception as e:

@@ -49,8 +49,7 @@ class Settings(BaseSettings):
     # OrcaSlicer 可執行檔路徑
     orca_slicer_path: str = "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
 
-    # 3MF 專案設定檔目錄（隨版本庫唯讀基底）與管理後台上傳目錄（持久化於 data/profiles）
-    orca_profiles_dir: str = "./orca/profiles"
+    # 管理後台上傳之 3MF 專案設定檔持久化目錄（預設 ./data/profiles）
     custom_profiles_dir: str = "./data/profiles"
     orca_active_profile: str = ""
 

@@ -304,16 +304,13 @@ class TestAdminProfileUploadAndDefaults(unittest.TestCase):
     def test_unconfigured_site_config_and_admin_3mf_lifecycle(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
-            builtin_dir = tmp_root / "builtin_profiles"
             custom_dir = tmp_root / "custom_profiles"
-            builtin_dir.mkdir(parents=True, exist_ok=True)
             custom_dir.mkdir(parents=True, exist_ok=True)
 
             isolated_store = RuntimeConfigStore(file_path=tmp_root / "runtime_config.json")
             isolated_pm = slicer_profiles.ProfileManager()
 
             with (
-                mock.patch.object(settings, "orca_profiles_dir", str(builtin_dir)),
                 mock.patch.object(settings, "custom_profiles_dir", str(custom_dir)),
                 mock.patch.object(settings, "orca_active_profile", ""),
                 mock.patch.object(settings, "admin_token", "test-admin-secret-token"),
@@ -826,10 +823,8 @@ class TestOrcaProfileSyncFallback(unittest.TestCase):
             tmp_root = Path(tmpdir)
             ro_custom_dir = tmp_root / "ro_custom"
             synced_dir = tmp_root / "synced"
-            builtin_dir = tmp_root / "builtin"
             ro_custom_dir.mkdir(parents=True, exist_ok=True)
             synced_dir.mkdir(parents=True, exist_ok=True)
-            builtin_dir.mkdir(parents=True, exist_ok=True)
 
             raw_3mf = _make_sample_3mf_bytes({"printable_height": "240"})
             orig_write_bytes = Path.write_bytes
@@ -841,7 +836,6 @@ class TestOrcaProfileSyncFallback(unittest.TestCase):
 
             with (
                 mock.patch.object(orca_main, "ORCA_API_KEY", "test-orca-key"),
-                mock.patch.object(orca_main, "PROFILES_DIR", builtin_dir),
                 mock.patch.object(orca_main, "CUSTOM_PROFILES_DIR", ro_custom_dir),
                 mock.patch.object(orca_main, "SYNCED_PROFILES_DIR", synced_dir),
                 mock.patch.object(orca_main, "_profile_cache", {}),

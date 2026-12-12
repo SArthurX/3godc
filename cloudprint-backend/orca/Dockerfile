@@ -45,12 +45,11 @@ COPY requirements.txt .
 RUN python3 -m venv /app/venv && \
     /app/venv/bin/pip install --no-cache-dir -r requirements.txt
 
-# 4. 複製微服務程式碼與 3MF 切片參數設定檔目錄，並切換為非 root 使用者執行
+# 4. 複製微服務程式碼，建立持久化設定檔目錄並切換為非 root 使用者執行
 COPY main.py .
-COPY profiles ./profiles
 
 RUN useradd -m -u 10001 orca \
-    && mkdir -p /tmp/orca_jobs \
+    && mkdir -p /app/data/profiles /app/synced_profiles /tmp/orca_jobs \
     && chown -R orca:orca /app /tmp/orca_jobs
 
 USER orca
