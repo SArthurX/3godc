@@ -149,10 +149,11 @@ async def _order_status_sync():
 
 
 async def _storage_cleanup_loop():
-    """每小時定期清理超過 24 小時的未活躍暫存檔，並將逾時未付款的 pending_payment 訂單自動標記過期取消。"""
+    """每小時定期清理超過 24 小時的未活躍暫存檔，並將逾時未付款（超過 4 天，涵蓋 ATM/超商 3 天繳費期）的 pending_payment 訂單自動標記過期取消。"""
     from app.services.orders.store import cleanup_fulfillment_artifact, order_store
 
-    max_age_sec = 86400.0  # 24 hours
+    max_age_sec = 86400.0  # 24 hours for unreferenced temp files
+    unpaid_expire_sec = 4 * 86400.0  # 4 days for unpaid pending_payment orders (covers 3-day ATM/CVS window)
     while True:
         try:
             now_dt = datetime.now(timezone.utc)
@@ -169,7 +170,7 @@ async def _storage_cleanup_loop():
                     dt = datetime.fromisoformat(str(created_str).replace("Z", "+00:00"))
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=timezone.utc)
-                    if (now_dt - dt).total_seconds() > max_age_sec:
+                    if (now_dt - dt).total_seconds() > unpaid_expire_sec:
                         order_store.update(
                             oid,
                             {
@@ -179,7 +180,7 @@ async def _storage_cleanup_loop():
                             },
                         )
                         cleanup_fulfillment_artifact(oid)
-                        logger.info(f"🕒 訂單 {oid} 超過 24 小時未付款，已自動取消。")
+                        logger.info(f"🕒 訂單 {oid} 超過 4 天未付款，已自動取消。")
                 except Exception:
                     pass
 
@@ -293,6 +294,7 @@ async def verify_custom_header(request: Request, call_next):
         # 豁免外部金流/物流供應商背景回呼與內網專屬 Bearer 端點（各由獨立簽章或專屬 Bearer Key 驗證）
         if path.startswith("/api/") and not (
             path.startswith("/api/v1/commerce/webhook/")
+            or path.startswith("/api/v1/commerce/payment-info/")
             or path == "/api/v1/commerce/logistics/map/callback"
             or path.startswith("/api/v1/internal/")
         ):

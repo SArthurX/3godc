@@ -19,6 +19,7 @@ const hasOrderData = ref(false)
 const orderData = ref(null)
 const orderQueuePos = ref(0)
 const copied = ref(false)
+const copiedPayCode = ref(false)
 const refreshingStatus = ref(false)
 const repaying = ref(false)
 const repayError = ref('')
@@ -48,6 +49,22 @@ const orderStatus = computed(() => {
 })
 
 const paymentError = computed(() => orderData.value?.payment_error || '')
+const paymentInfo = computed(() => {
+  const info = orderData.value?.payment_info
+  if (!info || (!info.v_account && !info.payment_no)) return null
+  return info
+})
+
+async function copyPaymentCode(text) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(String(text))
+    copiedPayCode.value = true
+    setTimeout(() => {
+      copiedPayCode.value = false
+    }, 2000)
+  } catch (_) {}
+}
 const isPreConfirmed = computed(() =>
   ['pending_payment', 'payment_failed', 'cancelled'].includes(orderStatus.value)
 )
@@ -745,14 +762,64 @@ onUnmounted(() => {
           <div class="w-11 h-11 mx-auto mb-6 border-2 border-clay border-t-terracotta rounded-full animate-spin"></div>
           <p class="text-[11px] tracking-[0.22em] uppercase text-warm-gray mb-2">Order Confirmation</p>
           <h2 class="font-heading text-2xl sm:text-3xl text-charcoal font-medium mb-3">
-            等待確認訂單付款狀態
+            {{ paymentInfo ? '請於期限內完成轉帳／繳費' : '等待確認訂單付款狀態' }}
           </h2>
           <p class="text-xs sm:text-sm text-warm-gray leading-relaxed max-w-md mx-auto font-light mb-6">
-            收到綠界金流信用卡入帳通知後，此頁面將自動更新為「訂單已成立」並排入製作佇列；若您尚未完成刷卡或付款頁中斷，可點擊下方重新前往付款。
+            <template v-if="paymentInfo?.v_account">
+              請使用任一手機網銀、LINE Bank、郵局或 ATM 轉帳至下方專屬虛擬帳號；入帳後 1–3 分鐘內此頁面將自動更新為「訂單已成立」並排入製作佇列。
+            </template>
+            <template v-else-if="paymentInfo?.payment_no">
+              請持下方繳費代碼至超商機台（ibon / FamiPort）列印繳費單付款；完成後系統將自動更新狀態並排入製作佇列。
+            </template>
+            <template v-else>
+              收到綠界金流入帳通知後，此頁面將自動更新為「訂單已成立」並排入製作佇列；若您尚未完成付款或付款頁中斷，可點擊下方重新前往付款。
+            </template>
           </p>
+
+          <!-- ATM 虛擬帳號 / 超商代碼專屬繳費資訊卡 -->
+          <div
+            v-if="paymentInfo"
+            class="mb-6 rounded-lg border border-terracotta/40 bg-cream p-5 text-left space-y-2.5 text-xs shadow-2xs"
+          >
+            <div class="flex items-center justify-between border-b border-clay/60 pb-2">
+              <span class="text-[11px] tracking-[0.14em] uppercase text-terracotta font-medium">
+                {{ paymentInfo.v_account ? 'ATM 虛擬帳號轉帳資訊' : '超商代碼繳費資訊' }}
+              </span>
+              <span v-if="paymentInfo.amount" class="font-mono font-semibold text-charcoal">
+                NT$ {{ Number(paymentInfo.amount).toLocaleString('zh-TW') }}
+              </span>
+            </div>
+
+            <div v-if="paymentInfo.bank_code" class="flex items-center justify-between gap-2">
+              <span class="text-warm-gray">銀行代碼</span>
+              <span class="font-mono text-sm font-semibold text-charcoal">{{ paymentInfo.bank_code }}</span>
+            </div>
+
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-warm-gray">{{ paymentInfo.v_account ? '專屬轉帳帳號' : '超商繳費代碼' }}</span>
+              <div class="flex items-center gap-2">
+                <span class="font-mono text-sm sm:text-base font-semibold text-charcoal tracking-wider select-all">
+                  {{ paymentInfo.v_account || paymentInfo.payment_no }}
+                </span>
+                <button
+                  type="button"
+                  @click="copyPaymentCode(paymentInfo.v_account || paymentInfo.payment_no)"
+                  class="px-2 py-0.5 rounded border border-clay bg-linen hover:border-terracotta text-[11px] text-charcoal cursor-pointer shrink-0"
+                >
+                  {{ copiedPayCode ? '已複製 ✓' : '複製' }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="paymentInfo.expire_date" class="flex items-center justify-between gap-2 pt-1 border-t border-clay/40">
+              <span class="text-warm-gray">繳費截止期限</span>
+              <span class="font-mono text-charcoal">{{ paymentInfo.expire_date }}</span>
+            </div>
+          </div>
+
           <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-cream border border-clay text-xs text-charcoal mb-6">
             <span class="w-2 h-2 rounded-full bg-terracotta animate-pulse"></span>
-            <span>目前進度：待確認付款（訂單尚未成立）</span>
+            <span>{{ paymentInfo ? '已取號・等待轉帳入帳' : '目前進度：待確認付款（訂單尚未成立）' }}</span>
           </div>
           <p v-if="repayError" class="text-xs text-rose mb-4">{{ repayError }}</p>
           <div class="flex flex-wrap items-center justify-center gap-3">
@@ -763,7 +830,7 @@ onUnmounted(() => {
               :disabled="repaying"
               class="px-5 py-2.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-xs tracking-wider cursor-pointer disabled:opacity-60"
             >
-              {{ repaying ? '跳轉付款頁中...' : '前往綠界信用卡付款' }}
+              {{ repaying ? '跳轉付款頁中...' : (paymentInfo ? '更換其他付款方式' : '前往綠界安全付款') }}
             </button>
             <button
               type="button"
@@ -804,7 +871,7 @@ onUnmounted(() => {
               :disabled="repaying"
               class="px-6 py-2.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-xs tracking-wider cursor-pointer disabled:opacity-60"
             >
-              {{ repaying ? '跳轉付款頁中...' : '重新前往綠界信用卡付款' }}
+              {{ repaying ? '跳轉付款頁中...' : '重新前往綠界安全付款' }}
             </button>
             <router-link
               to="/"

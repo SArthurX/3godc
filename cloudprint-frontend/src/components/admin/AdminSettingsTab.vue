@@ -295,7 +295,7 @@ function handleSubmit() {
         v-if="ecpayProdMissingKeys"
         class="p-3 rounded-lg border border-rose/40 bg-rose/10 text-xs text-rose"
       >
-        ⚠ 已關閉測試模式但偵測到尚未設定正式綠界金鑰 (ECPAY_MERCHANT_ID/HASH_KEY/HASH_IV)，系統仍會自動回退 Stage 測試特店以免結帳失敗。
+        ⚠ 已關閉測試模式但偵測到尚未設定正式綠界金鑰 (ECPAY_MERCHANT_ID/HASH_KEY/HASH_IV)，系統將採安全阻斷（回傳 503，不會降級至 Stage 測試特店）。
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
@@ -323,16 +323,17 @@ function handleSubmit() {
         </label>
 
         <label class="block space-y-1.5">
-          <span class="text-warm-gray">綠界支援付款方式 (ChoosePayment)</span>
+          <span class="text-warm-gray">綠界支援付款方式 (ECPay Methods)</span>
           <select
             v-model="draft.commerce.ecpay_payment_methods"
             class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
           >
+            <option value="Credit_ATM">Credit_ATM · 信用卡 + ATM 轉帳（含 Apple Pay）</option>
+            <option value="Credit_ATM_CVS">Credit_ATM_CVS · 信用卡 + ATM + 超商代碼</option>
             <option value="Credit">Credit · 僅信用卡</option>
-            <option value="ALL">ALL · 全支付 (信用卡/ATM/超商)</option>
-            <option value="ATM">ATM · 虛擬帳號匯款</option>
-            <option value="CVS">CVS · 超商代碼</option>
-            <option value="WebATM">WebATM · 網路 ATM</option>
+            <option value="ALL">ALL · 綠界全開</option>
+            <option value="ATM">ATM · 僅虛擬帳號轉帳</option>
+            <option value="CVS">CVS · 僅超商代碼</option>
           </select>
         </label>
 

@@ -247,6 +247,11 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="請填寫有效的台灣手機號碼（09 開頭共 10 碼）。",
         )
+    if not (req.shipping_store_id or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="請選擇 7-ELEVEN 取貨門市（缺少門市店號）。",
+        )
 
     # 1. 檢索與驗證 G-code 檔案
     safe_name = req.gcode_filename
@@ -428,6 +433,7 @@ def _start_gateway_session(order_record: dict, gateway: PaymentGateway) -> dict:
             detail="尚未設定有效的 PUBLIC_BACKEND_URL，無法建立外部金流回呼網址。",
         )
     return_url = f"{backend_base}/api/v1/commerce/webhook/{gateway.provider_name}"
+    payment_info_url = f"{backend_base}/api/v1/commerce/payment-info/{gateway.provider_name}"
 
     custom_tracking = str(order_record.get("tracking_url") or "").strip()
     if custom_tracking.startswith(("https://", "http://")):
@@ -454,6 +460,7 @@ def _start_gateway_session(order_record: dict, gateway: PaymentGateway) -> dict:
             item_name=item_name,
             return_url=return_url,
             client_back_url=client_back_url,
+            payment_info_url=payment_info_url,
         )
     except PaymentConfigError as e:
         logger.error(f"🚨 金流設定不完整 ({gateway.provider_name}): {e}")
@@ -528,6 +535,9 @@ def apply_verified_payment_result(
             updates["merchant_trade_no"] = result.merchant_trade_no
         if existing.get("status") in ("pending_payment", "payment_failed"):
             updates["status"] = "queued"
+        elif existing.get("status") == "cancelled" and existing.get("payment_status") == "expired":
+            updates["status"] = "queued"
+            logger.warning(f"⚠️ 訂單 {order_id} 原逾時取消但已收到實付入帳，已自動恢復並排入佇列 (queued)。")
         updated = order_store.update(order_id, updates)
         logger.info(f"💰 訂單 {order_id} 付款成功 (交易號: {result.trade_no})，已排入待印佇列 (queued)！")
         schedule_order_confirmed_email(order_id)
@@ -678,6 +688,67 @@ async def payment_webhook(provider: str, request: Request):
             return PlainTextResponse(f"0|{msg}", status_code=400)
 
     return PlainTextResponse(result.response_body)
+
+
+@router.post(
+    "/payment-info/{provider}",
+    summary="接收離線付款（ATM 虛擬帳號 / 超商代碼）取號背景回呼 (PaymentInfoURL)",
+    response_class=PlainTextResponse,
+)
+async def payment_info_webhook(provider: str, request: Request):
+    """接收綠界 ATM / 超商取號通知，驗章後寫入訂單 payment_info 並即時推播 SSE 顯示於追蹤頁。"""
+    gateway = get_payment_gateway(provider)
+    if not gateway:
+        return PlainTextResponse("0|Provider Not Enabled", status_code=400)
+
+    payload = await _parse_form_payload(request)
+    try:
+        info = gateway.verify_payment_info(payload)
+    except NotImplementedError:
+        return PlainTextResponse("1|OK")
+    except PaymentConfigError as e:
+        logger.error(f"🚨 金流取號回呼驗證中止 ({provider}): {e}")
+        return PlainTextResponse("0|Provider Misconfigured", status_code=503)
+
+    if not info.is_valid:
+        logger.warning(f"🚨 金流取號回呼簽章驗證失敗 ({provider}): {info.error_message}")
+        return PlainTextResponse(info.response_body, status_code=400)
+
+    resolved_order_id = info.order_id
+    if not resolved_order_id and info.merchant_trade_no:
+        matched = order_store.find_by_merchant_trade_no(info.merchant_trade_no)
+        if matched:
+            resolved_order_id = str(matched.get("id") or matched.get("orderId") or "").strip()
+
+    if resolved_order_id and info.is_issued:
+        existing = order_store.get(resolved_order_id)
+        if existing and existing.get("payment_status") != "paid":
+            kind = "atm" if info.v_account else "cvs"
+            payment_info_obj = {
+                "kind": kind,
+                "payment_type": info.payment_type,
+                "bank_code": info.bank_code,
+                "v_account": info.v_account,
+                "payment_no": info.payment_no,
+                "expire_date": info.expire_date,
+                "amount": info.amount or int((existing.get("pricing") or {}).get("total_price") or 0),
+                "trade_no": info.trade_no,
+                "merchant_trade_no": info.merchant_trade_no,
+                "issued_at": datetime.now(timezone.utc).isoformat(),
+            }
+            order_store.update(
+                resolved_order_id,
+                {
+                    "payment_type": info.payment_type or existing.get("payment_type") or "",
+                    "payment_info": payment_info_obj,
+                },
+            )
+            logger.info(
+                f"🏦 訂單 {resolved_order_id} 已完成 {kind.upper()} 取號 "
+                f"(期限: {info.expire_date or '依綠界規定'})"
+            )
+
+    return PlainTextResponse(info.response_body)
 
 
 class LogisticsMapRequest(BaseModel):

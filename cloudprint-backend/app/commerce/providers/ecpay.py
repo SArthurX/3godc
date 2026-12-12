@@ -24,6 +24,7 @@ from app.commerce.base import (
     LogisticsGateway,
     PaymentConfigError,
     PaymentGateway,
+    PaymentInfoVerifyResult,
     WebhookVerifyResult,
 )
 
@@ -150,6 +151,7 @@ class ECPayPaymentGateway(PaymentGateway):
         item_name: str,
         return_url: str,
         client_back_url: str,
+        payment_info_url: str = "",
     ) -> CheckoutSessionResult:
         merchant_id, hash_key, hash_iv, action_url = self._get_credentials()
 
@@ -164,15 +166,41 @@ class ECPayPaymentGateway(PaymentGateway):
 
         now_tw = datetime.now(_TW_TZ).strftime("%Y/%m/%d %H:%M:%S")
         _, raw_methods = _runtime_ecpay_flags()
-        choose_payment = raw_methods or "Credit"
-        if choose_payment not in ("Credit", "ALL", "WebATM", "ATM", "CVS"):
+        method_mode = (raw_methods or "Credit").strip()
+
+        # 依後台選擇的付款組合映射綠界 ChoosePayment + IgnorePayment（不隱藏 ApplePay，若特店已開通於 Safari 自動顯示）
+        ignore_payment = ""
+        enable_atm = False
+        enable_cvs = False
+        if method_mode == "Credit_ATM":
+            choose_payment = "ALL"
+            ignore_payment = "WebATM#CVS#BARCODE"
+            enable_atm = True
+        elif method_mode == "Credit_ATM_CVS":
+            choose_payment = "ALL"
+            ignore_payment = "WebATM#BARCODE"
+            enable_atm = True
+            enable_cvs = True
+        elif method_mode == "ALL":
+            choose_payment = "ALL"
+            enable_atm = True
+            enable_cvs = True
+        elif method_mode == "ATM":
+            choose_payment = "ATM"
+            enable_atm = True
+        elif method_mode == "CVS":
+            choose_payment = "CVS"
+            enable_cvs = True
+        elif method_mode == "WebATM":
+            choose_payment = "WebATM"
+        else:
             choose_payment = "Credit"
 
         safe_item_name = re.sub(r"\s+", " ", re.sub(r"[#^%'\"&<>]", " ", item_name or "")).strip()[:200]
         if not safe_item_name:
             safe_item_name = "CloudPrint 3D Printing Service"
 
-        # 使用 CustomField1 綁定系統內部 order_id，方便 Webhook 精確對帳
+        # 使用 CustomField1 綁定系統內部 order_id，方便 Webhook 與取號回呼精確對帳
         fields: dict[str, str] = {
             "MerchantID": merchant_id,
             "MerchantTradeNo": merchant_trade_no,
@@ -188,6 +216,15 @@ class ECPayPaymentGateway(PaymentGateway):
             "NeedExtraPaidInfo": "N",
             "CustomField1": order_id,
         }
+        if ignore_payment:
+            fields["IgnorePayment"] = ignore_payment
+        if enable_atm:
+            fields["ExpireDate"] = "3"
+        if enable_cvs:
+            fields["StoreExpireDate"] = "4320"
+        if (enable_atm or enable_cvs) and payment_info_url:
+            fields["PaymentInfoURL"] = payment_info_url
+
         fields["CheckMacValue"] = compute_check_mac_value(fields, hash_key, hash_iv, encrypt_type=1)
 
         return CheckoutSessionResult(
@@ -381,6 +418,69 @@ class ECPayPaymentGateway(PaymentGateway):
             paid_amount=paid_amount,
             payment_type=payment_type,
             response_body="1|OK",
+        )
+
+    def verify_payment_info(self, payload: dict[str, Any]) -> PaymentInfoVerifyResult:
+        """
+        驗證綠界 ATM 虛擬帳號 / 超商代碼取號回呼 (PaymentInfoURL)：
+        - RtnCode == '2'：ATM 虛擬帳號取號成功 (BankCode, vAccount, ExpireDate)
+        - RtnCode == '10100073'：超商代碼取號成功 (PaymentNo, ExpireDate)
+        """
+        merchant_id, hash_key, hash_iv, _ = self._get_credentials()
+
+        received_mid = str(payload.get("MerchantID") or "").strip()
+        if received_mid != merchant_id:
+            return PaymentInfoVerifyResult(
+                is_valid=False,
+                response_body="0|MerchantID Mismatch",
+                error_message=f"綠界 MerchantID 不符 (received={received_mid!r})",
+            )
+
+        received_mac = str(payload.get("CheckMacValue") or "").strip().upper()
+        if not received_mac:
+            return PaymentInfoVerifyResult(
+                is_valid=False,
+                response_body="0|Missing CheckMacValue",
+                error_message="缺少 CheckMacValue 簽章",
+            )
+
+        expected_mac = compute_check_mac_value(payload, hash_key, hash_iv, encrypt_type=1)
+        if not secrets.compare_digest(received_mac.encode("utf-8"), expected_mac.encode("utf-8")):
+            return PaymentInfoVerifyResult(
+                is_valid=False,
+                response_body="0|CheckMacValue Verify Fail",
+                error_message="綠界取號回呼 CheckMacValue 簽章驗證失敗",
+            )
+
+        order_id = str(payload.get("CustomField1") or "").strip()
+        merchant_trade_no = str(payload.get("MerchantTradeNo") or "").strip()
+        trade_no = str(payload.get("TradeNo") or merchant_trade_no).strip()
+        rtn_code = str(payload.get("RtnCode") or "").strip()
+        payment_type = str(payload.get("PaymentType") or "").strip()
+        bank_code = str(payload.get("BankCode") or "").strip()
+        v_account = str(payload.get("vAccount") or "").strip()
+        payment_no = str(payload.get("PaymentNo") or "").strip()
+        expire_date = str(payload.get("ExpireDate") or "").strip()
+        try:
+            amount = int(payload.get("TradeAmt") or 0)
+        except (ValueError, TypeError):
+            amount = 0
+
+        is_issued = rtn_code in ("2", "10100073") and bool(v_account or payment_no)
+        return PaymentInfoVerifyResult(
+            is_valid=True,
+            is_issued=is_issued,
+            order_id=order_id,
+            trade_no=trade_no,
+            merchant_trade_no=merchant_trade_no,
+            payment_type=payment_type,
+            bank_code=bank_code,
+            v_account=v_account,
+            payment_no=payment_no,
+            expire_date=expire_date,
+            amount=amount,
+            response_body="1|OK",
+            error_message="" if is_issued else str(payload.get("RtnMsg") or f"RtnCode={rtn_code}"),
         )
 
 

@@ -90,6 +90,19 @@ const isFormValid = computed(() => (
 ))
 
 const isEcpay = computed(() => commerceConfig.paymentProvider === 'ecpay')
+const ecpayMethodLabel = computed(() => {
+  const m = String(commerceConfig.ecpayPaymentMethods || 'Credit').trim()
+  if (m === 'Credit_ATM') return '信用卡 / Apple Pay / ATM 轉帳'
+  if (m === 'Credit_ATM_CVS' || m === 'ALL') return '信用卡 / Apple Pay / ATM / 超商代碼'
+  if (m === 'ATM') return 'ATM 虛擬帳號轉帳'
+  if (m === 'CVS') return '超商代碼繳費'
+  return '綠界線上信用卡一次付清'
+})
+const ecpayCtaLabel = computed(() => {
+  const m = String(commerceConfig.ecpayPaymentMethods || 'Credit').trim()
+  if (m === 'Credit') return '前往綠界信用卡付款'
+  return '前往綠界安全付款（刷卡 / 轉帳）'
+})
 const brandName = computed(() => contactInfo.brandName || 'CloudPrint 雲端列印工坊')
 
 function handleSubmit() {
@@ -120,7 +133,7 @@ function handleSubmit() {
         <div class="flex items-center gap-2">
           <span class="text-xs font-medium text-charcoal">7-11 店到店純取貨</span>
           <span class="text-[10px] px-1.5 py-0.5 rounded bg-terracotta/10 text-terracotta font-mono">
-            {{ isEcpay ? '綠界線上信用卡一次付清' : '線上下單' }}
+            {{ isEcpay ? ecpayMethodLabel : '線上下單' }}
           </span>
         </div>
         <p class="text-[11px] text-warm-gray font-light mt-1 leading-relaxed">
@@ -242,7 +255,7 @@ function handleSubmit() {
         <span>
           {{ submitting
             ? (isEcpay ? '正在跳轉至綠界付款…' : '正在建立訂單…')
-            : (isEcpay ? '前往綠界信用卡付款' : '確認送出訂單') }}
+            : (isEcpay ? ecpayCtaLabel : '確認送出訂單') }}
         </span>
         <svg v-if="!submitting" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
           <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />

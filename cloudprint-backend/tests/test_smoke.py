@@ -580,7 +580,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                             "MerchantTradeNo": trade_no_2,
                             "RtnCode": "1",
                             "RtnMsg": "付款成功",
-                            "TradeAmt": "140",
+                            "TradeAmt": "165",
                             "TradeNo": "261116SIM0001",
                             "SimulatePaid": "1",
                         }
@@ -630,7 +630,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                         "MerchantTradeNo": trade_no_1,
                         "RtnCode": "10100058",
                         "RtnMsg": "授權失敗",
-                        "TradeAmt": "140",
+                        "TradeAmt": "165",
                         "TradeNo": "261116FAIL01",
                         "SimulatePaid": "0",
                     }
@@ -643,7 +643,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                 self.assertEqual(stale_resp.status_code, 200)
                 self.assertEqual(orders_store.get(order_id)["status"], "pending_payment")
 
-                # 6. 金額不符竄改保護 (TradeAmt=10 != 140 -> 400 拒絕放行)
+                # 6. 金額不符竄改保護 (TradeAmt=10 != 165 -> 400 拒絕放行)
                 tamper_payload = self._build_webhook_payload(
                     {
                         "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
@@ -671,7 +671,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                         "MerchantTradeNo": trade_no_2,
                         "RtnCode": "10100058",
                         "RtnMsg": "信用卡授權失敗",
-                        "TradeAmt": "140",
+                        "TradeAmt": "165",
                         "TradeNo": "261116FAIL02",
                         "SimulatePaid": "0",
                     }
@@ -699,7 +699,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                         "MerchantTradeNo": trade_no_3,
                         "RtnCode": "1",
                         "RtnMsg": "付款成功",
-                        "TradeAmt": "140",
+                        "TradeAmt": "165",
                         "TradeNo": "261116OK9999",
                         "PaymentDate": "2026/11/16 03:00:00",
                         "SimulatePaid": "0",
@@ -762,7 +762,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                             "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
                             "MerchantTradeNo": order_2_trade_no,
                             "TradeNo": "261116SYNC888",
-                            "TradeAmt": "140",
+                            "TradeAmt": "165",
                             "PaymentDate": "2026/11/16 03:05:00" if trade_status == "1" else "",
                             "PaymentType": "Credit_CreditCard",
                             "TradeStatus": trade_status,
@@ -824,6 +824,106 @@ class TestECPayCreditFlow(unittest.TestCase):
                     json={**coupon_body, "customer_phone": "0911222333"},
                 )
                 self.assertEqual(stacked.status_code, 400)
+
+                # 9b. 缺少 7-11 門市店號應回 400
+                no_store = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={
+                        "gcode_filename": gcode_name,
+                        "customer_phone": "0911222444",
+                        "shipping_store_id": "",
+                    },
+                )
+                self.assertEqual(no_store.status_code, 400)
+
+                # 10. Credit_ATM 模式（含 Apple Pay 與 ATM 虛擬帳號）+ PaymentInfoURL 取號回呼 + 逾時後遲到付款自動恢復
+                cfg_store.update({"commerce": {"ecpay_payment_methods": "Credit_ATM"}})
+                atm_checkout = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={
+                        "gcode_filename": gcode_name,
+                        "shipping_method": "cvs",
+                        "customer_name": "林學生",
+                        "customer_phone": "0922333444",
+                        "customer_email": "student@example.com",
+                        "shipping_store_name": "師大門市",
+                        "shipping_store_id": "131399",
+                    },
+                )
+                self.assertEqual(atm_checkout.status_code, 200, atm_checkout.text)
+                atm_body = atm_checkout.json()
+                atm_fields = atm_body["form_fields"]
+                self.assertEqual(atm_fields["ChoosePayment"], "ALL")
+                self.assertEqual(atm_fields["IgnorePayment"], "WebATM#CVS#BARCODE")
+                self.assertEqual(atm_fields["ExpireDate"], "3")
+                self.assertEqual(atm_fields["PaymentInfoURL"], "https://api.example.com/api/v1/commerce/payment-info/ecpay")
+
+                atm_order_id = atm_body["order_id"]
+                atm_trade_no = atm_fields["MerchantTradeNo"]
+
+                # 取號回呼驗章失敗 -> 400
+                bad_info_resp = client.post(
+                    "/api/v1/commerce/payment-info/ecpay",
+                    content=b"MerchantID=3002607&MerchantTradeNo=" + atm_trade_no.encode() + b"&RtnCode=2&CheckMacValue=BAD",
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(bad_info_resp.status_code, 400)
+
+                # 正確 ATM 取號回呼 (RtnCode=2) -> 儲存銀行代碼與虛擬帳號，仍保持 pending_payment
+                atm_info_payload = self._build_webhook_payload(
+                    {
+                        "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+                        "MerchantTradeNo": atm_trade_no,
+                        "RtnCode": "2",
+                        "RtnMsg": "Get VirtualAccount Succeeded",
+                        "TradeNo": "261213ATM001",
+                        "TradeAmt": "165",
+                        "PaymentType": "ATM_FIRST",
+                        "BankCode": "007",
+                        "vAccount": "5219123456789012",
+                        "ExpireDate": "2026/12/16",
+                        "CustomField1": atm_order_id,
+                    }
+                )
+                info_resp = client.post(
+                    "/api/v1/commerce/payment-info/ecpay",
+                    content=atm_info_payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(info_resp.status_code, 200, info_resp.text)
+                self.assertEqual(info_resp.text, "1|OK")
+                atm_stored = orders_store.get(atm_order_id)
+                self.assertEqual(atm_stored["status"], "pending_payment")
+                self.assertEqual(atm_stored["payment_info"]["kind"], "atm")
+                self.assertEqual(atm_stored["payment_info"]["bank_code"], "007")
+                self.assertEqual(atm_stored["payment_info"]["v_account"], "5219123456789012")
+                self.assertEqual(atm_stored["payment_info"]["expire_date"], "2026/12/16")
+
+                # 模擬逾時自動取消後仍收到 ATM 實付入帳 -> 自動恢復至 queued 防丟單
+                orders_store.update(atm_order_id, {"status": "cancelled", "payment_status": "expired"})
+                late_paid_payload = self._build_webhook_payload(
+                    {
+                        "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
+                        "MerchantTradeNo": atm_trade_no,
+                        "RtnCode": "1",
+                        "RtnMsg": "付款成功",
+                        "TradeNo": "261213ATM001",
+                        "TradeAmt": "165",
+                        "PaymentType": "ATM_FIRST",
+                        "SimulatePaid": "0",
+                        "CustomField1": atm_order_id,
+                    }
+                )
+                late_paid_resp = client.post(
+                    "/api/v1/commerce/webhook/ecpay",
+                    content=late_paid_payload,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(late_paid_resp.status_code, 200)
+                self.assertEqual(orders_store.get(atm_order_id)["status"], "queued")
+                self.assertEqual(orders_store.get(atm_order_id)["payment_status"], "paid")
 
 
 class TestOrcaProfileSyncFallback(unittest.TestCase):

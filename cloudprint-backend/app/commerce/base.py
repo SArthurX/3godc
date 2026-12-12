@@ -45,6 +45,24 @@ class WebhookVerifyResult:
     error_message: str = ""
 
 
+@dataclass
+class PaymentInfoVerifyResult:
+    """離線付款（ATM 虛擬帳號 / 超商代碼）取號結果回呼 (PaymentInfoURL) 驗證結果。"""
+    is_valid: bool
+    is_issued: bool = False
+    order_id: str = ""
+    trade_no: str = ""
+    merchant_trade_no: str = ""
+    payment_type: str = ""
+    bank_code: str = ""
+    v_account: str = ""
+    payment_no: str = ""
+    expire_date: str = ""
+    amount: int = 0
+    response_body: str = "1|OK"
+    error_message: str = ""
+
+
 class PaymentGateway(ABC):
     """金流供應商抽象介面。"""
 
@@ -57,6 +75,7 @@ class PaymentGateway(ABC):
         item_name: str,
         return_url: str,
         client_back_url: str,
+        payment_info_url: str = "",
     ) -> CheckoutSessionResult:
         """根據訂單資料產生跳轉收銀台所需的表單或網址。"""
         raise NotImplementedError
@@ -64,6 +83,10 @@ class PaymentGateway(ABC):
     @abstractmethod
     def verify_webhook(self, payload: dict[str, Any]) -> WebhookVerifyResult:
         """驗證金流商背景回呼簽章 (如 CheckMacValue) 並解析付款結果。"""
+        raise NotImplementedError
+
+    def verify_payment_info(self, payload: dict[str, Any]) -> PaymentInfoVerifyResult:
+        """驗證離線付款（ATM/超商）取號回呼簽章並解析繳費資訊（選填實作）。"""
         raise NotImplementedError
 
     async def query_trade_info(
