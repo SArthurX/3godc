@@ -309,6 +309,7 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
         },
         "pricing": {
             "weight_g": round(weight_g, 2),
+            "print_time_sec": int(print_time_sec),
             "material_cost": raw_mat,
             "shipping_cost": raw_ship,
             "discount": discount_amount,
@@ -408,6 +409,8 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
                 "started_at": started_iso,
             },
         )
+        from app.services.notifications.mailer import schedule_order_printing_email
+        schedule_order_printing_email(order_id)
 
     cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
 
@@ -594,6 +597,8 @@ async def execute_dispatch_next(
                 "started_at": datetime.now(timezone.utc).isoformat(),
             },
         )
+        from app.services.notifications.mailer import schedule_order_printing_email
+        schedule_order_printing_email(actual_order_id)
         cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
 
         remaining_count = len(

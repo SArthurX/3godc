@@ -35,8 +35,11 @@ from app.services.core.r2_storage import is_r2_upload_configured
 from app.services.notifications.mailer import (
     schedule_order_completed_email,
     schedule_order_confirmed_email,
+    schedule_order_printing_email,
     send_order_completed_email,
     send_order_confirmed_email,
+    send_order_printing_email,
+    send_payment_info_email,
     send_test_email,
 )
 from app.services.printer.base import PrinterConfig, SENSITIVE_DRIVER_OPTION_KEYS
@@ -113,7 +116,11 @@ class AdminPrinterPayload(BaseModel):
 
 
 class AdminResendEmailRequest(BaseModel):
-    event: str = Field(..., pattern=r"^(order_confirmed|order_completed)$", description="重寄事件：order_confirmed 或 order_completed")
+    event: str = Field(
+        ...,
+        pattern=r"^(payment_info_issued|order_confirmed|order_printing|order_completed)$",
+        description="重寄事件：payment_info_issued、order_confirmed、order_printing 或 order_completed",
+    )
 
 
 class AdminTestEmailRequest(BaseModel):
@@ -337,8 +344,12 @@ async def admin_resend_order_email(
             detail="尚未設定 MAILER_URL，請先啟用 Email 微服務。",
         )
 
-    if req.event == "order_confirmed":
+    if req.event == "payment_info_issued":
+        res = await send_payment_info_email(order_id, force=True)
+    elif req.event == "order_confirmed":
         res = await send_order_confirmed_email(order_id, force=True)
+    elif req.event == "order_printing":
+        res = await send_order_printing_email(order_id, force=True)
     else:
         res = await send_order_completed_email(order_id, force=True)
 
@@ -625,7 +636,9 @@ async def admin_mark_manual_order_status(
         f"(printer={driver.printer_id if driver else (order.get('printer_id') or 'unassigned')}) -> {req.status}"
     )
 
-    if req.status == "completed" and req.send_completion_email:
+    if req.status == "printing":
+        schedule_order_printing_email(order_id)
+    elif req.status == "completed" and req.send_completion_email:
         schedule_order_completed_email(order_id)
     if updated:
         schedule_partner_status_callback(updated, f"order_{req.status}")

@@ -27,7 +27,10 @@ from app.services.core.runtime_config import RuntimeConfigStore
 from app.services.notifications import mailer as backend_mailer
 from app.services.orders.store import LocalOrderStore, sanitize_order_for_public
 from app.services.printer.registry import printer_registry
+from mailer import config as mailer_config
 from mailer import main as mailer_main
+from mailer import schemas as mailer_schemas
+from mailer import templates as mailer_templates
 
 
 class TestMailerMicroservice(unittest.TestCase):
@@ -78,17 +81,17 @@ class TestMailerMicroservice(unittest.TestCase):
             )
 
             # XSS 跳脫與惡意 URL 過濾
-            cfg = mailer_main.get_config()
-            _, conf_html, _ = mailer_main.render_order_confirmed_email(
-                mailer_main.OrderEmailPayload.model_validate(payload),
+            cfg = mailer_config.get_config()
+            _, conf_html, _ = mailer_templates.render_order_confirmed_email(
+                mailer_schemas.OrderEmailPayload.model_validate(payload),
                 cfg,
             )
             self.assertNotIn("<script>", conf_html)
             self.assertIn("&lt;script&gt;", conf_html)
             self.assertNotIn("javascript:alert", conf_html)
 
-            _, comp_html_bad, _ = mailer_main.render_order_completed_email(
-                mailer_main.OrderEmailPayload.model_validate(payload),
+            _, comp_html_bad, _ = mailer_templates.render_order_completed_email(
+                mailer_schemas.OrderEmailPayload.model_validate(payload),
                 cfg,
             )
             self.assertNotIn("javascript:alert", comp_html_bad)
@@ -106,13 +109,80 @@ class TestMailerMicroservice(unittest.TestCase):
             self.assertTrue(body["has_timelapse"])
             self.assertEqual(body["timelapse_url"], tl_url)
 
-            _, comp_html_ok, comp_text_ok = mailer_main.render_order_completed_email(
-                mailer_main.OrderEmailPayload.model_validate(comp_payload),
+            _, comp_html_ok, comp_text_ok = mailer_templates.render_order_completed_email(
+                mailer_schemas.OrderEmailPayload.model_validate(comp_payload),
                 cfg,
             )
             self.assertIn(tl_url, comp_html_ok)
             self.assertIn("保留 30 天", comp_html_ok)
             self.assertIn(tl_url, comp_text_ok)
+
+            # ATM 取號通知信與開印通知信：認證、XSS 防護、專屬資訊與訂單連結
+            track_url = "https://shop.example.com/order/CP20261120-abc123#token=tok999"
+            atm_payload = dict(
+                payload,
+                tracking_url=track_url,
+                payment_kind="atm",
+                bank_code="004",
+                v_account="9990001234567890",
+                expire_date="2026/11/23",
+            )
+            self.assertEqual(client.post("/send/payment-info", json=atm_payload).status_code, 401)
+            ok_atm = client.post("/send/payment-info", headers=headers, json=atm_payload)
+            self.assertEqual(ok_atm.status_code, 200, ok_atm.text)
+            self.assertEqual(ok_atm.json()["event"], "payment_info_issued")
+
+            atm_subj, atm_html, atm_text = mailer_templates.render_payment_info_email(
+                mailer_schemas.OrderEmailPayload.model_validate(atm_payload),
+                cfg,
+            )
+            self.assertIn("ATM", atm_subj)
+            self.assertIn("004", atm_html)
+            self.assertIn("9990001234567890", atm_html)
+            self.assertIn("2026/11/23", atm_html)
+            self.assertIn(track_url, atm_html)
+            self.assertNotIn("<script>", atm_html)
+            self.assertIn("9990001234567890", atm_text)
+            self.assertIn(track_url, atm_text)
+
+            cvs_payload = dict(
+                payload,
+                tracking_url=track_url,
+                payment_kind="cvs",
+                payment_no="LLL261120001234",
+                expire_date="2026/11/23 23:59:59",
+            )
+            cvs_subj, cvs_html, cvs_text = mailer_templates.render_payment_info_email(
+                mailer_schemas.OrderEmailPayload.model_validate(cvs_payload),
+                cfg,
+            )
+            self.assertIn("超商", cvs_subj)
+            self.assertIn("LLL261120001234", cvs_html)
+            self.assertIn(track_url, cvs_html)
+            self.assertIn("LLL261120001234", cvs_text)
+
+            printing_payload = dict(
+                payload,
+                tracking_url=track_url,
+                weight_g=42.5,
+                printer_name="Ender-3 Main",
+                estimated_print_time_human="約 1 小時 30 分鐘",
+            )
+            self.assertEqual(client.post("/send/order-printing", json=printing_payload).status_code, 401)
+            ok_print = client.post("/send/order-printing", headers=headers, json=printing_payload)
+            self.assertEqual(ok_print.status_code, 200, ok_print.text)
+            self.assertEqual(ok_print.json()["event"], "order_printing")
+
+            prt_subj, prt_html, prt_text = mailer_templates.render_order_printing_email(
+                mailer_schemas.OrderEmailPayload.model_validate(printing_payload),
+                cfg,
+            )
+            self.assertIn("已開始列印", prt_subj)
+            self.assertIn("Ender-3 Main", prt_html)
+            self.assertIn("約 1 小時 30 分鐘", prt_html)
+            self.assertIn(track_url, prt_html)
+            self.assertNotIn("<script>", prt_html)
+            self.assertIn(track_url, prt_text)
 
     def test_resend_provider_with_retry_and_timelapse_link(self) -> None:
         env_patch = {
@@ -141,8 +211,8 @@ class TestMailerMicroservice(unittest.TestCase):
 
         with (
             mock.patch.dict(os.environ, env_patch, clear=False),
-            mock.patch("mailer.main.httpx.AsyncClient.post", new=_fake_post),
-            mock.patch("mailer.main.asyncio.sleep", new=mock.AsyncMock()),
+            mock.patch("mailer.providers.httpx.AsyncClient.post", new=_fake_post),
+            mock.patch("mailer.providers.asyncio.sleep", new=mock.AsyncMock()),
         ):
             client = TestClient(mailer_main.app)
             tl_url = "https://assets.example.com/timelapses/CP20261120_res001.mp4"
@@ -210,7 +280,7 @@ class TestMailerMicroservice(unittest.TestCase):
 
         with (
             mock.patch.dict(os.environ, env_patch, clear=False),
-            mock.patch("mailer.main.smtplib.SMTP", _FakeSMTP),
+            mock.patch("mailer.providers.smtplib.SMTP", _FakeSMTP),
         ):
             client = TestClient(mailer_main.app)
             tl_url = "https://assets.example.com/timelapses/CP20261120_smtp01.mp4"
@@ -322,7 +392,9 @@ class TestR2TimelapseStorageAndBackendIntegration(unittest.TestCase):
                         "email": "maker@example.com",
                     },
                     "shipping": {"storeName": "台大門市", "storeId": "131387"},
-                    "pricing": {"weight_g": 42.5, "total_price": 165},
+                    "pricing": {"weight_g": 42.5, "print_time_sec": 5400, "total_price": 165},
+                    "payment_provider": "ecpay",
+                    "payment_type": "ATM_BOT",
                 }
             )
 
@@ -332,8 +404,12 @@ class TestR2TimelapseStorageAndBackendIntegration(unittest.TestCase):
                 posted_calls.append((url, json))
                 resp = mock.MagicMock()
                 resp.status_code = 200
-                if url.endswith("/send/order-confirmed"):
+                if url.endswith("/send/payment-info"):
+                    resp.json.return_value = {"success": True, "provider": "mock", "message_id": "m-pay-1"}
+                elif url.endswith("/send/order-confirmed"):
                     resp.json.return_value = {"success": True, "provider": "mock", "message_id": "m-conf-1"}
+                elif url.endswith("/send/order-printing"):
+                    resp.json.return_value = {"success": True, "provider": "mock", "message_id": "m-prt-1"}
                 else:
                     tl = (json or {}).get("timelapse_url") or ""
                     resp.json.return_value = {
@@ -405,14 +481,69 @@ class TestR2TimelapseStorageAndBackendIntegration(unittest.TestCase):
             ):
                 printer_registry.reload()
 
-                # 1. 訂單確認信：第一次寄出、第二次冪等略過
+                # 0. ATM 取號通知信：無 payment_info 略過 → 寫入取號後寄出 → 同帳號冪等略過 → 重新取號後再寄出
+                r_pay_skip = asyncio.run(backend_mailer.send_payment_info_email(order_id))
+                self.assertTrue(r_pay_skip["skipped"])
+                self.assertEqual(r_pay_skip["reason"], "missing_payment_info")
+
+                store.update(
+                    order_id,
+                    {
+                        "payment_info": {
+                            "kind": "atm",
+                            "bank_code": "004",
+                            "v_account": "9990001111222233",
+                            "expire_date": "2026/11/23",
+                            "merchant_trade_no": "CPMTN001",
+                        }
+                    },
+                )
+                r_pay1 = asyncio.run(backend_mailer.send_payment_info_email(order_id))
+                self.assertTrue(r_pay1["success"])
+                r_pay2 = asyncio.run(backend_mailer.send_payment_info_email(order_id))
+                self.assertTrue(r_pay2["skipped"])
+                self.assertEqual(r_pay2["reason"], "already_sent")
+                self.assertEqual(posted_calls[-1][0], "http://cloudprint-mailer:8000/send/payment-info")
+                self.assertEqual(posted_calls[-1][1]["v_account"], "9990001111222233")
+                self.assertIn("#token=tok_secret_xyz", posted_calls[-1][1]["tracking_url"])
+
+                # 顧客 /repay 重新取得新的虛擬帳號時應寄出新帳號通知
+                store.update(
+                    order_id,
+                    {
+                        "payment_info": {
+                            "kind": "atm",
+                            "bank_code": "004",
+                            "v_account": "9990009999888877",
+                            "expire_date": "2026/11/24",
+                            "merchant_trade_no": "CPMTN002",
+                        }
+                    },
+                )
+                r_pay3 = asyncio.run(backend_mailer.send_payment_info_email(order_id))
+                self.assertTrue(r_pay3["success"])
+                self.assertEqual(posted_calls[-1][1]["v_account"], "9990009999888877")
+
+                # 1. 訂單確認信（已付款）：第一次寄出、第二次冪等略過，並正確標示付款方式與訂單連結
                 r1 = asyncio.run(backend_mailer.send_order_confirmed_email(order_id))
                 self.assertTrue(r1["success"])
                 r2 = asyncio.run(backend_mailer.send_order_confirmed_email(order_id))
                 self.assertTrue(r2["skipped"])
                 self.assertEqual(r2["reason"], "already_sent")
-                self.assertEqual(len(posted_calls), 1)
-                self.assertIn("#token=tok_secret_xyz", posted_calls[0][1]["tracking_url"])
+                self.assertEqual(posted_calls[-1][0], "http://cloudprint-mailer:8000/send/order-confirmed")
+                self.assertEqual(posted_calls[-1][1]["payment_label"], "ATM 虛擬帳號轉帳已付款")
+                self.assertIn("#token=tok_secret_xyz", posted_calls[-1][1]["tracking_url"])
+
+                # 1.5 開印通知信：第一次寄出（含機台名稱、預估時間與訂單連結）、第二次冪等略過
+                r_prt1 = asyncio.run(backend_mailer.send_order_printing_email(order_id))
+                self.assertTrue(r_prt1["success"])
+                r_prt2 = asyncio.run(backend_mailer.send_order_printing_email(order_id))
+                self.assertTrue(r_prt2["skipped"])
+                self.assertEqual(r_prt2["reason"], "already_sent")
+                self.assertEqual(posted_calls[-1][0], "http://cloudprint-mailer:8000/send/order-printing")
+                self.assertEqual(posted_calls[-1][1]["printer_name"], "Ender-3 Main")
+                self.assertEqual(posted_calls[-1][1]["estimated_print_time_human"], "約 1 小時 30 分鐘")
+                self.assertIn("#token=tok_secret_xyz", posted_calls[-1][1]["tracking_url"])
 
                 # 2. 完工信：輪詢 Moonraker → 上傳 R2 → 持久化 timelapse_url → 寄送純 JSON 完工信 → 清理機台縮時
                 r_done = asyncio.run(backend_mailer.send_order_completed_email(order_id))
@@ -448,6 +579,15 @@ class TestR2TimelapseStorageAndBackendIntegration(unittest.TestCase):
                 self.assertEqual(resend.status_code, 200, resend.text)
                 self.assertTrue(resend.json()["success"])
                 fake_r2_upload.assert_awaited_once()
+
+                for extra_event in ("payment_info_issued", "order_confirmed", "order_printing"):
+                    r_extra = api_client.post(
+                        f"/api/v1/admin/orders/{order_id}/resend-email",
+                        headers={"Authorization": "Bearer test-admin-secret-token"},
+                        json={"event": extra_event},
+                    )
+                    self.assertEqual(r_extra.status_code, 200, r_extra.text)
+                    self.assertTrue(r_extra.json()["success"])
 
 
 if __name__ == "__main__":

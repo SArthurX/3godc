@@ -521,7 +521,7 @@ async function downloadOrderArtifact3mf(order) {
 
 async function markManualOrderStatus(order, targetStatus) {
   const oid = order.id || order.orderId
-  const label = targetStatus === 'completed' ? '已完工（將寄出完工通知信）' : '列印中'
+  const label = targetStatus === 'completed' ? '已完工（將寄出完工通知信）' : '列印中（將寄出開印通知信）'
   if (!window.confirm(`確定要將工單 ${order.external_order_id || oid} 標記為「${label}」嗎？`)) return
   actionBusyId.value = oid
   try {

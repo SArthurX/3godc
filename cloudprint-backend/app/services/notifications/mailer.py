@@ -1,13 +1,13 @@
 """
 CloudPrint Backend — 訂單郵件通知與 Moonraker 縮時攝影 R2 雲端連結服務
 
-職責：
-1. 訂單確認排隊 (queued) 時非同步呼叫獨立 mailer 微服務寄出「訂單確認信」
-2. 列印完工 (completed) 時於背景等待支援縮時之列印機完成轉檔、下載 .mp4 至暫存目錄，
-   直接上傳至 Cloudflare R2 `timelapses/` 取得不可猜測高畫質連結並持久化於訂單，
-   再以純 JSON 呼叫 mailer 微服務寄送含觀看連結的完工信（本機暫存檔立即清除）
-3. 透過訂單記錄的 notifications 欄位與記憶體 inflight 集合保證每筆訂單同一事件最多只寄一次（冪等）
-4. 未設定 MAILER_URL 時完全靜默略過，不影響無郵件環境之既有運作
+職責（完整四階段生命週期通知，皆附專屬訂單追蹤連結）：
+1. ATM / 超商取號成功 (`payment_info_issued`)：寄出虛擬帳號／繳費代碼、期限與訂單連結
+2. 訂單付款確認 (`order_confirmed`)：寄出已付款確認、排隊順位與訂單連結
+3. 上機開始列印 (`order_printing`)：寄出開印通知與即時監控訂單連結
+4. 列印完工 (`order_completed`)：背景抓取縮時 .mp4 上傳 Cloudflare R2，寄出含縮時影片連結與訂單連結之完工信
+5. 透過訂單記錄的 notifications 欄位與記憶體 inflight 集合保證同事件不重複寄送（冪等）
+6. 未設定 MAILER_URL 時完全靜默略過，不影響無郵件環境之既有運作
 """
 
 from __future__ import annotations
@@ -62,6 +62,36 @@ def _extract_customer_email(order: dict[str, Any]) -> str:
     return email if ("@" in email and "\r" not in email and "\n" not in email) else ""
 
 
+def _format_payment_label(order: dict[str, Any]) -> str:
+    payment_provider = str(order.get("payment_provider") or "none").strip().lower()
+    payment_type = str(order.get("payment_type") or "").strip().lower()
+    if "applepay" in payment_type:
+        return "Apple Pay 已付款"
+    if payment_type.startswith("atm"):
+        return "ATM 虛擬帳號轉帳已付款"
+    if payment_type.startswith("cvs"):
+        return "超商代碼繳費已付款"
+    if payment_type.startswith("credit"):
+        return "信用卡線上已付款"
+    if payment_provider == "ecpay":
+        return "綠界線上付款已入帳"
+    return "訂單已確認"
+
+
+def _format_print_time_human(seconds: Any) -> str:
+    try:
+        sec = int(float(seconds or 0))
+    except (TypeError, ValueError):
+        return ""
+    if sec <= 0:
+        return ""
+    mins = max(1, round(sec / 60))
+    if mins < 60:
+        return f"約 {mins} 分鐘"
+    hours, rem = divmod(mins, 60)
+    return f"約 {hours} 小時 {rem} 分鐘" if rem else f"約 {hours} 小時"
+
+
 def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
     order_id = str(order.get("id") or order.get("orderId") or "")
     access_token = str(order.get("access_token") or "")
@@ -78,14 +108,20 @@ def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
     customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
     shipping = order.get("shipping") if isinstance(order.get("shipping"), dict) else {}
     pricing = order.get("pricing") if isinstance(order.get("pricing"), dict) else {}
+    payment_info = order.get("payment_info") if isinstance(order.get("payment_info"), dict) else {}
     site_cfg = runtime_config.get_site()
 
-    payment_provider = str(order.get("payment_provider") or "none").lower()
-    payment_label = "綠界線上信用卡已付款" if payment_provider == "ecpay" else "訂單已確認"
+    payment_label = _format_payment_label(order)
 
     total_val = pricing.get("total_price")
     if total_val is None:
         total_val = pricing.get("total")
+    if total_val is None and payment_info.get("amount"):
+        total_val = payment_info.get("amount")
+
+    driver = printer_registry.resolve_for_order(order)
+    printer_name = str(driver.name if driver else (order.get("printer_name") or "")).strip()
+    estimated_time = _format_print_time_human(pricing.get("print_time_sec") or order.get("print_time_sec"))
 
     brand_name = str(order.get("brand_name") or settings.mailer_brand_name or "CloudPrint 3D").strip()
 
@@ -109,6 +145,13 @@ def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
         "store_id": str(shipping.get("storeId") or ""),
         "store_address": str(shipping.get("storeAddress") or ""),
         "payment_label": payment_label,
+        "payment_kind": str(payment_info.get("kind") or "").strip().lower(),
+        "bank_code": str(payment_info.get("bank_code") or "").strip(),
+        "v_account": str(payment_info.get("v_account") or "").strip(),
+        "payment_no": str(payment_info.get("payment_no") or "").strip(),
+        "expire_date": str(payment_info.get("expire_date") or "").strip(),
+        "printer_name": printer_name,
+        "estimated_print_time_human": estimated_time,
         "finished_at": str(order.get("finished_at") or ""),
     }
 
@@ -227,6 +270,86 @@ async def _wait_and_download_timelapse(
     return None, ""
 
 
+async def send_payment_info_email(order_id: str, *, force: bool = False) -> dict[str, Any]:
+    """呼叫 mailer 微服務寄送「ATM 虛擬帳號／超商代碼取號成功」繳費通知信（附訂單連結）。"""
+    base_url = _mailer_base_url()
+    if not base_url:
+        return {"skipped": True, "reason": "MAILER_URL not configured"}
+
+    order = order_store.get(order_id)
+    if not order:
+        return {"skipped": True, "reason": "order_not_found"}
+
+    payment_info = order.get("payment_info") if isinstance(order.get("payment_info"), dict) else {}
+    cur_v_account = str(payment_info.get("v_account") or "").strip()
+    cur_payment_no = str(payment_info.get("payment_no") or "").strip()
+    if not cur_v_account and not cur_payment_no:
+        return {"skipped": True, "reason": "missing_payment_info"}
+
+    cur_mtn = str(payment_info.get("merchant_trade_no") or order.get("merchant_trade_no") or "").strip()
+    cur_sig = f"{cur_mtn}:{cur_v_account or cur_payment_no}"
+
+    existing_notif = (order.get("notifications") or {}).get("payment_info_issued") or {}
+    if not force and existing_notif.get("sent"):
+        prev_sig = str(existing_notif.get("payment_sig") or "")
+        if prev_sig == cur_sig or not cur_sig:
+            return {"skipped": True, "reason": "already_sent"}
+
+    to_email = _extract_customer_email(order)
+    if not to_email:
+        return {"skipped": True, "reason": "missing_customer_email"}
+
+    key = (order_id, "payment_info_issued")
+    if key in _inflight:
+        return {"skipped": True, "reason": "in_flight"}
+
+    _inflight.add(key)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        payload = _build_order_payload(order)
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{base_url}/send/payment-info",
+                headers=_mailer_headers(),
+                json=payload,
+            )
+        if resp.status_code >= 400:
+            err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            _record_notification_state(
+                order_id,
+                "payment_info_issued",
+                {"sent": False, "last_attempt_at": now_iso, "error": err, "payment_sig": cur_sig},
+            )
+            logger.warning(f"⚠️ 訂單 {order_id} 繳費資訊通知信寄送失敗: {err}")
+            return {"success": False, "error": err}
+
+        data = resp.json()
+        _record_notification_state(
+            order_id,
+            "payment_info_issued",
+            {
+                "sent": True,
+                "sent_at": now_iso,
+                "provider": data.get("provider", ""),
+                "message_id": data.get("message_id", ""),
+                "payment_sig": cur_sig,
+            },
+        )
+        logger.info(f"📧 已寄出繳費取號通知信: {order_id} (provider={data.get('provider')})")
+        return {"success": True, **data}
+    except Exception as e:
+        err = str(e)[:200]
+        _record_notification_state(
+            order_id,
+            "payment_info_issued",
+            {"sent": False, "last_attempt_at": now_iso, "error": err, "payment_sig": cur_sig},
+        )
+        logger.warning(f"⚠️ 訂單 {order_id} 繳費資訊通知信連線異常: {e}")
+        return {"success": False, "error": err}
+    finally:
+        _inflight.discard(key)
+
+
 async def send_order_confirmed_email(order_id: str, *, force: bool = False) -> dict[str, Any]:
     """呼叫 mailer 微服務寄送「訂單已確認排入佇列」通知信。"""
     base_url = _mailer_base_url()
@@ -282,6 +405,66 @@ async def send_order_confirmed_email(order_id: str, *, force: bool = False) -> d
         err = str(e)[:200]
         _record_notification_state(order_id, "order_confirmed", {"sent": False, "last_attempt_at": now_iso, "error": err})
         logger.warning(f"⚠️ 訂單 {order_id} 確認信連線異常: {e}")
+        return {"success": False, "error": err}
+    finally:
+        _inflight.discard(key)
+
+
+async def send_order_printing_email(order_id: str, *, force: bool = False) -> dict[str, Any]:
+    """呼叫 mailer 微服務寄送「已開始列印」通知信（附即時監控訂單連結）。"""
+    base_url = _mailer_base_url()
+    if not base_url:
+        return {"skipped": True, "reason": "MAILER_URL not configured"}
+
+    order = order_store.get(order_id)
+    if not order:
+        return {"skipped": True, "reason": "order_not_found"}
+
+    existing_notif = (order.get("notifications") or {}).get("order_printing") or {}
+    if not force and existing_notif.get("sent"):
+        return {"skipped": True, "reason": "already_sent"}
+
+    to_email = _extract_customer_email(order)
+    if not to_email:
+        return {"skipped": True, "reason": "missing_customer_email"}
+
+    key = (order_id, "order_printing")
+    if key in _inflight:
+        return {"skipped": True, "reason": "in_flight"}
+
+    _inflight.add(key)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        payload = _build_order_payload(order)
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{base_url}/send/order-printing",
+                headers=_mailer_headers(),
+                json=payload,
+            )
+        if resp.status_code >= 400:
+            err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            _record_notification_state(order_id, "order_printing", {"sent": False, "last_attempt_at": now_iso, "error": err})
+            logger.warning(f"⚠️ 訂單 {order_id} 開印通知信寄送失敗: {err}")
+            return {"success": False, "error": err}
+
+        data = resp.json()
+        _record_notification_state(
+            order_id,
+            "order_printing",
+            {
+                "sent": True,
+                "sent_at": now_iso,
+                "provider": data.get("provider", ""),
+                "message_id": data.get("message_id", ""),
+            },
+        )
+        logger.info(f"📧 已寄出開印通知信: {order_id} (provider={data.get('provider')})")
+        return {"success": True, **data}
+    except Exception as e:
+        err = str(e)[:200]
+        _record_notification_state(order_id, "order_printing", {"sent": False, "last_attempt_at": now_iso, "error": err})
+        logger.warning(f"⚠️ 訂單 {order_id} 開印通知信連線異常: {e}")
         return {"success": False, "error": err}
     finally:
         _inflight.discard(key)
@@ -424,11 +607,25 @@ def _schedule_coro(coro: Any) -> asyncio.Task[Any] | None:
     return task
 
 
+def schedule_payment_info_email(order_id: str) -> asyncio.Task[Any] | None:
+    """於背景排程寄送 ATM 虛擬帳號／超商代碼取號通知信（不阻塞綠界回呼回應）。"""
+    if not _mailer_base_url() or not order_id:
+        return None
+    return _schedule_coro(send_payment_info_email(order_id))
+
+
 def schedule_order_confirmed_email(order_id: str) -> asyncio.Task[Any] | None:
     """於背景排程寄送訂單確認信（不阻塞 API 或 Webhook 回應）。"""
     if not _mailer_base_url() or not order_id:
         return None
     return _schedule_coro(send_order_confirmed_email(order_id))
+
+
+def schedule_order_printing_email(order_id: str) -> asyncio.Task[Any] | None:
+    """於背景排程寄送開印通知信（不阻塞派工或手動標記回應）。"""
+    if not _mailer_base_url() or not order_id:
+        return None
+    return _schedule_coro(send_order_printing_email(order_id))
 
 
 def schedule_order_completed_email(order_id: str) -> asyncio.Task[Any] | None:

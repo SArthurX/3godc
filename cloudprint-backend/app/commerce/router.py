@@ -33,7 +33,10 @@ from app.commerce.base import PaymentConfigError, PaymentGateway, LogisticsGatew
 from app.commerce.providers.ecpay import ECPayPaymentGateway, ECPayLogisticsGateway
 from app.config import settings
 from app.services.orders.coupons import validate_coupon
-from app.services.notifications.mailer import schedule_order_confirmed_email
+from app.services.notifications.mailer import (
+    schedule_order_confirmed_email,
+    schedule_payment_info_email,
+)
 from app.services.slicing.gcode_utils import scan_gcode_safety
 from app.services.orders.store import order_store
 from app.services.core.runtime_config import calculate_order_pricing, runtime_config
@@ -382,6 +385,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         },
         "pricing": {
             "weight_g": round(weight_g, 2),
+            "print_time_sec": int(print_time_sec),
             "material_cost": raw_mat,
             "shipping_cost": raw_ship,
             "discount": discount_amount,
@@ -747,6 +751,7 @@ async def payment_info_webhook(provider: str, request: Request):
                 f"🏦 訂單 {resolved_order_id} 已完成 {kind.upper()} 取號 "
                 f"(期限: {info.expire_date or '依綠界規定'})"
             )
+            schedule_payment_info_email(resolved_order_id)
 
     return PlainTextResponse(info.response_body)
 
