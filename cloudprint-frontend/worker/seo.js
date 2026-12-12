@@ -22,7 +22,7 @@ const DEFAULT_SITE_CONFIG = {
   announcement: '',
   pricing: {
     price_per_gram: 3,
-    price_per_hour: 20,
+    price_per_hour: 30,
     min_print_fee: 80,
     cvs_shipping_fee: 60,
     free_shipping_threshold: 0,
@@ -123,7 +123,7 @@ function summarizeConfig(cfg) {
   const pricePerHour =
     p.price_per_hour !== undefined && p.price_per_hour !== null && Number.isFinite(Number(p.price_per_hour))
       ? Math.max(0, Number(p.price_per_hour))
-      : 20
+      : 30
   const pricePerMinuteText = pricePerHour > 0 ? String(Number((pricePerHour / 60).toFixed(2))) : '0'
   const minPrintFee = Number.isFinite(Number(p.min_print_fee)) ? Number(p.min_print_fee) : 80
   const cvsRaw = p.cvs_shipping_fee ?? p.shipping_fee ?? 60

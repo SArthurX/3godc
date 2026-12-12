@@ -24,7 +24,7 @@ function computeDynamicPricing(weightG, timeSec, pricingCfg, env) {
   const pricePerHour =
     rawPerHour !== undefined && rawPerHour !== null && rawPerHour !== '' && Number.isFinite(Number(rawPerHour))
       ? Math.max(0, Number(rawPerHour))
-      : 20
+      : 30
   const minPrintFee = Number(pricingCfg?.min_print_fee ?? env.MIN_PRINT_FEE) || 80
   const baseShipping = Number(pricingCfg?.cvs_shipping_fee ?? pricingCfg?.shipping_fee ?? env.SHIPPING_FEE) || 60
   const freeThreshold = Number(pricingCfg?.free_shipping_threshold ?? 0) || 0

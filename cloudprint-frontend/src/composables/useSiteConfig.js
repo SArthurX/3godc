@@ -3,7 +3,7 @@ import { reactive } from 'vue'
 // ── 價目表與運費設定（由後端 /api/v1/site-config 動態同步） ──
 export const pricingInfo = reactive({
   pricePerGram: 3, // 每克單價 (NT$/g)
-  pricePerHour: 20, // 機台工時費 (NT$/小時，按分鐘比例計費；0 = 不計時)
+  pricePerHour: 30, // 機台工時費 (NT$/小時，30 = NT$ 0.5/分鐘；0 = 不計時)
   minPrintFee: 80, // 最低起印費 (NT$)
   shippingFee: 60, // 店到店標準運費 (NT$)
   cvsShippingFee: 60,

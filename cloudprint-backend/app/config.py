@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     # │  修改商業模型時，調整以下四個參數即可（或至 /admin）。│
     # └──────────────────────────────────────────────────┘
     price_per_gram: int = 3       # 每克單價（新台幣）
-    price_per_hour: int = 20      # 機台工時費（新台幣／小時，按分鐘比例計費；0 = 不計時）
+    price_per_hour: int = 30      # 機台工時費（新台幣／小時，NT$ 30/時 = NT$ 0.5/分鐘；0 = 不計時）
     min_print_fee: int = 80       # 最低起印費（新台幣）
     shipping_fee: int = 60        # 運費（新台幣）
 

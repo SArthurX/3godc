@@ -451,7 +451,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                 {
                     "pricing": {
                         "price_per_gram": 3,
-                        "price_per_hour": 20,
+                        "price_per_hour": 30,
                         "min_print_fee": 80,
                         "cvs_shipping_fee": 60,
                         "free_shipping_threshold": 0,
@@ -508,8 +508,8 @@ class TestECPayCreditFlow(unittest.TestCase):
                 self.assertEqual(checkout_body["status"], "pending_payment")
                 self.assertEqual(checkout_body["provider"], "ecpay")
                 self.assertEqual(checkout_body["pricing"]["shipping_cost"], 60)
-                # 25g * 3 + 1h * 20 = 95 (> 80 起印費) + 60 運費 = 155
-                self.assertEqual(checkout_body["pricing"]["total_price"], 155)
+                # 25g * 3 + 1h * 30 (NT$ 0.5/分) = 105 (> 80 起印費) + 60 運費 = 165
+                self.assertEqual(checkout_body["pricing"]["total_price"], 165)
                 self.assertEqual(checkout_body["form_fields"]["ChoosePayment"], "Credit")
 
                 order_id = checkout_body["order_id"]

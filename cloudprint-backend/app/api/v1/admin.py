@@ -127,7 +127,7 @@ class AdminMarkStatusRequest(BaseModel):
 
 class PricingConfigPatch(BaseModel):
     price_per_gram: int = Field(ge=1, le=500)
-    price_per_hour: int = Field(default=20, ge=0, le=500)
+    price_per_hour: int = Field(default=30, ge=0, le=500)
     min_print_fee: int = Field(ge=0, le=5000)
     cvs_shipping_fee: int = Field(ge=0, le=1000)
     free_shipping_threshold: int = Field(ge=0, le=100000)

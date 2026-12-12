@@ -28,7 +28,7 @@ const couponAddError = ref('')
 const draft = reactive({
   pricing: {
     price_per_gram: 3,
-    price_per_hour: 20,
+    price_per_hour: 30,
     min_print_fee: 80,
     cvs_shipping_fee: 60,
     free_shipping_threshold: 0,
