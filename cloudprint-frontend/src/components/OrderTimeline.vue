@@ -52,13 +52,13 @@ const steps = computed(() => [
   {
     key: 'completed',
     label: '列印完成',
-    sublabel: '作品取下，冷卻並進行手工修整與質檢',
+    sublabel: '作品冷卻脫模，外觀確認並準備防撞包裝出貨',
     icon: 'check',
   },
   {
     key: 'shipped',
     label: '已出貨',
-    sublabel: '以天然棉紙細心包裝，交由物流寄出',
+    sublabel: '已以防撞包材妥善包裝，交由 7-ELEVEN 物流寄出',
     icon: 'truck',
   },
 ])

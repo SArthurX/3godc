@@ -160,7 +160,7 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
           <dd class="font-mono font-medium text-charcoal">NT$ {{ sampleMaterialFee }}</dd>
         </div>
         <div class="flex items-center justify-between">
-          <dt class="text-warm-gray">7-11 超商純取貨運費</dt>
+          <dt class="text-warm-gray">7-11 超商取貨運費</dt>
           <dd class="font-mono font-medium" :class="sampleShippingFee === 0 ? 'text-sage' : 'text-charcoal'">
             {{ sampleShippingFee === 0 ? '免運' : `NT$ ${sampleShippingFee}` }}
           </dd>

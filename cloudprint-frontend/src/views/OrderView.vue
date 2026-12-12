@@ -207,12 +207,12 @@ function generateMockOrder(id) {
     bedTemp: 60,
     bedTarget: 60,
     customer: {
-      name: '林書華 (Lin Shu-hua)',
+      name: '米開朗基羅 (Michelangelo)',
       phone: '0912-***-456',
-      email: 'shuhua.lin@atelier.tw',
+      email: 'michelangelo@atelier.tw',
     },
     shipping: {
-      method: '7-ELEVEN 門市取貨 (常溫店到店)',
+      method: '7-ELEVEN 門市取貨 (店到店)',
       storeName: '7-ELEVEN 藝文門市 (店號 981245)',
       storeAddress: '台北市大安區青田街 12 巷 4 號',
       estimatedDelivery: '2026年10月19日 - 10月20日',
@@ -220,7 +220,7 @@ function generateMockOrder(id) {
     item: {
       filename: 'wabi_sabi_vase_v3.stl',
       material: '工藝啞光 PLA · 陶土白 (Terracotta White)',
-      layerHeight: '0.16mm 精緻層高',
+      layerHeight: '0.2mm 精緻層高',
       infill: '20% 陀螺儀幾何填充 (Gyroid)',
       printerModel: 'Ender 3 V3 KE (220×220×240mm)',
       dimensions: '84 × 84 × 142 mm',
@@ -971,7 +971,7 @@ onUnmounted(() => {
               </svg>
             </div>
             <p class="text-xs text-warm-gray leading-relaxed font-light">
-              作品完成後，工房職人將以手工細緻剔除支撐並進行邊緣微修，確保溫潤手感與幾何質地。
+              作品冷卻脫模後，為避免運送途中碰傷懸空或細小結構，成品將保留原列印支撐並以防撞包材妥善包裝出貨，收到後可依需求自行輕鬆拆下。
             </p>
           </div>
         </div>
@@ -1061,7 +1061,7 @@ onUnmounted(() => {
                 <span class="text-charcoal font-medium">{{ displayMaterialCost != null ? `NT$ ${displayMaterialCost}` : '—' }}</span>
               </div>
               <div class="flex items-center justify-between text-warm-gray">
-                <span>超商物流運費 (常溫)</span>
+                <span>超商物流運費</span>
                 <span class="text-charcoal font-medium">{{ displayShippingCost != null ? `NT$ ${displayShippingCost}` : '—' }}</span>
               </div>
               <div v-if="displayDiscount > 0" class="flex items-center justify-between text-sage">
@@ -1091,14 +1091,16 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Packaging & Craft Ethics Note -->
+        <!-- Shipping & Support Note -->
         <div class="mt-8 pt-6 border-t border-clay/60 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-warm-gray font-light">
           <div class="flex items-center gap-2">
             <span class="w-2 h-2 rounded-full bg-clay"></span>
-            <span>包裝承諾：日式天然純棉紙包覆 · 可分解防震蜂巢紙 · 友善環境包材</span>
+            <span>出貨說明：成品以防撞包材與紙箱妥善保護，交由 7-ELEVEN 店到店物流配送</span>
           </div>
           <p class="text-light-gray text-[11px]">
-            如需發票載具或客服諮詢，請提供訂單編號聯繫工房團隊
+            對訂單有任何疑問，請備妥訂單編號至
+            <router-link to="/contact" class="underline underline-offset-2 hover:text-terracotta transition-colors">聯絡我們</router-link>
+            與工作室聯繫
           </p>
         </div>
       </div>

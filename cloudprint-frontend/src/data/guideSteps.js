@@ -57,7 +57,7 @@ export function buildGuideSteps({ pricingInfo, slicerConfig, siteMeta }) {
         `最低起印費 NT$ ${minPrintFee} / 件`,
         freeThreshold > 0
           ? `7-11 店到店運費 NT$ ${cvsFee}，材料費滿 NT$ ${freeThreshold} 免運`
-          : `統一 7-11 超商純取貨，運費 NT$ ${cvsFee}`,
+          : `統一 7-11 超商取貨，運費 NT$ ${cvsFee}`,
       ],
       tip: '公式：材料費 = max(起印費, ⌈克重 × 單價⌉)，確認滿意再下單，試算完全免費。',
     },
