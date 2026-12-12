@@ -22,7 +22,7 @@ async function fetchOrder() {
   errorMsg.value = ''
   const token = extractToken()
   try {
-    const headers = { 'Content-Type': 'application/json' }
+    const headers = { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' }
     if (token) headers['X-Order-Token'] = token
     const resp = await fetch(`/api/v1/shops/${encodeURIComponent(slug)}/orders/lookup`, {
       method: 'POST',

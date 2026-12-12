@@ -38,6 +38,7 @@ from app.services.billing.plans import (
 from app.services.security.crypto import decrypt_secret_dict, generate_opaque_token, hash_opaque_token
 from app.services.security.rate_limit import get_client_ip, order_lookup_limiter, shop_quote_limiter
 from app.services.slicing.geometric_estimator import estimate_mesh_geometry, format_duration_human
+from app.services.slicing.profiles import parse_3mf_profile_bytes
 from app.services.slicing.slicer import normalize_strength, slicer_service
 
 logger = logging.getLogger(__name__)
@@ -258,25 +259,75 @@ async def quote_shop_model(
         # 若環境啟用模擬切片或已設定遠端切片，執行 OrcaSlicer 切片流程
         if settings.mock_slicer or settings.remote_slicer_url or settings.orca_slicer_path:
             try:
-                tmp_paths: list[Path] = []
-                for idx, (fname, fbytes) in enumerate(file_items):
-                    ext = Path(fname).suffix.lower()
-                    if ext not in (".stl", ".3mf"):
-                        ext = ".stl"
-                    tp = model_dir / f"{job_key}_p{idx}{ext}"
-                    tp.write_bytes(fbytes)
-                    tmp_paths.append(tp)
-                try:
-                    res = await slicer_service.slice(
-                        tmp_paths,
+                if settings.mock_slicer:
+                    res = slicer_service._mock_result(
                         job_id=job_key,
-                        scale=scale,
-                        orientation=norm_orient,
+                        profile=None,
+                        model_count=len(file_items),
                         strength=norm_strength,
                     )
-                finally:
-                    for tp in tmp_paths:
-                        tp.unlink(missing_ok=True)
+                else:
+                    tmp_paths: list[Path] = []
+                    for idx, (fname, fbytes) in enumerate(file_items):
+                        ext = Path(fname).suffix.lower()
+                        if ext not in (".stl", ".3mf"):
+                            ext = ".stl"
+                        tp = model_dir / f"{job_key}_p{idx}{ext}"
+                        tp.write_bytes(fbytes)
+                        tmp_paths.append(tp)
+                    try:
+                        tenant_3mf = Path(prof.storage_key) if (prof and prof.storage_key) else None
+                        if tenant_3mf and tenant_3mf.is_file():
+                            remote_pid = f"t_{tenant.id[:8]}_{prof.slug}"
+                            raw_3mf = tenant_3mf.read_bytes()
+                            parsed_3mf = parse_3mf_profile_bytes(
+                                raw_3mf,
+                                profile_id=remote_pid,
+                                filename=f"{remote_pid}.3mf",
+                            )
+                            if settings.remote_slicer_url:
+                                import httpx
+
+                                base_url = settings.remote_slicer_url.rstrip("/")
+                                if base_url.endswith("/slice"):
+                                    base_url = base_url[:-6]
+                                sync_headers = (
+                                    {"Authorization": f"Bearer {settings.orca_api_key}"}
+                                    if settings.orca_api_key
+                                    else {}
+                                )
+                                async with httpx.AsyncClient(timeout=15.0) as hclient:
+                                    await hclient.post(
+                                        f"{base_url}/profiles",
+                                        headers=sync_headers,
+                                        files={"file": (f"{remote_pid}.3mf", raw_3mf, "application/octet-stream")},
+                                        data={"profile_id": remote_pid},
+                                    )
+                                res = await slicer_service._run_remote_slice(
+                                    tmp_paths,
+                                    profile=parsed_3mf,
+                                    orientation=norm_orient,
+                                    job_id=job_key,
+                                    strength=norm_strength,
+                                )
+                            else:
+                                res = await slicer_service._run_real_slice(
+                                    tmp_paths,
+                                    profile=parsed_3mf,
+                                    orientation=norm_orient,
+                                    job_id=job_key,
+                                    strength=norm_strength,
+                                )
+                        else:
+                            res = await slicer_service.estimate(
+                                tmp_paths,
+                                orientation=norm_orient,
+                                job_id=job_key,
+                                strength=norm_strength,
+                            )
+                    finally:
+                        for tp in tmp_paths:
+                            tp.unlink(missing_ok=True)
 
                 quote_mode = "orca"
                 weight_g = round(res.weight_g, 2)

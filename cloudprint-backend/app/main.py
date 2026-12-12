@@ -319,10 +319,11 @@ app = FastAPI(
 )
 
 # ── CORS 白名單 ──────────────────────────────────────
+_cors_origins = settings.allowed_origins_list
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.allowed_origins_list,
-    allow_credentials=False,
+    allow_origins=_cors_origins,
+    allow_credentials=bool(_cors_origins and "*" not in _cors_origins),
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-CloudPrint-Client", "X-Order-Token"],
 )
@@ -339,6 +340,7 @@ async def verify_custom_header(request: Request, call_next):
         # 豁免外部金流/物流供應商背景回呼與內網專屬 Bearer 端點（各由獨立簽章或專屬 Bearer Key 驗證）
         if path.startswith("/api/") and not (
             path.startswith("/api/v1/commerce/webhook/")
+            or path.startswith("/api/v1/shops/webhooks/")
             or path == "/api/v1/commerce/logistics/map/callback"
             or path.startswith("/api/v1/internal/")
         ):

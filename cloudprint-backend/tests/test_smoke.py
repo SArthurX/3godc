@@ -580,7 +580,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                             "MerchantTradeNo": trade_no_2,
                             "RtnCode": "1",
                             "RtnMsg": "付款成功",
-                            "TradeAmt": "140",
+                            "TradeAmt": "165",
                             "TradeNo": "261116SIM0001",
                             "SimulatePaid": "1",
                         }
@@ -630,7 +630,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                         "MerchantTradeNo": trade_no_1,
                         "RtnCode": "10100058",
                         "RtnMsg": "授權失敗",
-                        "TradeAmt": "140",
+                        "TradeAmt": "165",
                         "TradeNo": "261116FAIL01",
                         "SimulatePaid": "0",
                     }
@@ -643,7 +643,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                 self.assertEqual(stale_resp.status_code, 200)
                 self.assertEqual(orders_store.get(order_id)["status"], "pending_payment")
 
-                # 6. 金額不符竄改保護 (TradeAmt=10 != 140 -> 400 拒絕放行)
+                # 6. 金額不符竄改保護 (TradeAmt=10 != 165 -> 400 拒絕放行)
                 tamper_payload = self._build_webhook_payload(
                     {
                         "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
@@ -671,7 +671,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                         "MerchantTradeNo": trade_no_2,
                         "RtnCode": "10100058",
                         "RtnMsg": "信用卡授權失敗",
-                        "TradeAmt": "140",
+                        "TradeAmt": "165",
                         "TradeNo": "261116FAIL02",
                         "SimulatePaid": "0",
                     }
@@ -699,7 +699,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                         "MerchantTradeNo": trade_no_3,
                         "RtnCode": "1",
                         "RtnMsg": "付款成功",
-                        "TradeAmt": "140",
+                        "TradeAmt": "165",
                         "TradeNo": "261116OK9999",
                         "PaymentDate": "2026/11/16 03:00:00",
                         "SimulatePaid": "0",
@@ -762,7 +762,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                             "MerchantID": ecpay_mod._STAGE_PAYMENT_MERCHANT_ID,
                             "MerchantTradeNo": order_2_trade_no,
                             "TradeNo": "261116SYNC888",
-                            "TradeAmt": "140",
+                            "TradeAmt": "165",
                             "PaymentDate": "2026/11/16 03:05:00" if trade_status == "1" else "",
                             "PaymentType": "Credit_CreditCard",
                             "TradeStatus": trade_status,

@@ -113,6 +113,7 @@ async function runQuote() {
 
     const resp = await fetch(`/api/v1/shops/${encodeURIComponent(slug.value)}/quote`, {
       method: 'POST',
+      headers: { 'X-CloudPrint-Client': '1' },
       body: fd,
     })
     const data = await resp.json().catch(() => ({}))
@@ -137,7 +138,7 @@ async function applyCoupon() {
   try {
     const resp = await fetch(`/api/v1/shops/${encodeURIComponent(slug.value)}/validate-coupon`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
       body: JSON.stringify({ code }),
     })
     const data = await resp.json().catch(() => ({}))
@@ -158,7 +159,7 @@ async function submitOrder() {
   try {
     const resp = await fetch(`/api/v1/shops/${encodeURIComponent(slug.value)}/checkout`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
       body: JSON.stringify({
         job_id: quoteResult.value.job_id,
         shipping_method: checkoutForm.shipping_method,
