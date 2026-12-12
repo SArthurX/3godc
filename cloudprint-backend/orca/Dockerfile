@@ -45,8 +45,8 @@ COPY requirements.txt .
 RUN python3 -m venv /app/venv && \
     /app/venv/bin/pip install --no-cache-dir -r requirements.txt
 
-# 4. 複製微服務程式碼，建立持久化設定檔目錄並切換為非 root 使用者執行
-COPY main.py .
+# 4. 複製微服務程式碼至 /app/orca，建立持久化設定檔目錄並切換為非 root 使用者執行
+COPY *.py /app/orca/
 
 RUN useradd -m -u 10001 orca \
     && mkdir -p /app/data/profiles /app/synced_profiles /tmp/orca_jobs \
@@ -59,4 +59,4 @@ ENV PORT=8000
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "uvicorn orca.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
