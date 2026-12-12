@@ -11,27 +11,45 @@
       .accent-fill { fill: #D88B63; }
     }
   </style>
-  <!-- CloudPrint: 30° Isometric Line-Art Gantry + Print Platform + Center Atom + Drifting Clouds -->
+  <!-- CloudPrint: 30° Isometric Line-Art Gantry + Print Platform + Center Atom + Chinese Auspicious Clouds -->
   <path
     class="line"
-    d="M8.5 18.2H18.4C20.2 18.2 21.5 16.9 21.5 15.2C21.5 13.7 20.4 12.5 19 12.3C18.4 10.4 16.6 9 14.4 9C12.5 9 10.8 10.1 10.1 11.7C9.7 11.6 9.3 11.5 8.9 11.5C6.9 11.5 5.4 13 5.4 14.9C5.4 16.7 6.8 18.2 8.5 18.2Z"
+    d="M4.5 18.2H21.2C23.5 18.2 24.8 16.5 24.5 14.5C24.2 12.6 22.4 11.4 20.5 11.8C19.8 9.2 17.2 7.8 14.6 8.5C12.2 9.2 11 11.4 11.5 13.5C9.5 13.2 7.8 14.5 7.8 16.2"
     stroke-width="2.1"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    opacity="0.86"
+  />
+  <path
+    class="line"
+    d="M14.2 13.6C15.5 14.4 17.1 13.7 17.2 12.3"
+    stroke-width="1.8"
+    stroke-linecap="round"
+    opacity="0.86"
+  />
+  <path
+    class="line"
+    d="M59.5 24.8H46.8C44.8 24.8 43.6 23.3 43.9 21.5C44.2 19.8 45.8 18.8 47.4 19.2C48.1 16.9 50.4 15.7 52.7 16.3C54.8 16.9 55.9 18.9 55.4 20.8"
+    stroke-width="2"
+    stroke-linecap="round"
     stroke-linejoin="round"
     opacity="0.82"
   />
   <path
     class="line"
-    d="M47.8 25.5H56.6C58.2 25.5 59.4 24.3 59.4 22.8C59.4 21.5 58.4 20.4 57.1 20.2C56.6 18.6 55 17.5 53.2 17.5C51.5 17.5 50.1 18.4 49.5 19.8C49.2 19.7 48.8 19.6 48.5 19.6C46.8 19.6 45.5 20.9 45.5 22.6C45.5 24.2 46.5 25.5 47.8 25.5Z"
-    stroke-width="2"
+    d="M3.8 36H14C15.5 36 16.4 34.8 16.2 33.4C16 32.1 14.7 31.3 13.4 31.6C12.9 30 11.2 29.2 9.6 29.7C8.1 30.2 7.5 31.7 8 33"
+    stroke-width="1.85"
+    stroke-linecap="round"
     stroke-linejoin="round"
-    opacity="0.78"
+    opacity="0.72"
   />
   <path
-    class="line"
-    d="M5.6 35.8H12.2C13.4 35.8 14.3 34.9 14.3 33.8C14.3 32.8 13.6 32 12.6 31.8C12.2 30.6 11 29.8 9.6 29.8C8.3 29.8 7.3 30.5 6.8 31.6C5.4 31.7 4.2 32.8 4.2 34.1C4.2 35.1 4.8 35.8 5.6 35.8Z"
+    class="accent-stroke"
+    d="M60 36.8H51.4C49.9 36.8 49 35.7 49.2 34.3C49.4 33 50.7 32.2 52 32.5C52.6 31.2 54.2 30.6 55.6 31.2"
     stroke-width="1.8"
+    stroke-linecap="round"
     stroke-linejoin="round"
-    opacity="0.62"
+    opacity="0.7"
   />
 
   <!-- Isometric Build Platform -->

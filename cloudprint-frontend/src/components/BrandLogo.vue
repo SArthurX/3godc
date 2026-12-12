@@ -5,41 +5,68 @@
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
   >
-    <!-- 多片飄浮線條雲朵（圍繞雲臺與龍門架四周） -->
+    <!-- 中國風古典雙卷祥雲（環繞雲臺與龍門架四周） -->
+    <!-- 1. 左上古典雙卷祥雲 -->
     <path
-      d="M8.5 18.2H18.4C20.2 18.2 21.5 16.9 21.5 15.2C21.5 13.7 20.4 12.5 19 12.3C18.4 10.4 16.6 9 14.4 9C12.5 9 10.8 10.1 10.1 11.7C9.7 11.6 9.3 11.5 8.9 11.5C6.9 11.5 5.4 13 5.4 14.9C5.4 16.7 6.8 18.2 8.5 18.2Z"
-      stroke="currentColor"
-      stroke-width="1.8"
-      stroke-linejoin="round"
-      fill="currentColor"
-      fill-opacity="0.04"
-      opacity="0.82"
-    />
-    <path
-      d="M47.8 25.5H56.6C58.2 25.5 59.4 24.3 59.4 22.8C59.4 21.5 58.4 20.4 57.1 20.2C56.6 18.6 55 17.5 53.2 17.5C51.5 17.5 50.1 18.4 49.5 19.8C49.2 19.7 48.8 19.6 48.5 19.6C46.8 19.6 45.5 20.9 45.5 22.6C45.5 24.2 46.5 25.5 47.8 25.5Z"
+      d="M4.5 18.2H21.2C23.5 18.2 24.8 16.5 24.5 14.5C24.2 12.6 22.4 11.4 20.5 11.8C19.8 9.2 17.2 7.8 14.6 8.5C12.2 9.2 11 11.4 11.5 13.5C9.5 13.2 7.8 14.5 7.8 16.2C7.8 17.3 8.6 18.2 9.8 18.2"
       stroke="currentColor"
       stroke-width="1.75"
+      stroke-linecap="round"
       stroke-linejoin="round"
       fill="currentColor"
-      fill-opacity="0.04"
-      opacity="0.78"
+      fill-opacity="0.05"
+      opacity="0.86"
     />
     <path
-      d="M5.6 35.8H12.2C13.4 35.8 14.3 34.9 14.3 33.8C14.3 32.8 13.6 32 12.6 31.8C12.2 30.6 11 29.8 9.6 29.8C8.3 29.8 7.3 30.5 6.8 31.6C5.4 31.7 4.2 32.8 4.2 34.1C4.2 35.1 4.8 35.8 5.6 35.8Z"
-      stroke="currentColor"
-      stroke-width="1.65"
-      stroke-linejoin="round"
-      fill="currentColor"
-      fill-opacity="0.03"
-      opacity="0.64"
-    />
-    <path
-      d="M51.5 36.2H58.2C59.3 36.2 60.2 35.3 60.2 34.3C60.2 33.3 59.4 32.5 58.4 32.4C58 31.4 57 30.8 55.8 30.8C54.6 30.8 53.6 31.5 53.2 32.5"
+      d="M14.2 13.6C15.5 14.4 17.1 13.7 17.2 12.3C17.3 11.2 16.2 10.6 15.3 11.1"
       stroke="currentColor"
       stroke-width="1.5"
       stroke-linecap="round"
+      opacity="0.86"
+    />
+    <path d="M4.5 21H14.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity="0.45" />
+
+    <!-- 2. 右側古典祥雲 -->
+    <path
+      d="M59.5 24.8H46.8C44.8 24.8 43.6 23.3 43.9 21.5C44.2 19.8 45.8 18.8 47.4 19.2C48.1 16.9 50.4 15.7 52.7 16.3C54.8 16.9 55.9 18.9 55.4 20.8C57.1 20.6 58.6 21.8 58.5 23.3"
+      stroke="currentColor"
+      stroke-width="1.7"
+      stroke-linecap="round"
       stroke-linejoin="round"
-      opacity="0.52"
+      fill="currentColor"
+      fill-opacity="0.05"
+      opacity="0.82"
+    />
+    <path
+      d="M53.1 20.8C51.9 21.5 50.5 20.9 50.4 19.7C50.3 18.8 51.2 18.2 52 18.6"
+      stroke="currentColor"
+      stroke-width="1.45"
+      stroke-linecap="round"
+      opacity="0.82"
+    />
+    <path d="M50.5 27.3H59.2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" opacity="0.42" />
+
+    <!-- 3. 左下繞雲臺流雲 -->
+    <path
+      d="M3.8 36H14C15.5 36 16.4 34.8 16.2 33.4C16 32.1 14.7 31.3 13.4 31.6C12.9 30 11.2 29.2 9.6 29.7C8.1 30.2 7.5 31.7 8 33C8.5 33.9 9.7 34.1 10.5 33.5C11.1 33 11 32.2 10.4 31.9"
+      stroke="currentColor"
+      stroke-width="1.6"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      fill="currentColor"
+      fill-opacity="0.04"
+      opacity="0.72"
+    />
+    <path d="M5.5 38.4H11.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" opacity="0.38" />
+
+    <!-- 4. 右下陶土點綴小祥雲 -->
+    <path
+      d="M60 36.8H51.4C49.9 36.8 49 35.7 49.2 34.3C49.4 33 50.7 32.2 52 32.5C52.6 31.2 54.2 30.6 55.6 31.2C56.8 31.8 57.1 33.2 56.4 34.2C55.9 34.9 54.9 35 54.3 34.5"
+      class="stroke-terracotta"
+      stroke-width="1.55"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      opacity="0.68"
     />
 
     <!-- 底部 30° 等角 3D 列印平臺（線條＋立體側面厚度） -->
