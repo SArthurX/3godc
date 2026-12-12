@@ -826,7 +826,7 @@ class TestOrcaProfileSyncFallback(unittest.TestCase):
     """驗證共享 orca-slicer 在 CUSTOM_PROFILES_DIR 唯讀 (:ro) 時能退回寫入 SYNCED_PROFILES_DIR。"""
 
     def test_upload_and_delete_fallback_when_custom_dir_readonly(self) -> None:
-        from orca import main as orca_main
+        from orca import config as orca_config, main as orca_main, profiles as orca_profiles
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_root = Path(tmpdir)
@@ -844,10 +844,10 @@ class TestOrcaProfileSyncFallback(unittest.TestCase):
                 return orig_write_bytes(self_path, data)
 
             with (
-                mock.patch.object(orca_main, "ORCA_API_KEY", "test-orca-key"),
-                mock.patch.object(orca_main, "CUSTOM_PROFILES_DIR", ro_custom_dir),
-                mock.patch.object(orca_main, "SYNCED_PROFILES_DIR", synced_dir),
-                mock.patch.object(orca_main, "_profile_cache", {}),
+                mock.patch.object(orca_config.config, "api_key", "test-orca-key"),
+                mock.patch.object(orca_config.config, "custom_profiles_dir", ro_custom_dir),
+                mock.patch.object(orca_config.config, "synced_profiles_dir", synced_dir),
+                mock.patch.object(orca_profiles, "profile_cache", {}),
                 mock.patch.object(Path, "write_bytes", _readonly_write_bytes),
             ):
                 client = TestClient(orca_main.app)
@@ -863,7 +863,7 @@ class TestOrcaProfileSyncFallback(unittest.TestCase):
                 self.assertEqual(up_resp.json()["synced"], "synced_dir")
                 self.assertTrue((synced_dir / "FPGA.3mf").is_file())
 
-                prof = orca_main.load_3mf_profile("FPGA")
+                prof = orca_profiles.load_3mf_profile("FPGA")
                 self.assertEqual(prof["profile_id"], "FPGA")
 
                 del_resp = client.delete("/profiles/FPGA", headers=headers)

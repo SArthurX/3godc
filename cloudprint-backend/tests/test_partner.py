@@ -36,7 +36,7 @@ from app.services.orders.store import LocalOrderStore
 from app.services.printer import dispatcher as print_dispatcher
 from app.services.printer.moonraker import PrinterState, PrinterTelemetry
 from app.services.slicing import gcode_metadata, gcode_utils
-from orca import main as orca_main
+from orca import config as orca_config, gcode as orca_gcode, main as orca_main, profiles as orca_profiles
 
 
 def _make_minimal_model_3mf(extra_entries: dict[str, bytes] | None = None) -> bytes:
@@ -106,7 +106,7 @@ class TestMultiColorSlicingAndGcodeSafety(unittest.TestCase):
             self.assertAlmostEqual(w1, 82.2)
             self.assertEqual(t1, 8130)
 
-            ow1, ot1, slots1 = orca_main.parse_gcode_metadata_full(p1)
+            ow1, ot1, slots1 = orca_gcode.parse_gcode_metadata(p1)
             self.assertAlmostEqual(ow1, 82.2)
             self.assertEqual(ot1, 8130)
             self.assertEqual(slots1, [18.2, 42.5, 15.1, 6.4])
@@ -184,12 +184,12 @@ class TestMultiColorSlicingAndGcodeSafety(unittest.TestCase):
                 return proc
 
             with (
-                mock.patch.object(orca_main, "ORCA_API_KEY", "test-orca-key"),
-                mock.patch.object(orca_main, "CUSTOM_PROFILES_DIR", custom_dir),
-                mock.patch.object(orca_main, "SYNCED_PROFILES_DIR", synced_dir),
-                mock.patch.object(orca_main, "JOBS_DIR", jobs_dir),
-                mock.patch.object(orca_main, "_profile_cache", {}),
-                mock.patch("orca.main.asyncio.create_subprocess_exec", new=_fake_exec),
+                mock.patch.object(orca_config.config, "api_key", "test-orca-key"),
+                mock.patch.object(orca_config.config, "custom_profiles_dir", custom_dir),
+                mock.patch.object(orca_config.config, "synced_profiles_dir", synced_dir),
+                mock.patch.object(orca_config.config, "jobs_dir", jobs_dir),
+                mock.patch.object(orca_profiles, "profile_cache", {}),
+                mock.patch("orca.slicer.asyncio.create_subprocess_exec", new=_fake_exec),
             ):
                 client = TestClient(orca_main.app)
                 headers = {"Authorization": "Bearer test-orca-key"}
