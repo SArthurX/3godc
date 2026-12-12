@@ -11,6 +11,7 @@ const router = useRouter()
 const { hasActiveWorkspace, openModal } = useOnboardingGuide()
 
 const isHome = computed(() => route.name === 'home')
+const isSaas = computed(() => route.name === 'saas')
 const isGuide = computed(() => route.name === 'guide')
 const isContact = computed(() => route.name === 'contact')
 const pricingOpen = ref(false)
@@ -227,10 +228,17 @@ function onPricingFocusOut(event) {
           </router-link>
 
           <router-link
-            :to="authState.authenticated ? '/dashboard' : '/register'"
-            class="px-3 py-1.5 rounded-lg text-xs font-medium bg-terracotta text-cream hover:bg-copper transition-colors"
+            :to="authState.authenticated ? '/dashboard' : '/saas'"
+            class="px-3 py-1.5 rounded-lg text-xs font-medium transition-colors"
+            :class="
+              authState.authenticated
+                ? 'bg-terracotta text-cream hover:bg-copper'
+                : isSaas
+                  ? 'bg-charcoal text-cream'
+                  : 'border border-clay bg-linen text-charcoal hover:border-terracotta'
+            "
           >
-            {{ authState.authenticated ? '我的商店後台' : '免費開店' }}
+            {{ authState.authenticated ? '我的商店後台' : '機主開店' }}
           </router-link>
         </nav>
       </div>

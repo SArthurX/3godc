@@ -206,8 +206,8 @@ onMounted(() => loadShopConfig())
 
     <div v-else-if="shopError" class="max-w-md mx-auto bg-linen border border-clay rounded-xl p-8 text-center space-y-4">
       <h1 class="font-heading text-xl text-charcoal">{{ shopError }}</h1>
-      <router-link to="/" class="inline-block px-4 py-2 rounded bg-charcoal text-cream text-xs">
-        返回平台首頁
+      <router-link to="/saas" class="inline-block px-4 py-2 rounded bg-charcoal text-cream text-xs">
+        返回 CloudPrint SaaS
       </router-link>
     </div>
 

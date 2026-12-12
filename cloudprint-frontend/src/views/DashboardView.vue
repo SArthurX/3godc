@@ -298,7 +298,7 @@ async function switchPlan(plan) {
 
 async function handleLogout() {
   await logoutAccount()
-  router.push('/')
+  router.push('/saas')
 }
 
 onMounted(() => loadAll())

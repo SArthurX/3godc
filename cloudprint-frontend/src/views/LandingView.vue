@@ -100,7 +100,7 @@ onMounted(async () => {
           to="/login"
           class="px-5 py-3 rounded-lg border border-clay bg-linen text-charcoal hover:border-terracotta transition-colors text-sm"
         >
-          已有帳號・登入
+          已有帳號・Google 登入
         </router-link>
         <router-link
           v-else-if="authState.tenant?.slug"
@@ -108,6 +108,12 @@ onMounted(async () => {
           class="px-5 py-3 rounded-lg border border-clay bg-linen text-charcoal hover:border-terracotta transition-colors text-sm"
         >
           前往我的賣場 ↗
+        </router-link>
+        <router-link
+          to="/"
+          class="px-5 py-3 rounded-lg border border-clay/70 text-warm-gray hover:text-charcoal hover:border-stone transition-colors text-sm"
+        >
+          體驗旗艦店下單示範
         </router-link>
       </div>
     </section>
