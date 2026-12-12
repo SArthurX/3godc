@@ -471,6 +471,8 @@ class TestECPayCreditFlow(unittest.TestCase):
                 mock.patch.object(order_store_mod, "DATA_DIR", tmp_path),
                 mock.patch.object(order_store_mod, "ORDERS_FILE", tmp_path / "orders.json"),
                 mock.patch.object(settings, "admin_token", "test-admin-secret-token"),
+                mock.patch.object(settings, "public_frontend_url", "https://cloudprint.example.com"),
+                mock.patch.object(settings, "public_backend_url", "https://api.example.com"),
                 mock.patch.object(
                     commerce_router_mod,
                     "resolve_or_download_gcode",
