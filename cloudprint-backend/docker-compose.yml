@@ -149,4 +149,5 @@ volumes:
 networks:
   edge:
     name: cloudprint-edge
+    external: true
 
