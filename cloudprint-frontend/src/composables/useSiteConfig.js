@@ -3,6 +3,7 @@ import { reactive } from 'vue'
 // ── 價目表與運費設定（由後端 /api/v1/site-config 動態同步） ──
 export const pricingInfo = reactive({
   pricePerGram: 3, // 每克單價 (NT$/g)
+  pricePerHour: 20, // 機台工時費 (NT$/小時，按分鐘比例計費；0 = 不計時)
   minPrintFee: 80, // 最低起印費 (NT$)
   shippingFee: 60, // 店到店標準運費 (NT$)
   cvsShippingFee: 60,
@@ -96,6 +97,9 @@ export function applySiteConfigPayload(data) {
   if (data.pricing && typeof data.pricing === 'object') {
     const p = data.pricing
     if (Number.isFinite(Number(p.price_per_gram))) pricingInfo.pricePerGram = Number(p.price_per_gram)
+    if (p.price_per_hour !== undefined && p.price_per_hour !== null && Number.isFinite(Number(p.price_per_hour))) {
+      pricingInfo.pricePerHour = Math.max(0, Number(p.price_per_hour))
+    }
     if (Number.isFinite(Number(p.min_print_fee))) pricingInfo.minPrintFee = Number(p.min_print_fee)
     const cvs = p.cvs_shipping_fee ?? p.shipping_fee
     if (Number.isFinite(Number(cvs))) {

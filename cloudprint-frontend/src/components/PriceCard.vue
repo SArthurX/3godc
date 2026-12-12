@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
+import { pricingInfo } from '../composables/useSiteConfig.js'
 
 const props = defineProps({
   result: {
@@ -165,9 +166,9 @@ function handleCheckout() {
             <span class="text-charcoal font-medium font-body">{{ formattedTime }}</span>
           </div>
 
-          <!-- Material Cost -->
+          <!-- Print / Material Cost -->
           <div class="flex items-baseline justify-between text-sm">
-            <span class="text-xs tracking-[0.1em] text-warm-gray">材料費</span>
+            <span class="text-xs tracking-[0.1em] text-warm-gray">{{ pricingInfo.pricePerHour > 0 ? '印製費（材料＋工時）' : '材料費' }}</span>
             <span class="flex-1 mx-3 border-b border-dotted border-clay/80"></span>
             <span class="text-charcoal font-medium font-body">{{ formattedMaterialCost }}</span>
           </div>

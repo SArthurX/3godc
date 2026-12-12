@@ -15,6 +15,7 @@ const props = defineProps({
 const emit = defineEmits(['save'])
 
 const previewWeightG = ref(25)
+const previewTimeMin = ref(90)
 const newCoupon = reactive({
   code: '',
   discount: 20,
@@ -26,6 +27,7 @@ const couponAddError = ref('')
 const draft = reactive({
   pricing: {
     price_per_gram: 3,
+    price_per_hour: 20,
     min_print_fee: 80,
     cvs_shipping_fee: 60,
     free_shipping_threshold: 0,
@@ -70,7 +72,10 @@ watch(() => props.config, (val) => syncDraftFromConfig(val), { immediate: true, 
 // 即時試算預覽
 const previewMaterialCost = computed(() => {
   const w = Math.max(0, Number(previewWeightG.value) || 0)
-  return Math.max(Number(draft.pricing.min_print_fee || 0), Math.ceil(w * Number(draft.pricing.price_per_gram || 0)))
+  const mins = Math.max(0, Number(previewTimeMin.value) || 0)
+  const rawMat = w * Number(draft.pricing.price_per_gram || 0)
+  const rawTime = (mins / 60) * Math.max(0, Number(draft.pricing.price_per_hour || 0))
+  return Math.max(Number(draft.pricing.min_print_fee || 0), Math.ceil(rawMat + rawTime))
 })
 
 const previewFreeShip = computed(() => {
@@ -168,7 +173,7 @@ function handleSubmit() {
       <div class="border-b border-clay/60 pb-3">
         <h4 class="font-heading text-base text-charcoal font-medium">計價與運費公式 (Pricing & Shipping)</h4>
         <p class="text-[11px] text-warm-gray mt-0.5">
-          材料費 = max(最低起印費, ⌈克重 × 每克單價⌉) ；總額另加 7-11 店到店運費（滿額自動免運）
+          印製費 = max(最低起印費, ⌈克重 × 每克單價 + 工時(小時) × 機台工時費⌉) ；總額另加 7-11 店到店運費（滿額自動免運）
         </p>
       </div>
 
@@ -179,6 +184,17 @@ function handleSubmit() {
             v-model.number="draft.pricing.price_per_gram"
             type="number"
             min="1"
+            max="500"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">機台工時費 (NT$/小時，按分鐘計；0 = 停用)</span>
+          <input
+            v-model.number="draft.pricing.price_per_hour"
+            type="number"
+            min="0"
             max="500"
             class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
           />
@@ -220,8 +236,8 @@ function handleSubmit() {
 
       <!-- 公式試算預覽條 -->
       <div class="rounded-lg border border-clay/70 bg-cream/85 p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
-        <div class="flex items-center gap-2.5">
-          <span class="text-warm-gray">即時公式試算（假設模型重量</span>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span class="text-warm-gray">即時試算：重量</span>
           <input
             v-model.number="previewWeightG"
             type="number"
@@ -229,11 +245,19 @@ function handleSubmit() {
             max="2000"
             class="w-20 border border-clay rounded px-2 py-1 bg-linen text-charcoal font-mono text-center"
           />
-          <span class="text-warm-gray">g）：</span>
+          <span class="text-warm-gray">g、工時</span>
+          <input
+            v-model.number="previewTimeMin"
+            type="number"
+            min="0"
+            max="5000"
+            class="w-20 border border-clay rounded px-2 py-1 bg-linen text-charcoal font-mono text-center"
+          />
+          <span class="text-warm-gray">分鐘</span>
         </div>
 
         <div class="flex flex-wrap items-center gap-4">
-          <span>材料費 <strong class="font-mono text-charcoal">NT$ {{ previewMaterialCost }}</strong></span>
+          <span>印製費 <strong class="font-mono text-charcoal">NT$ {{ previewMaterialCost }}</strong></span>
           <span>店到店總計 <strong class="font-mono text-terracotta">NT$ {{ previewCvsTotal }}</strong></span>
           <span v-if="previewFreeShip" class="px-2 py-0.5 rounded bg-sage/15 text-sage border border-sage/30">已達免運門檻</span>
         </div>

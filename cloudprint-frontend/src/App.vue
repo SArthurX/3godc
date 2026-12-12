@@ -137,6 +137,12 @@ function onPricingFocusOut(event) {
                     <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.pricePerGram }} / g</dd>
                   </div>
 
+                  <div v-if="pricingInfo.pricePerHour > 0" class="flex items-baseline justify-between">
+                    <dt class="tracking-[0.08em] text-warm-gray">機台工時費</dt>
+                    <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
+                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.pricePerHour }} / 時</dd>
+                  </div>
+
                   <div class="flex items-baseline justify-between">
                     <dt class="tracking-[0.08em] text-warm-gray">最低起印費</dt>
                     <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
@@ -159,18 +165,23 @@ function onPricingFocusOut(event) {
                 <!-- 計費公式說明 -->
                 <div class="rounded-lg bg-linen/70 border border-clay/60 px-3.5 py-2.5 text-[11px] space-y-1 text-warm-gray">
                   <p class="font-medium text-charcoal">
-                    材料費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }}⌉)
+                    <template v-if="pricingInfo.pricePerHour > 0">
+                      印製費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }} + 工時(時) × NT$ {{ pricingInfo.pricePerHour }}⌉)
+                    </template>
+                    <template v-else>
+                      材料費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }}⌉)
+                    </template>
                   </p>
                   <p>
-                    總價 = 材料費 + 運費 NT$ {{ pricingInfo.cvsShippingFee }}
+                    總價 = {{ pricingInfo.pricePerHour > 0 ? '印製費' : '材料費' }} + 運費 NT$ {{ pricingInfo.cvsShippingFee }}
                     <span v-if="pricingInfo.freeShippingThreshold > 0" class="text-sage">
-                      （材料滿 NT$ {{ pricingInfo.freeShippingThreshold }} 免運）
+                      （滿 NT$ {{ pricingInfo.freeShippingThreshold }} 免運）
                     </span>
                   </p>
                 </div>
 
                 <p class="mt-3 text-[11px] text-light-gray leading-relaxed">
-                  上傳 STL / 3MF 後，系統會透過切片引擎計算實際耗材克重（含必要支撐）並即時報價。
+                  上傳 STL / 3MF 後，系統會透過切片引擎計算實際耗材克重{{ pricingInfo.pricePerHour > 0 ? '與預估工時（按分鐘比例計費）' : '' }}並即時報價。
                 </p>
               </div>
             </div>

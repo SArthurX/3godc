@@ -18,13 +18,20 @@ function buildFallbackRequest(request, formData) {
 let cachedRuntimeCfg = null
 let lastRuntimeFetch = 0
 
-function computeDynamicPricing(weightG, pricingCfg, env) {
+function computeDynamicPricing(weightG, timeSec, pricingCfg, env) {
   const pricePerGram = Number(pricingCfg?.price_per_gram ?? env.PRICE_PER_GRAM) || 3
+  const rawPerHour = pricingCfg?.price_per_hour ?? env.PRICE_PER_HOUR
+  const pricePerHour =
+    rawPerHour !== undefined && rawPerHour !== null && rawPerHour !== '' && Number.isFinite(Number(rawPerHour))
+      ? Math.max(0, Number(rawPerHour))
+      : 20
   const minPrintFee = Number(pricingCfg?.min_print_fee ?? env.MIN_PRINT_FEE) || 80
   const baseShipping = Number(pricingCfg?.cvs_shipping_fee ?? pricingCfg?.shipping_fee ?? env.SHIPPING_FEE) || 60
   const freeThreshold = Number(pricingCfg?.free_shipping_threshold ?? 0) || 0
 
-  const materialCost = Math.max(minPrintFee, Math.ceil(Math.max(0, Number(weightG || 0)) * pricePerGram))
+  const rawMaterial = Math.max(0, Number(weightG || 0)) * pricePerGram
+  const rawTime = (Math.max(0, Number(timeSec || 0)) / 3600) * pricePerHour
+  const materialCost = Math.max(minPrintFee, Math.ceil(rawMaterial + rawTime))
   const shippingCost = freeThreshold > 0 && materialCost >= freeThreshold ? 0 : baseShipping
   return {
     materialCost,
@@ -186,7 +193,7 @@ export async function handleSliceEstimate(request, env, ctx) {
       try {
         const row = await env.DB.prepare('SELECT * FROM slice_cache WHERE job_id = ?').bind(jobId).first()
         if (row) {
-          const livePrice = computeDynamicPricing(row.model_weight_g, runtimeCtx.pricing, env)
+          const livePrice = computeDynamicPricing(row.model_weight_g, row.estimated_print_time_sec, runtimeCtx.pricing, env)
           console.log(`⚡ [D1 Cache Hit] ${jobId} (重: ${row.model_weight_g}g, 時: ${row.estimated_print_time_sec}s)`)
           return jsonResponse(
             buildSliceEstimatePayload({
@@ -219,7 +226,7 @@ export async function handleSliceEstimate(request, env, ctx) {
         const weightG = parseFloat(meta.weightG)
         const timeSec = parseInt(meta.timeSec, 10)
         const timeHuman = meta.timeHuman || `${Math.round(timeSec / 60)} 分鐘`
-        const livePrice = computeDynamicPricing(weightG, runtimeCtx.pricing, env)
+        const livePrice = computeDynamicPricing(weightG, timeSec, runtimeCtx.pricing, env)
         const nozzleTarget = parseFloat(meta.nozzleTarget || '205')
         const bedTarget = parseFloat(meta.bedTarget || '60')
 
@@ -332,8 +339,8 @@ export async function handleSliceEstimate(request, env, ctx) {
     const nozzleTarget = Number(sliceData.nozzle_target || 205)
     const bedTarget = Number(sliceData.bed_target || 60)
 
-    // 計費公式（同步後台 runtime_config，支援免運門檻，備援環境變數）
-    const livePrice = computeDynamicPricing(weightG, runtimeCtx.pricing, env)
+    // 計費公式（同步後台 runtime_config，支援機台工時費與免運門檻，備援環境變數）
+    const livePrice = computeDynamicPricing(weightG, timeSec, runtimeCtx.pricing, env)
     const materialCost = livePrice.materialCost
     const shippingCost = livePrice.shippingCost
     const totalPrice = livePrice.totalPrice
