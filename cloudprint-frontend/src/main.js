@@ -37,6 +37,17 @@ const routes = [
     },
   },
   {
+    path: '/guide',
+    name: 'guide',
+    component: () => import('./views/GuideView.vue'),
+    meta: {
+      title: '使用教學｜4 步驟上手 3D 列印線上報價與 Printables 代印｜CloudPrint',
+      description:
+        '三分鐘上手 CloudPrint 3D 列印代印：上傳 STL/3MF 或貼上 Printables 網址、線上 3D 與 G-code 切片預覽、即時透明報價、7-11 超商取貨與即時影像監看。',
+      robots: 'index, follow',
+    },
+  },
+  {
     path: '/contact',
     name: 'contact',
     component: () => import('./views/ContactView.vue'),

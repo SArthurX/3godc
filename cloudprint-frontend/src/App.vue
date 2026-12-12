@@ -2,13 +2,25 @@
 import { useRouter, useRoute } from 'vue-router'
 import { ref, computed, onMounted } from 'vue'
 import { pricingInfo, contactInfo, slicerConfig, loadSiteConfig } from './composables/useSiteConfig.js'
+import { useOnboardingGuide } from './composables/useOnboardingGuide.js'
+import GuideModal from './components/GuideModal.vue'
 
 const route = useRoute()
 const router = useRouter()
+const { hasActiveWorkspace, openModal } = useOnboardingGuide()
 
 const isHome = computed(() => route.name === 'home')
+const isGuide = computed(() => route.name === 'guide')
 const isContact = computed(() => route.name === 'contact')
 const pricingOpen = ref(false)
+
+function onGuideNavClick(event) {
+  // 若使用者正在首頁檢視已上傳的模型，改開彈窗以免切頁清空工作區
+  if (isHome.value && hasActiveWorkspace.value) {
+    event.preventDefault()
+    openModal(0)
+  }
+}
 
 onMounted(() => {
   loadSiteConfig()
@@ -40,7 +52,7 @@ function onPricingFocusOut(event) {
         </router-link>
 
         <!-- Nav -->
-        <nav class="flex items-center gap-6">
+        <nav class="flex items-center gap-3.5 sm:gap-6">
           <!-- 價目表（最左邊，懸浮視窗） -->
           <div
             class="relative"
@@ -55,7 +67,7 @@ function onPricingFocusOut(event) {
               :aria-expanded="pricingOpen"
               aria-describedby="pricing-popover"
               @click="pricingOpen = !pricingOpen"
-              class="inline-flex items-center gap-1 text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide cursor-pointer"
+              class="inline-flex items-center gap-1 text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide cursor-pointer"
               :class="{ 'text-charcoal': pricingOpen }"
             >
               <span>價目表</span>
@@ -151,26 +163,36 @@ function onPricingFocusOut(event) {
             </div>
           </div>
 
+          <!-- 使用教學（貼連結分享 / 隨時查閱；若正預覽模型則改開彈窗不打斷） -->
+          <router-link
+            to="/guide"
+            @click="onGuideNavClick"
+            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+            :class="{ 'text-charcoal font-medium': isGuide }"
+          >
+            使用教學
+          </router-link>
+
           <!-- 聯絡我們（含免責聲明） -->
           <router-link
             to="/contact"
-            class="text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
-            :class="{ 'text-charcoal': isContact }"
+            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+            :class="{ 'text-charcoal font-medium': isContact }"
           >
             聯絡我們
           </router-link>
 
           <router-link
             to="/"
-            class="text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
-            :class="{ 'text-charcoal': isHome }"
+            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+            :class="{ 'text-charcoal font-medium': isHome }"
           >
             代印服務
           </router-link>
 
           <router-link
             to="/order/search"
-            class="text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
           >
             訂單查詢
           </router-link>
@@ -218,6 +240,9 @@ function onPricingFocusOut(event) {
         </p>
       </div>
     </footer>
+
+    <!-- 全站共用前導教學 4 步彈窗 -->
+    <GuideModal />
   </div>
 </template>
 

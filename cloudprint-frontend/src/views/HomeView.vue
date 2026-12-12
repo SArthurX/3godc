@@ -8,9 +8,16 @@ import PriceCard from '../components/PriceCard.vue'
 import { useSliceEstimate } from '../composables/useSliceEstimate.js'
 import { loadSiteConfig, siteMeta, slicerConfig } from '../composables/useSiteConfig.js'
 import { useOnceHint } from '../composables/useOnceHint.js'
+import { useOnboardingGuide } from '../composables/useOnboardingGuide.js'
+
+const { openIfFirstVisit, setWorkspaceActive } = useOnboardingGuide()
+let onboardingTimer = null
 
 onMounted(() => {
   loadSiteConfig()
+  onboardingTimer = setTimeout(() => {
+    openIfFirstVisit()
+  }, 350)
 })
 
 const plateItems = ref([]) // [{ id, file, qty }]
@@ -37,6 +44,14 @@ const totalSizeMb = computed(() => {
 })
 const sourceInfo = ref(null) // Printables 匯入時的模型來源資訊
 const hasFile = computed(() => plateItems.value.length > 0)
+watch(
+  hasFile,
+  (active) => {
+    setWorkspaceActive(active)
+    if (active) clearTimeout(onboardingTimer)
+  },
+  { immediate: true }
+)
 const previewTab = ref('model') // 'model' | 'gcode'
 const userPickedTab = ref(false)
 const gcodeReady = ref(false)
@@ -201,6 +216,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearTimeout(sliceTimer)
+  clearTimeout(onboardingTimer)
+  setWorkspaceActive(false)
   document.removeEventListener('pointerdown', handleDocumentPointerDown)
 })
 

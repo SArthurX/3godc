@@ -231,6 +231,20 @@ export function resolveRouteSeo(pathname, origin, cfg) {
     }
   }
 
+  if (normalizedPath === '/guide') {
+    return {
+      key: 'guide',
+      indexable: true,
+      canonical: `${origin}/guide`,
+      title: `使用教學｜4 步驟上手 3D 列印線上報價與 Printables 代印｜${SITE_NAME}`,
+      description: `三分鐘上手 CloudPrint 3D 列印代印：上傳 STL/3MF 或貼上 Printables 網址、線上 3D 與 G-code 切片預覽、即時透明報價（NT$ ${summary.pricePerGram}/g、起印 NT$ ${summary.minPrintFee}）與 7-11 超商取貨。`,
+      robots: 'index, follow, max-image-preview:large, max-snippet:-1',
+      ogType: 'article',
+      ogImage,
+      summary,
+    }
+  }
+
   if (normalizedPath === '/contact') {
     return {
       key: 'contact',
@@ -356,7 +370,7 @@ function buildJsonLd(seo, origin) {
 
   const graph = [organization, website, service]
 
-  if (seo.key === 'home') {
+  if (seo.key === 'home' || seo.key === 'guide') {
     graph.push({
       '@type': 'HowTo',
       name: '如何在 CloudPrint 線上即時報價並下單 3D 列印代印',
@@ -390,17 +404,27 @@ function buildJsonLd(seo, origin) {
       ],
     })
 
-    graph.push({
-      '@type': 'FAQPage',
-      mainEntity: buildFaqItems(summary).map((item) => ({
-        '@type': 'Question',
-        name: item.question,
-        acceptedAnswer: {
-          '@type': 'Answer',
-          text: item.answer,
-        },
-      })),
-    })
+    if (seo.key === 'home') {
+      graph.push({
+        '@type': 'FAQPage',
+        mainEntity: buildFaqItems(summary).map((item) => ({
+          '@type': 'Question',
+          name: item.question,
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: item.answer,
+          },
+        })),
+      })
+    } else {
+      graph.push({
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: SITE_NAME, item: `${origin}/` },
+          { '@type': 'ListItem', position: 2, name: '使用教學', item: `${origin}/guide` },
+        ],
+      })
+    }
   } else if (seo.key === 'contact') {
     graph.push({
       '@type': 'ContactPage',
@@ -433,6 +457,31 @@ function escapeHtml(value) {
 function buildSemanticFallbackHtml(seo, origin) {
   if (!seo.indexable) return ''
   const { summary } = seo
+
+  if (seo.key === 'guide') {
+    const freeNote =
+      summary.freeThreshold > 0
+        ? `（材料費滿 NT$ ${summary.freeThreshold} 免運）`
+        : ''
+    return `
+<main style="max-width:56rem;margin:0 auto;padding:3rem 1.5rem;font-family:Inter,system-ui,sans-serif;color:#2C2825;line-height:1.7">
+  <header style="margin-bottom:2rem">
+    <p style="font-size:12px;letter-spacing:0.2em;text-transform:uppercase;color:#7A7267;margin:0 0 0.75rem">User Guide · ${SITE_NAME}</p>
+    <h1 style="font-size:2rem;font-weight:500;margin:0 0 0.5rem">四個步驟，將數位模型化為日常美物</h1>
+    <p style="color:#7A7267;font-size:0.9rem;margin:0">免加 LINE 問價、不會 3D 建模也能上手的 CloudPrint 使用教學。</p>
+  </header>
+  <ol style="padding-left:1.25rem;font-size:0.95rem;color:#7A7267">
+    <li><strong>上傳 3D 模型或貼上 Printables 網址</strong>：拖放 .stl / .3mf（同盤最多 20 件，上限 ${summary.maxUploadMb} MB），或直接貼上 Printables 免費模型網址一鍵匯入。</li>
+    <li><strong>線上 3D 預覽、縮放與擺放調整</strong>：檢視模型與 G-code 切片路徑，支援 10%–200% 縮放（最大成型範圍 ${escapeHtml(summary.buildVolumeText)}）與三種擺放策略。</li>
+    <li><strong>自動切片即時報價</strong>：目前線材 ${escapeHtml(summary.materialLabel)}，NT$ ${summary.pricePerGram} / g，最低起印費 NT$ ${summary.minPrintFee} / 件，7-11 取貨運費 NT$ ${summary.cvsShippingFee}${escapeHtml(freeNote)}。</li>
+    <li><strong>7-11 取貨下單與即時影像監看</strong>：綠界線上刷卡結帳後，於訂單頁即時監看機台溫度與攝影機畫面，完成附贈縮時攝影。</li>
+  </ol>
+  <nav style="margin-top:2rem;font-size:0.9rem">
+    <a href="${escapeHtml(origin)}/" style="color:#C4956A;margin-right:1.5rem">立即上傳模型試算</a>
+    <a href="${escapeHtml(origin)}/contact" style="color:#7A7267">聯絡我們與免責聲明</a>
+  </nav>
+</main>`
+  }
 
   if (seo.key === 'contact') {
     return `
@@ -611,6 +660,7 @@ export function handleSitemapXml(url, env) {
   const origin = url.origin
   const pages = [
     { loc: `${origin}/`, changefreq: 'weekly', priority: '1.0' },
+    { loc: `${origin}/guide`, changefreq: 'monthly', priority: '0.8' },
     { loc: `${origin}/contact`, changefreq: 'monthly', priority: '0.7' },
   ]
 
@@ -688,6 +738,7 @@ export async function handleLlmsTxt(url, env, { full = false } = {}) {
     '',
     '## 重要頁面',
     `- [首頁與線上即時切片報價](${origin}/): 上傳 STL/3MF 或 Printables 網址，立即 3D 預覽與試算報價。`,
+    `- [使用教學 (User Guide)](${origin}/guide): 四步驟圖文教學，涵蓋 Printables 找模型匯入、縮放擺放、即時報價與即時影像監看。`,
     `- [聯絡我們與代印免責聲明](${origin}/contact): 工作室聯絡方式、FDM 公差說明、PLA 耐溫限制與客製化退換貨條款。`,
     `- [完整 AI 說明文件 (llms-full.txt)](${origin}/llms-full.txt): 包含完整常見問答與工藝免責條款。`,
     '',
@@ -742,7 +793,8 @@ export async function enhanceHtmlResponse(response, url, env) {
   }
 
   const normalizedPath = url.pathname === '/' ? '/' : url.pathname.replace(/\/+$/, '')
-  const needsLiveConfig = normalizedPath === '/' || normalizedPath === '/contact'
+  const needsLiveConfig =
+    normalizedPath === '/' || normalizedPath === '/guide' || normalizedPath === '/contact'
   const cfg = needsLiveConfig ? await fetchSiteConfigForEdge(env) : null
   const seo = resolveRouteSeo(url.pathname, url.origin, cfg)
   const isDev = env.ENVIRONMENT === 'development'
