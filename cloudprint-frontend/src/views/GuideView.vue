@@ -1,13 +1,11 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { computed, onMounted } from 'vue'
 import GuideStepVisual from '../components/GuideStepVisual.vue'
 import { buildGuideSteps, GUIDE_CRAFT_NOTES } from '../data/guideSteps.js'
 import { pricingInfo, slicerConfig, siteMeta, loadSiteConfig } from '../composables/useSiteConfig.js'
 import { useOnboardingGuide } from '../composables/useOnboardingGuide.js'
 
 const { markSeen, openModal } = useOnboardingGuide()
-const copied = ref(false)
-let copyTimer = null
 
 const steps = computed(() => buildGuideSteps({ pricingInfo, slicerConfig, siteMeta }))
 const buildVolumeText = computed(() => {
@@ -20,20 +18,6 @@ onMounted(() => {
   // 直接看過完整教學頁即記為已讀，返回首頁不再重複跳出首訪彈窗
   markSeen()
 })
-
-async function copyShareLink() {
-  const shareUrl = `${window.location.origin}/guide`
-  try {
-    await navigator.clipboard.writeText(shareUrl)
-    copied.value = true
-    clearTimeout(copyTimer)
-    copyTimer = setTimeout(() => {
-      copied.value = false
-    }, 2200)
-  } catch {
-    // 備援：部分無剪貼簿權限環境忽略
-  }
-}
 </script>
 
 <template>
@@ -59,30 +43,6 @@ async function copyShareLink() {
             <span>立即上傳模型試算</span>
             <span aria-hidden="true">→</span>
           </router-link>
-
-          <button
-            type="button"
-            @click="copyShareLink"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-clay bg-cream hover:border-terracotta/60 px-3.5 py-2.5 text-xs text-charcoal transition-colors cursor-pointer"
-          >
-            <svg
-              v-if="!copied"
-              class="w-3.5 h-3.5 text-warm-gray"
-              fill="none"
-              viewBox="0 0 24 24"
-              stroke="currentColor"
-              stroke-width="1.6"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M13.19 8.688a4.5 4.5 0 0 1 1.242 7.244l-4.5 4.5a4.5 4.5 0 0 1-6.364-6.364l1.757-1.757m13.35-.622 1.757-1.757a4.5 4.5 0 0 0-6.364-6.364l-4.5 4.5a4.5 4.5 0 0 0 1.242 7.244"
-              />
-            </svg>
-            <span :class="copied ? 'text-sage font-medium' : ''">
-              {{ copied ? '已複製教學連結 ✓' : '複製教學連結' }}
-            </span>
-          </button>
 
           <button
             type="button"

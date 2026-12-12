@@ -1,42 +1,57 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <style>
-    .frame { stroke: #2C2825; }
-    .cloud { stroke: #2C2825; fill: #2C2825; fill-opacity: 0.08; }
-    .accent { stroke: #C4956A; fill: #C4956A; }
+    .line { stroke: #2C2825; }
+    .tint { fill: #2C2825; }
+    .accent-stroke { stroke: #C4714A; }
+    .accent-fill { fill: #C4714A; }
     @media (prefers-color-scheme: dark) {
-      .frame { stroke: #F2EDE6; }
-      .cloud { stroke: #F2EDE6; fill: #F2EDE6; fill-opacity: 0.1; }
-      .accent { stroke: #D6A474; fill: #D6A474; }
+      .line { stroke: #F2EDE6; }
+      .tint { fill: #F2EDE6; }
+      .accent-stroke { stroke: #D88B63; }
+      .accent-fill { fill: #D88B63; }
     }
   </style>
-  <!-- CloudPrint: 3D Printer Gantry + Isometric Print + Cloud Base -->
+  <!-- CloudPrint: 30° Isometric Line-Art Gantry + Print Platform + Center Atom + Drifting Clouds -->
   <path
-    class="frame"
-    d="M7 20.4V6.4C7 5.07 8.07 4 9.4 4H22.6C23.93 4 25 5.07 25 6.4V20.4"
+    class="line"
+    d="M8.5 18.2H18.4C20.2 18.2 21.5 16.9 21.5 15.2C21.5 13.7 20.4 12.5 19 12.3C18.4 10.4 16.6 9 14.4 9C12.5 9 10.8 10.1 10.1 11.7C9.7 11.6 9.3 11.5 8.9 11.5C6.9 11.5 5.4 13 5.4 14.9C5.4 16.7 6.8 18.2 8.5 18.2Z"
+    stroke-width="2.1"
+    stroke-linejoin="round"
+    opacity="0.82"
+  />
+  <path
+    class="line"
+    d="M47.8 25.5H56.6C58.2 25.5 59.4 24.3 59.4 22.8C59.4 21.5 58.4 20.4 57.1 20.2C56.6 18.6 55 17.5 53.2 17.5C51.5 17.5 50.1 18.4 49.5 19.8C49.2 19.7 48.8 19.6 48.5 19.6C46.8 19.6 45.5 20.9 45.5 22.6C45.5 24.2 46.5 25.5 47.8 25.5Z"
     stroke-width="2"
-    stroke-linecap="round"
-  />
-  <path class="frame" d="M7 9H25" stroke-width="1.3" opacity="0.4" />
-  <path class="accent" d="M13.5 6.8H18.5V10.1L16 13.2L13.5 10.1V6.8Z" stroke="none" />
-  <path
-    class="accent"
-    d="M16 14.8L20.5 17.3V22.3L16 24.8L11.5 22.3V17.3L16 14.8Z"
-    fill-opacity="0.2"
-    stroke-width="1.9"
     stroke-linejoin="round"
+    opacity="0.78"
   />
   <path
-    class="accent"
-    d="M11.5 17.3L16 19.8L20.5 17.3M16 19.8V24.8"
-    fill="none"
-    stroke-width="1.5"
+    class="line"
+    d="M5.6 35.8H12.2C13.4 35.8 14.3 34.9 14.3 33.8C14.3 32.8 13.6 32 12.6 31.8C12.2 30.6 11 29.8 9.6 29.8C8.3 29.8 7.3 30.5 6.8 31.6C5.4 31.7 4.2 32.8 4.2 34.1C4.2 35.1 4.8 35.8 5.6 35.8Z"
+    stroke-width="1.8"
     stroke-linejoin="round"
+    opacity="0.62"
   />
-  <path
-    class="cloud"
-    d="M9.8 21.2C8.9 20.2 7.2 20.2 6.4 21.3C4.4 21.6 3 23.2 3 25C3 27 4.6 28.5 6.7 28.5H25.3C27.4 28.5 29 27 29 25C29 23.2 27.6 21.6 25.6 21.3C24.8 20.2 23.1 20.2 22.2 21.2"
-    stroke-width="2"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+
+  <!-- Isometric Build Platform -->
+  <polygon class="tint" points="32,54 54,44 54,47.8 32,57.8" fill-opacity="0.14" />
+  <path class="line" d="M10 44V47.8L32 57.8L54 47.8V44" stroke-width="2.1" stroke-linejoin="round" />
+  <polygon class="line tint" points="32,34 54,44 32,54 10,44" stroke-width="2.3" stroke-linejoin="round" fill-opacity="0.05" />
+
+  <!-- Rear Gantry Pillar -->
+  <path class="line" d="M44 37.5V12.5" stroke-width="2.6" stroke-linecap="round" />
+
+  <!-- Center Atom -->
+  <ellipse class="accent-stroke" cx="32" cy="40.5" rx="8.4" ry="3.1" transform="rotate(-24 32 40.5)" stroke-width="1.9" />
+  <ellipse class="accent-stroke" cx="32" cy="40.5" rx="8.4" ry="3.1" transform="rotate(36 32 40.5)" stroke-width="1.9" />
+  <ellipse class="accent-stroke" cx="32" cy="40.5" rx="8.4" ry="3.1" transform="rotate(94 32 40.5)" stroke-width="1.9" />
+  <circle class="accent-fill" cx="32" cy="40.5" r="2.4" />
+
+  <!-- Front Gantry Pillar & Top Crossbar -->
+  <path class="line" d="M20 48.5V23.5L44 12.5" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" />
+  <line class="line" x1="20" y1="28.6" x2="44" y2="17.6" stroke-width="1.5" opacity="0.4" />
+
+  <!-- Terracotta Extruder Nozzle -->
+  <path class="accent-fill" d="M29 21.8L35 19V24.4L32 28.8L29 26.8V21.8Z" />
 </svg>

@@ -54,7 +54,7 @@ export function buildGuideSteps({ pricingInfo, slicerConfig, siteMeta }) {
         '系統會以 OrcaSlicer 雲端切片引擎計算實際耗材克重（含必要支撐），幾秒內算出明確總價，價格完全公開透明。',
       bullets: [
         `目前線材：${material}，耗材計價 NT$ ${pricePerGram} / g`,
-        `最低起印費 NT$ ${minPrintFee} / 件（材料費取起印費與克重計價較高者）`,
+        `最低起印費 NT$ ${minPrintFee} / 件`,
         freeThreshold > 0
           ? `7-11 店到店運費 NT$ ${cvsFee}，材料費滿 NT$ ${freeThreshold} 免運`
           : `統一 7-11 超商純取貨，運費 NT$ ${cvsFee}`,

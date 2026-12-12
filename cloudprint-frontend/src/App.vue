@@ -58,7 +58,7 @@ function onPricingFocusOut(event) {
         <!-- Logo -->
         <router-link to="/" class="group flex items-center gap-3">
           <div class="w-9 h-9 rounded-full border border-clay bg-oatmeal/70 flex items-center justify-center text-charcoal group-hover:border-terracotta transition-colors duration-300">
-            <BrandLogo class="w-5 h-5" />
+            <BrandLogo class="w-6 h-6" />
           </div>
           <div>
             <span class="font-heading text-xl text-charcoal tracking-wide">CloudPrint</span>
