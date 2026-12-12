@@ -15,13 +15,22 @@ OrcaSlicer Cloud Slicing Microservice — FastAPI Entrypoint
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
+import json
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse, StreamingResponse
 
 from .auth import verify_orca_auth
 from .config import MAX_PROFILE_UPLOAD_BYTES, config, logger
+from .log_stream import (
+    install_log_stream_handler,
+    log_broadcaster,
+    matches_log_filter,
+    parse_level_floor,
+)
 from .profiles import (
     delete_profile_files,
     list_profiles_summary,
@@ -31,9 +40,20 @@ from .profiles import (
 )
 from .slicer import SliceResponse, execute_slice_job, resolve_job_gcode
 
+install_log_stream_handler()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    install_log_stream_handler()
+    logger.info("🔪 OrcaSlicer Microservice 啟動就緒")
+    yield
+
+
 app = FastAPI(
     title="OrcaSlicer Cloud Service",
     version="1.0.0",
+    lifespan=_lifespan,
     docs_url="/docs" if config.enable_docs else None,
     redoc_url=None,
     openapi_url="/openapi.json" if config.enable_docs else None,
@@ -206,3 +226,64 @@ async def slice_model(
 def download_gcode(job_id: str):
     target = resolve_job_gcode(job_id)
     return FileResponse(target, filename=target.name, media_type="text/plain")
+
+
+@app.get("/logs", dependencies=[Depends(verify_orca_auth)])
+def get_logs(
+    limit: int = Query(default=200, ge=1, le=800),
+    level: str = Query(default="ALL", max_length=16),
+    q: str = Query(default="", max_length=120),
+):
+    return {
+        "success": True,
+        "service": "orca",
+        "entries": log_broadcaster.snapshot(limit=limit, level=level, query=q),
+        **log_broadcaster.stats(),
+    }
+
+
+@app.get("/logs/stream", dependencies=[Depends(verify_orca_auth)])
+async def stream_logs(
+    tail: int = Query(default=100, ge=0, le=800),
+    level: str = Query(default="ALL", max_length=16),
+    q: str = Query(default="", max_length=120),
+):
+    min_levelno = parse_level_floor(level)
+    initial_entries = log_broadcaster.snapshot(limit=tail, level=level, query=q) if tail > 0 else []
+    try:
+        sub_id, queue = log_broadcaster.subscribe()
+    except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
+
+    async def event_generator():
+        try:
+            init_payload = {"service": "orca", "entries": initial_entries, **log_broadcaster.stats()}
+            yield f"event: init\ndata: {json.dumps(init_payload, ensure_ascii=False)}\n\n"
+            last_id = initial_entries[-1]["id"] if initial_entries else 0
+            while True:
+                try:
+                    entry = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    if entry["id"] <= last_id:
+                        continue
+                    last_id = entry["id"]
+                    if matches_log_filter(entry, min_levelno=min_levelno, query=q):
+                        yield f"event: log\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            log_broadcaster.unsubscribe(sub_id)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/logs/clear", dependencies=[Depends(verify_orca_auth)])
+def clear_logs():
+    cleared = log_broadcaster.clear()
+    logger.info(f"🧹 已清空 Orca 即時日誌緩衝區（清除 {cleared} 筆）")
+    return {"success": True, "service": "orca", "cleared": cleared}

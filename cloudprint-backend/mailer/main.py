@@ -14,10 +14,12 @@ CloudPrint Mailer Microservice
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from email.message import EmailMessage
 from email.utils import formataddr
 import html
+import json
 import logging
 import os
 from pathlib import Path
@@ -29,9 +31,17 @@ from typing import Any
 import uuid
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
+
+from .log_stream import (
+    install_log_stream_handler,
+    log_broadcaster,
+    matches_log_filter,
+    parse_level_floor,
+)
 
 # 獨立執行時嘗試讀取同目錄 .env 與 .env.mailer（Docker 模式則由 env_file 注入）
 _BASE_DIR = Path(__file__).resolve().parent
@@ -39,12 +49,22 @@ load_dotenv(_BASE_DIR / ".env", override=False)
 load_dotenv(_BASE_DIR / ".env.mailer", override=False)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
+install_log_stream_handler()
 logger = logging.getLogger("cloudprint-mailer")
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    install_log_stream_handler()
+    logger.info("📧 CloudPrint Mailer Microservice 啟動就緒")
+    yield
+
 
 _ENABLE_DOCS = os.getenv("ENABLE_DOCS", "").lower() == "true"
 app = FastAPI(
     title="CloudPrint Mailer Microservice",
     version="2.0.0",
+    lifespan=_lifespan,
     docs_url="/docs" if _ENABLE_DOCS else None,
     redoc_url=None,
     openapi_url="/openapi.json" if _ENABLE_DOCS else None,
@@ -715,3 +735,64 @@ async def send_test_email(req: TestEmailRequest):
         "provider": provider,
         "message_id": message_id,
     }
+
+
+@app.get("/logs", dependencies=[Depends(verify_mailer_auth)])
+def get_logs(
+    limit: int = Query(default=200, ge=1, le=800),
+    level: str = Query(default="ALL", max_length=16),
+    q: str = Query(default="", max_length=120),
+):
+    return {
+        "success": True,
+        "service": "mailer",
+        "entries": log_broadcaster.snapshot(limit=limit, level=level, query=q),
+        **log_broadcaster.stats(),
+    }
+
+
+@app.get("/logs/stream", dependencies=[Depends(verify_mailer_auth)])
+async def stream_logs(
+    tail: int = Query(default=100, ge=0, le=800),
+    level: str = Query(default="ALL", max_length=16),
+    q: str = Query(default="", max_length=120),
+):
+    min_levelno = parse_level_floor(level)
+    initial_entries = log_broadcaster.snapshot(limit=tail, level=level, query=q) if tail > 0 else []
+    try:
+        sub_id, queue = log_broadcaster.subscribe()
+    except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
+
+    async def event_generator():
+        try:
+            init_payload = {"service": "mailer", "entries": initial_entries, **log_broadcaster.stats()}
+            yield f"event: init\ndata: {json.dumps(init_payload, ensure_ascii=False)}\n\n"
+            last_id = initial_entries[-1]["id"] if initial_entries else 0
+            while True:
+                try:
+                    entry = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    if entry["id"] <= last_id:
+                        continue
+                    last_id = entry["id"]
+                    if matches_log_filter(entry, min_levelno=min_levelno, query=q):
+                        yield f"event: log\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            log_broadcaster.unsubscribe(sub_id)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/logs/clear", dependencies=[Depends(verify_mailer_auth)])
+def clear_logs():
+    cleared = log_broadcaster.clear()
+    logger.info(f"🧹 已清空 Mailer 即時日誌緩衝區（清除 {cleared} 筆）")
+    return {"success": True, "service": "mailer", "cleared": cleared}
