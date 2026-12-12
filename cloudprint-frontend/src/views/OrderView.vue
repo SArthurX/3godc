@@ -67,6 +67,103 @@ const nozzleTarget = computed(() => telemetry.value.nozzle_target || orderData.v
 const bedTemp = computed(() => telemetry.value.bed_temp || orderData.value?.bed_temp || orderData.value?.bedTemp || 0)
 const bedTarget = computed(() => telemetry.value.bed_target || orderData.value?.bed_target || orderData.value?.bedTarget || 60)
 const streamUrl = computed(() => telemetry.value.stream_url || '')
+
+// ── 訂單顯示欄位正規化（相容後端 snake_case 與結帳暫存 camelCase，不誤顯示範假資料） ──
+const displayFilename = computed(() => orderData.value?.item?.filename || orderData.value?.filename || '—')
+
+const displayCreatedAt = computed(() => {
+  if (orderData.value?.createdAt) return orderData.value.createdAt
+  const raw = orderData.value?.created_at
+  if (!raw) return '—'
+  const dt = new Date(raw)
+  if (Number.isNaN(dt.getTime())) return String(raw)
+  return dt.toLocaleDateString('zh-TW', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+})
+
+const displayCustomerName = computed(() => orderData.value?.customer?.name || orderData.value?.customer_name || '—')
+const displayCustomerPhone = computed(() => orderData.value?.customer?.phone || orderData.value?.customer_phone || '—')
+const displayCustomerEmail = computed(() => orderData.value?.customer?.email || orderData.value?.customer_email || '—')
+
+const displayStoreName = computed(() => {
+  const s = orderData.value?.shipping || {}
+  const name = s.storeName || s.store_name || ''
+  const storeId = s.storeId || s.store_id || ''
+  if (!name && !storeId) return '—'
+  if (name && storeId && !name.includes(storeId)) return `${name} (店號 ${storeId})`
+  return name || `店號 ${storeId}`
+})
+
+const displayStoreAddress = computed(() => {
+  const s = orderData.value?.shipping || {}
+  return s.storeAddress || s.store_address || ''
+})
+
+const displayWeight = computed(() => {
+  if (orderData.value?.item?.weight) return orderData.value.item.weight
+  const raw = orderData.value?.pricing?.weight_g ?? orderData.value?.pricing?.model_weight_g ?? orderData.value?.model_weight_g
+  if (raw == null || raw === '') return '—'
+  const num = Number(raw)
+  return Number.isFinite(num) ? `${num.toFixed(1).replace(/\.0$/, '')} g` : `${raw} g`
+})
+
+const displayEstimatedTime = computed(() => {
+  return (
+    orderData.value?.item?.estimatedTime ||
+    orderData.value?.pricing?.estimated_print_time_human ||
+    orderData.value?.estimated_print_time_human ||
+    '—'
+  )
+})
+
+const displayMaterialCost = computed(() => {
+  const val = orderData.value?.pricing?.materialCost ?? orderData.value?.pricing?.material_cost ?? orderData.value?.material_cost
+  return val != null ? val : null
+})
+
+const displayCraftServiceCost = computed(() => {
+  const val = Number(orderData.value?.pricing?.craftServiceCost ?? orderData.value?.pricing?.craft_service_cost ?? 0)
+  return Number.isFinite(val) && val > 0 ? val : 0
+})
+
+const displayShippingCost = computed(() => {
+  const val = orderData.value?.pricing?.shippingCost ?? orderData.value?.pricing?.shipping_cost ?? orderData.value?.shipping_cost
+  return val != null ? val : null
+})
+
+const displayDiscount = computed(() => {
+  const val = Number(orderData.value?.pricing?.discount ?? 0)
+  return Number.isFinite(val) && val > 0 ? val : 0
+})
+
+const displayCouponCode = computed(() => orderData.value?.pricing?.coupon_code || '')
+
+const displayTotal = computed(() => {
+  const val = orderData.value?.pricing?.total ?? orderData.value?.pricing?.total_price ?? orderData.value?.total_price
+  return val != null ? val : null
+})
+
+const displayPaymentMethod = computed(() => {
+  if (orderData.value?.pricing?.paymentMethod) return orderData.value.pricing.paymentMethod
+  const provider = String(orderData.value?.payment_provider || '').toLowerCase()
+  if (provider === 'ecpay') return '綠界線上信用卡'
+  return '排隊確認下單'
+})
+
+const displayPaymentStatus = computed(() => {
+  if (orderData.value?.pricing?.paymentStatus) return orderData.value.pricing.paymentStatus
+  const st = orderStatus.value
+  if (st === 'pending_payment') return '待完成線上付款'
+  if (st === 'payment_failed') return '付款未完成'
+  if (st === 'cancelled') return '訂單已取消'
+  const provider = String(orderData.value?.payment_provider || '').toLowerCase()
+  return provider === 'ecpay' ? '已付款完成' : '已確認排入佇列'
+})
 function extractFragmentToken() {
   const hash = (route.hash || (typeof window !== 'undefined' ? window.location.hash : '') || '').replace(/^#/, '')
   if (!hash) return ''
@@ -154,10 +251,15 @@ async function fetchLatestOrderFromApi(currentId, token, showBusy = false) {
         })
     if (resp.ok) {
       const data = await resp.json()
-      orderData.value = data
+      const existingSameOrder =
+        orderData.value && (orderData.value.id === currentId || orderData.value.orderId === currentId)
+          ? orderData.value
+          : null
+      const merged = existingSameOrder?.item && !data.item ? { ...data, item: existingSameOrder.item } : data
+      orderData.value = merged
       hasOrderData.value = true
-      orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
-      sessionStorage.setItem(`order_${currentId}`, JSON.stringify(data))
+      orderQueuePos.value = merged.queue_position || (merged.status === 'queued' ? 1 : 0)
+      sessionStorage.setItem(`order_${currentId}`, JSON.stringify(merged))
       return { ok: true, status: resp.status }
     }
     const err = await resp.json().catch(() => ({}))
@@ -237,29 +339,46 @@ async function checkOrderSource() {
     return
   }
 
-  // 1. 優先從 sessionStorage 讀取
-  const storedById = currentId ? sessionStorage.getItem(`order_${currentId}`) : null
-  const storedByToken = token ? sessionStorage.getItem(`order_${token}`) : null
-  const storedGeneral = sessionStorage.getItem('cloudprint_order')
-  const raw = storedById || storedByToken || storedGeneral
+  // 1. 優先從 sessionStorage 讀取（嚴格比對訂單編號，避免跨訂單殘留覆寫）
+  const candidates = [
+    currentId ? sessionStorage.getItem(`order_${currentId}`) : null,
+    token ? sessionStorage.getItem(`order_${token}`) : null,
+    sessionStorage.getItem('cloudprint_order'),
+  ].filter(Boolean)
 
-  if (raw) {
+  let matchedLocal = null
+  for (const raw of candidates) {
     try {
       const parsed = JSON.parse(raw)
-      orderData.value = parsed
-      hasOrderData.value = true
-      orderQueuePos.value = parsed.queuePosition ?? 0
+      const parsedId = parsed?.id || parsed?.orderId
+      if (!currentId || parsedId === currentId) {
+        matchedLocal = parsed
+        break
+      }
     } catch (e) {
       console.warn('Failed to parse order from sessionStorage', e)
     }
+  }
+
+  if (matchedLocal) {
+    orderData.value = matchedLocal
+    hasOrderData.value = true
+    orderQueuePos.value = matchedLocal.queuePosition ?? matchedLocal.queue_position ?? 0
+  } else {
+    orderData.value = null
+    hasOrderData.value = false
   }
 
   // 2. 向後端 API 同步最新訂單狀態（透過 X-Order-Token 標頭傳送）
   if (currentId && currentId !== 'search' && token) {
     const res = await fetchLatestOrderFromApi(currentId, token)
     if (res.ok) return
-    if ((res.status === 403 || res.status === 404) && !hasOrderData.value) {
+    if (res.status === 403 || res.status === 404) {
+      orderData.value = null
+      hasOrderData.value = false
+      searchQuery.value = currentId
       searchError.value = res.detail || '查詢此訂單需提供正確的存取權杖 (access_token) 或訂單聯絡電話。'
+      return
     }
   }
 
@@ -590,7 +709,7 @@ onUnmounted(() => {
             <span class="text-xs tracking-[0.2em] uppercase text-warm-gray">Order Tracking</span>
             <template v-if="!isPreConfirmed">
               <span class="text-clay">·</span>
-              <span class="text-xs text-light-gray tracking-wider">{{ orderData?.item?.filename || 'wabi_sabi_vase_v3.stl' }}</span>
+              <span class="text-xs text-light-gray tracking-wider">{{ displayFilename }}</span>
             </template>
           </div>
           <!-- Order Number with font-heading text-3xl -->
@@ -616,7 +735,7 @@ onUnmounted(() => {
         <div class="text-xs sm:text-right text-warm-gray">
           <p class="tracking-wide">{{ isPreConfirmed ? '訂單建立於' : '訂單成立於' }}</p>
           <p class="font-body text-charcoal mt-0.5 tracking-wider font-light">
-            {{ orderData?.createdAt || '2026年10月17日 10:24' }}
+            {{ displayCreatedAt }}
           </p>
         </div>
       </div>
@@ -819,21 +938,21 @@ onUnmounted(() => {
             <div class="bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
               <div>
                 <span class="text-light-gray tracking-wide">訂購人：</span>
-                <span class="font-medium ml-1">{{ orderData?.customer?.name || '林書華 (Lin Shu-hua)' }}</span>
+                <span class="font-medium ml-1">{{ displayCustomerName }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">聯絡電話：</span>
-                <span class="font-mono ml-1">{{ orderData?.customer?.phone || '0912-***-456' }}</span>
+                <span class="font-mono ml-1">{{ displayCustomerPhone }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">電子信箱：</span>
-                <span class="font-mono ml-1">{{ orderData?.customer?.email || 'shuhua.lin@atelier.tw' }}</span>
+                <span class="font-mono ml-1">{{ displayCustomerEmail }}</span>
               </div>
               <div class="pt-2 border-t border-clay/40">
                 <span class="text-light-gray tracking-wide">取件門市：</span>
-                <p class="font-medium mt-0.5 text-charcoal">{{ orderData?.shipping?.storeName || '7-ELEVEN 藝文門市' }}</p>
-                <p class="text-warm-gray text-[11px] mt-0.5 leading-normal">
-                  {{ orderData?.shipping?.storeAddress || '台北市大安區青田街 12 巷 4 號' }}
+                <p class="font-medium mt-0.5 text-charcoal">{{ displayStoreName }}</p>
+                <p v-if="displayStoreAddress" class="text-warm-gray text-[11px] mt-0.5 leading-normal">
+                  {{ displayStoreAddress }}
                 </p>
               </div>
             </div>
@@ -848,7 +967,7 @@ onUnmounted(() => {
             <div class="bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
               <div>
                 <span class="text-light-gray tracking-wide">檔案名稱：</span>
-                <span class="font-mono ml-1 font-medium">{{ orderData?.item?.filename || 'wabi_sabi_vase_v3.stl' }}</span>
+                <span class="font-mono ml-1 font-medium">{{ displayFilename }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">列印材質：</span>
@@ -863,8 +982,8 @@ onUnmounted(() => {
                 <span class="ml-1">{{ orderData?.item?.infill || (slicerConfig.infillDensity ? `${slicerConfig.infillDensity} 幾何填充` : '—') }}</span>
               </div>
               <div class="pt-2 border-t border-clay/40 flex justify-between text-[11px] text-warm-gray">
-                <span>模型淨重：{{ orderData?.item?.weight || '68 g' }}</span>
-                <span>印製耗時：{{ orderData?.item?.estimatedTime || '2 小時 45 分鐘' }}</span>
+                <span>模型淨重：{{ displayWeight }}</span>
+                <span>印製耗時：{{ displayEstimatedTime }}</span>
               </div>
             </div>
           </div>
@@ -878,33 +997,37 @@ onUnmounted(() => {
             <div class="bg-cream/60 rounded border border-clay/60 p-4 text-xs space-y-2.5">
               <div class="flex items-center justify-between text-warm-gray">
                 <span>模型成型與材質費用</span>
-                <span class="text-charcoal font-medium">NT$ {{ orderData?.pricing?.materialCost ?? orderData?.pricing?.material_cost ?? 180 }}</span>
+                <span class="text-charcoal font-medium">{{ displayMaterialCost != null ? `NT$ ${displayMaterialCost}` : '—' }}</span>
               </div>
-              <div class="flex items-center justify-between text-warm-gray">
+              <div v-if="displayCraftServiceCost > 0" class="flex items-center justify-between text-warm-gray">
                 <span>職人後處理與質檢費用</span>
-                <span class="text-charcoal font-medium">NT$ {{ orderData?.pricing?.craftServiceCost ?? 50 }}</span>
+                <span class="text-charcoal font-medium">NT$ {{ displayCraftServiceCost }}</span>
               </div>
               <div class="flex items-center justify-between text-warm-gray">
                 <span>超商物流運費 (常溫)</span>
-                <span class="text-charcoal font-medium">NT$ {{ orderData?.pricing?.shippingCost ?? orderData?.pricing?.shipping_cost ?? 60 }}</span>
+                <span class="text-charcoal font-medium">{{ displayShippingCost != null ? `NT$ ${displayShippingCost}` : '—' }}</span>
+              </div>
+              <div v-if="displayDiscount > 0" class="flex items-center justify-between text-sage">
+                <span>優惠碼折抵{{ displayCouponCode ? ` (${displayCouponCode})` : '' }}</span>
+                <span class="font-medium">- NT$ {{ displayDiscount }}</span>
               </div>
 
               <div class="pt-3 border-t border-clay/60 flex items-baseline justify-between">
                 <span class="font-body text-charcoal font-medium tracking-wide">訂單總金額</span>
                 <div class="text-right">
                   <span class="font-heading text-2xl text-terracotta font-medium tracking-tight">
-                    NT$ {{ orderData?.pricing?.total ?? orderData?.pricing?.total_price ?? 290 }}
+                    {{ displayTotal != null ? `NT$ ${displayTotal}` : '—' }}
                   </span>
                 </div>
               </div>
 
               <div class="pt-2 flex items-center justify-between text-[11px] text-light-gray">
-                <span>{{ orderData?.pricing?.paymentMethod || '信用卡一次付清' }}</span>
+                <span>{{ displayPaymentMethod }}</span>
                 <span class="inline-flex items-center gap-1 text-sage font-medium">
                   <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <polyline points="20 6 9 17 4 12" />
                   </svg>
-                  {{ orderData?.pricing?.paymentStatus || '已付款完成' }}
+                  {{ displayPaymentStatus }}
                 </span>
               </div>
             </div>

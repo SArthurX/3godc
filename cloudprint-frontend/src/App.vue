@@ -14,13 +14,26 @@ const isGuide = computed(() => route.name === 'guide')
 const isContact = computed(() => route.name === 'contact')
 const pricingOpen = ref(false)
 
-function onGuideNavClick(event) {
-  // 若使用者正在首頁檢視已上傳的模型，改開彈窗以免切頁清空工作區
-  if (isHome.value && hasActiveWorkspace.value) {
+function onGuideNavClick(event, navigate) {
+  // 若使用者正在首頁檢視已上傳的模型且為一般左鍵點擊，改開彈窗以免切頁清空工作區
+  const isPlainClick =
+    !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0
+  if (isPlainClick && isHome.value && hasActiveWorkspace.value) {
     event.preventDefault()
     openModal(0)
+    return
   }
+  navigate(event)
 }
+
+const footerContactItems = computed(() => {
+  const items = []
+  if (contactInfo.location) items.push({ key: 'location', label: '工作室', text: contactInfo.location })
+  if (contactInfo.hours) items.push({ key: 'hours', label: '服務時間', text: contactInfo.hours })
+  if (contactInfo.email) items.push({ key: 'email', label: '信箱', text: contactInfo.email, href: `mailto:${contactInfo.email}` })
+  if (contactInfo.phone) items.push({ key: 'phone', label: '電話', text: contactInfo.phone, href: `tel:${contactInfo.phone}` })
+  return items
+})
 
 onMounted(() => {
   loadSiteConfig()
@@ -164,13 +177,15 @@ function onPricingFocusOut(event) {
           </div>
 
           <!-- 使用教學（貼連結分享 / 隨時查閱；若正預覽模型則改開彈窗不打斷） -->
-          <router-link
-            to="/guide"
-            @click="onGuideNavClick"
-            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
-            :class="{ 'text-charcoal font-medium': isGuide }"
-          >
-            使用教學
+          <router-link to="/guide" custom v-slot="{ href, navigate }">
+            <a
+              :href="href"
+              @click="onGuideNavClick($event, navigate)"
+              class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+              :class="{ 'text-charcoal font-medium': isGuide }"
+            >
+              使用教學
+            </a>
           </router-link>
 
           <!-- 聯絡我們（含免責聲明） -->
@@ -218,21 +233,22 @@ function onPricingFocusOut(event) {
           <span class="tracking-[0.1em]">以工藝之心，印生活之美</span>
         </div>
 
-        <address class="not-italic flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-warm-gray">
-          <span v-if="contactInfo.location">工作室 {{ contactInfo.location }}</span>
-
-          <span v-if="contactInfo.hours">服務時間 {{ contactInfo.hours }}</span>
-          <span v-if="contactInfo.hours && contactInfo.location" aria-hidden="true" class="text-clay">·</span>
-
-          <span v-if="contactInfo.email">
-            信箱 <a :href="`mailto:${contactInfo.email}`" class="hover:text-terracotta transition-colors">{{ contactInfo.email }}</a>
-          </span>
-          <span v-if="contactInfo.email && (contactInfo.phone || contactInfo.hours || contactInfo.location)" aria-hidden="true" class="text-clay">·</span>
-
-          <span v-if="contactInfo.phone">
-            電話 <a :href="`tel:${contactInfo.phone}`" class="hover:text-terracotta transition-colors">{{ contactInfo.phone }}</a>
-          </span>
-          <span v-if="contactInfo.phone && (contactInfo.hours || contactInfo.location)" aria-hidden="true" class="text-clay">·</span>
+        <address
+          v-if="footerContactItems.length > 0"
+          class="not-italic flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-warm-gray"
+        >
+          <template v-for="(item, idx) in footerContactItems" :key="item.key">
+            <span v-if="idx > 0" aria-hidden="true" class="text-clay">·</span>
+            <span>
+              {{ item.label }}
+              <a
+                v-if="item.href"
+                :href="item.href"
+                class="hover:text-terracotta transition-colors"
+              >{{ item.text }}</a>
+              <template v-else>{{ item.text }}</template>
+            </span>
+          </template>
         </address>
 
         <p class="tracking-wide shrink-0">

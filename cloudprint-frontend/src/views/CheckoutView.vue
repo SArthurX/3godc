@@ -197,101 +197,120 @@ async function handleFormSubmit(formData) {
   }
 
   // 2. 構建訂單資料（以伺服器端回傳之權威編號、計價與隨機身分代碼為準）
-  const finalOrderId = printResult?.order_id || `CP${Date.now()}`
-  const accessToken = printResult?.access_token || null
-  const trackingUrl = printResult?.tracking_url || `/order/${finalOrderId}${accessToken ? '#token=' + accessToken : ''}`
-  const isExternalPayment = printResult?.action === 'form_post' && printResult?.checkout_url
+  try {
+    const finalOrderId = printResult?.order_id || `CP${Date.now()}`
+    const accessToken = printResult?.access_token || null
+    const trackingUrl = printResult?.tracking_url || `/order/${finalOrderId}${accessToken ? '#token=' + accessToken : ''}`
+    const isExternalPayment = printResult?.action === 'form_post' && printResult?.checkout_url
 
-  const orderData = {
-    orderId: finalOrderId,
-    id: finalOrderId,
-    access_token: accessToken,
-    tracking_url: trackingUrl,
-    createdAt: new Date().toLocaleDateString('zh-TW', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }),
-    status: printResult?.status || 'queued',
-    progress: 0,
-    queuePosition: printResult?.queue_position ?? 1,
-    nozzle_target: printResult?.nozzle_target || pricingData.value?.nozzle_target || 205,
-    bed_target: printResult?.bed_target || pricingData.value?.bed_target || 60,
-    nozzleTarget: printResult?.nozzle_target || pricingData.value?.nozzle_target || 205,
-    bedTarget: printResult?.bed_target || pricingData.value?.bed_target || 60,
-    nozzleTemp: 0,
-    bedTemp: 0,
-    customer: {
-      name: formData.name,
-      phone: formData.phone,
-      email: formData.email,
-    },
-    shipping: {
-      method: '7-ELEVEN 店到店門市取貨',
-      shippingMethod: 'cvs',
-      combineNotes: formData.combineNotes || null,
-      storeName: `${formData.storeName} (店號 ${formData.storeId})`,
-      storeAddress: formData.storeAddress || '指定 7-ELEVEN 門市',
-      estimatedDelivery: '3 - 5 個工作天配送到店',
-    },
-    item: {
-      filename,
-      material: `${slicerConfig.filamentType} · ${slicerConfig.filamentName}`,
-      layerHeight: `${slicerConfig.layerHeight}mm 標準層高`,
-      infill: `${slicerConfig.infillDensity} 幾何填充`,
-      printerModel: `${slicerConfig.machineName} (${slicerConfig.buildVolume.x}×${slicerConfig.buildVolume.y}×${slicerConfig.buildVolume.z}mm)`,
-      dimensions: '標準成型尺寸',
-      weight,
-      estimatedTime: time,
-    },
-    pricing: {
-      materialCost: printResult?.pricing?.material_cost ?? materialCost.value,
-      shippingCost: printResult?.pricing?.shipping_cost ?? shippingFee.value,
-      discount: printResult?.pricing?.discount ?? discountAmount.value,
-      coupon_code: printResult?.pricing?.coupon_code ?? (appliedCoupon.value ? appliedCoupon.value.code : null),
-      total: printResult?.pricing?.total_price ?? finalTotal.value,
-      paymentMethod: isExternalPayment ? '綠界線上信用卡一次付清' : '排隊確認下單',
-      paymentStatus: isExternalPayment ? '待完成線上付款' : '已確認排入佇列',
+    const serverMatCost = printResult?.pricing?.material_cost ?? materialCost.value
+    const serverShipCost = printResult?.pricing?.shipping_cost ?? shippingFee.value
+    const serverDiscount = printResult?.pricing?.discount ?? discountAmount.value
+    const serverTotal = printResult?.pricing?.total_price ?? finalTotal.value
+
+    const materialLabel = [slicerConfig.filamentType, slicerConfig.filamentName].filter(Boolean).join(' · ') || '—'
+    const layerHeightLabel = slicerConfig.layerHeight ? `${slicerConfig.layerHeight}mm 標準層高` : '—'
+    const infillLabel = slicerConfig.infillDensity ? `${slicerConfig.infillDensity} 幾何填充` : '—'
+    const bv = slicerConfig.buildVolume
+    const buildVolumeLabel = bv && bv.x && bv.y && bv.z ? ` (${bv.x}×${bv.y}×${bv.z}mm)` : ''
+    const printerModelLabel = slicerConfig.machineName ? `${slicerConfig.machineName}${buildVolumeLabel}` : '—'
+
+    const orderData = {
+      orderId: finalOrderId,
+      id: finalOrderId,
+      access_token: accessToken,
+      tracking_url: trackingUrl,
+      createdAt: new Date().toLocaleDateString('zh-TW', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      status: printResult?.status || 'queued',
+      progress: 0,
+      queuePosition: printResult?.queue_position ?? 1,
+      nozzle_target: printResult?.nozzle_target || pricingData.value?.nozzle_target || 205,
+      bed_target: printResult?.bed_target || pricingData.value?.bed_target || 60,
+      nozzleTarget: printResult?.nozzle_target || pricingData.value?.nozzle_target || 205,
+      bedTarget: printResult?.bed_target || pricingData.value?.bed_target || 60,
+      nozzleTemp: 0,
+      bedTemp: 0,
+      customer: {
+        name: formData.name,
+        phone: formData.phone,
+        email: formData.email,
+      },
+      shipping: {
+        method: '7-ELEVEN 店到店門市取貨',
+        shippingMethod: 'cvs',
+        combineNotes: formData.combineNotes || null,
+        storeName: `${formData.storeName} (店號 ${formData.storeId})`,
+        storeAddress: formData.storeAddress || '指定 7-ELEVEN 門市',
+        estimatedDelivery: '3 - 5 個工作天配送到店',
+      },
+      item: {
+        filename,
+        material: materialLabel,
+        layerHeight: layerHeightLabel,
+        infill: infillLabel,
+        printerModel: printerModelLabel,
+        dimensions: '標準成型尺寸',
+        weight,
+        estimatedTime: time,
+      },
+      pricing: {
+        materialCost: serverMatCost,
+        shippingCost: serverShipCost,
+        discount: serverDiscount,
+        coupon_code: printResult?.pricing?.coupon_code ?? (appliedCoupon.value ? appliedCoupon.value.code : null),
+        total: serverTotal,
+        paymentMethod: isExternalPayment ? '綠界線上信用卡一次付清' : '排隊確認下單',
+        paymentStatus: isExternalPayment ? '待完成線上付款' : '已確認排入佇列',
+        model_weight_g: pricingData.value?.model_weight_g,
+        weight_g: printResult?.pricing?.weight_g ?? pricingData.value?.model_weight_g,
+        estimated_print_time_human: time,
+        material_cost: serverMatCost,
+        shipping_cost: serverShipCost,
+        total_price: serverTotal,
+      },
       model_weight_g: pricingData.value?.model_weight_g,
       estimated_print_time_human: time,
-      material_cost: materialCost.value,
-      shipping_cost: shippingFee.value,
-      total_price: finalTotal.value,
-    },
-    model_weight_g: pricingData.value?.model_weight_g,
-    estimated_print_time_human: time,
-    material_cost: materialCost.value,
-    shipping_cost: shippingFee.value,
-    total_price: finalTotal.value,
-    store: {
-      storeId: formData.storeId,
-      storeName: formData.storeName,
-      storeAddress: formData.storeAddress,
-    },
-    formData,
-  }
+      material_cost: serverMatCost,
+      shipping_cost: serverShipCost,
+      total_price: serverTotal,
+      store: {
+        storeId: formData.storeId,
+        storeName: formData.storeName,
+        storeAddress: formData.storeAddress,
+      },
+      formData,
+    }
 
-  // 儲存訂單至 sessionStorage（同時以 orderId 與 accessToken 索引）
-  sessionStorage.removeItem('cloudprint_checkout_draft')
-  sessionStorage.setItem('cloudprint_order', JSON.stringify(orderData))
-  sessionStorage.setItem(`order_${finalOrderId}`, JSON.stringify(orderData))
-  if (accessToken) {
-    sessionStorage.setItem(`order_${accessToken}`, JSON.stringify(orderData))
-    rememberOrderToken(finalOrderId, accessToken)
-  }
-  sessionStorage.setItem('latest_order_id', finalOrderId)
+    // 儲存訂單至 sessionStorage（同時以 orderId 與 accessToken 索引）
+    sessionStorage.removeItem('cloudprint_checkout_draft')
+    sessionStorage.setItem('cloudprint_order', JSON.stringify(orderData))
+    sessionStorage.setItem(`order_${finalOrderId}`, JSON.stringify(orderData))
+    if (accessToken) {
+      sessionStorage.setItem(`order_${accessToken}`, JSON.stringify(orderData))
+      rememberOrderToken(finalOrderId, accessToken)
+    }
+    sessionStorage.setItem('latest_order_id', finalOrderId)
 
-  // 3. 若後端回傳需透過 Form POST 跳轉外部金流收銀台（例如綠界 AioCheckOut）
-  // 採同頁跳轉 (_self) 避免瀏覽器阻擋彈跳視窗，付款後由 ClientBackURL 導回追蹤頁
-  if (isExternalPayment && printResult.form_fields) {
-    submitGatewayPostForm(printResult.checkout_url, printResult.form_fields, '_self')
-    return
-  }
+    // 3. 若後端回傳需透過 Form POST 跳轉外部金流收銀台（例如綠界 AioCheckOut）
+    // 採同頁跳轉 (_self) 避免瀏覽器阻擋彈跳視窗，付款後由 ClientBackURL 導回追蹤頁
+    if (isExternalPayment && printResult.form_fields) {
+      submitGatewayPostForm(printResult.checkout_url, printResult.form_fields, '_self')
+      return
+    }
 
-  // 4. 免跳轉模式：直接導向訂單追蹤頁面
-  router.push(trackingUrl)
+    // 4. 免跳轉模式：直接導向訂單追蹤頁面
+    await router.push(trackingUrl)
+  } catch (err) {
+    console.error('處理訂單資料或跳轉時發生錯誤:', err)
+    submitError.value = '訂單已建立，但跳轉頁面時發生異常，請至「訂單查詢」確認最新狀態。'
+    isSubmitting.value = false
+  }
 }
 
 onMounted(() => {
