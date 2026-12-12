@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import AdminCameraModal from '../components/admin/AdminCameraModal.vue'
+import AdminLogsTab from '../components/admin/AdminLogsTab.vue'
 import AdminPrintersTab from '../components/admin/AdminPrintersTab.vue'
 import AdminProfilesTab from '../components/admin/AdminProfilesTab.vue'
 import AdminSettingsTab from '../components/admin/AdminSettingsTab.vue'
@@ -20,7 +21,7 @@ const actionBusyId = ref('')
 const bannerMessage = ref('')
 const bannerIsError = ref(false)
 
-const activeTab = ref('orders') // 'orders' | 'printers' | 'profiles' | 'settings'
+const activeTab = ref('orders') // 'orders' | 'printers' | 'profiles' | 'settings' | 'logs'
 const cameraModalOpen = ref(false)
 
 const statusFilter = ref('all')
@@ -1083,7 +1084,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 主分頁切換列（4 大模組） -->
+      <!-- 主分頁切換列（5 大模組） -->
       <div class="flex flex-wrap items-center gap-2 border-b border-clay/70 pb-3">
         <button
           type="button"
@@ -1135,6 +1136,19 @@ onUnmounted(() => {
           "
         >
           ⚙️ 計價・金流・系統設定
+        </button>
+
+        <button
+          type="button"
+          @click="activeTab = 'logs'"
+          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          :class="
+            activeTab === 'logs'
+              ? 'bg-charcoal text-cream'
+              : 'bg-linen border border-clay text-warm-gray hover:text-charcoal'
+          "
+        >
+          📟 即時日誌監測
         </button>
       </div>
 
@@ -1407,6 +1421,12 @@ onUnmounted(() => {
         :config="systemConfig"
         :saving="savingConfig"
         @save="saveRuntimeConfig"
+      />
+
+      <!-- 分頁五：即時系統日誌監測 (SSE) -->
+      <AdminLogsTab
+        v-else-if="activeTab === 'logs'"
+        :admin-token="adminToken"
       />
     </div>
 

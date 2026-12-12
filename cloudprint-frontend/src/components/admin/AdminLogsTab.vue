@@ -1,0 +1,546 @@
+<script setup>
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+
+const props = defineProps({
+  adminToken: { type: String, default: '' },
+})
+
+const MAX_CLIENT_ENTRIES = 1000
+const LEVEL_WEIGHT = {
+  ALL: 0,
+  DEBUG: 10,
+  INFO: 20,
+  WARNING: 30,
+  ERROR: 40,
+  CRITICAL: 50,
+}
+
+const entries = ref([])
+const pendingEntries = ref([])
+const levelFilter = ref('ALL')
+const searchQuery = ref('')
+const paused = ref(false)
+const autoScroll = ref(true)
+const streamState = ref('connecting') // 'connecting' | 'live' | 'reconnecting' | 'error' | 'closed'
+const streamError = ref('')
+const bufferStats = ref({ buffered: 0, capacity: 1000, subscribers: 0 })
+const clearingServer = ref(false)
+const copied = ref(false)
+
+const viewportRef = ref(null)
+let streamController = null
+let reconnectTimer = null
+let reconnectAttempts = 0
+let unmounted = false
+
+function buildHeaders(extra = {}) {
+  const headers = {
+    'X-CloudPrint-Client': '1',
+    ...extra,
+  }
+  if (props.adminToken && props.adminToken.trim()) {
+    headers.Authorization = `Bearer ${props.adminToken.trim()}`
+  }
+  return headers
+}
+
+const warningCount = computed(
+  () => entries.value.filter((e) => (e.levelno || 0) >= 30 && (e.levelno || 0) < 40).length
+)
+const errorCount = computed(() => entries.value.filter((e) => (e.levelno || 0) >= 40).length)
+
+const filteredEntries = computed(() => {
+  const minWeight = LEVEL_WEIGHT[levelFilter.value] ?? 0
+  const q = searchQuery.value.trim().toLowerCase()
+  return entries.value.filter((e) => {
+    if (minWeight > 0 && (e.levelno ?? LEVEL_WEIGHT[e.level] ?? 0) < minWeight) {
+      return false
+    }
+    if (q) {
+      const text = `${e.level || ''} ${e.logger || ''} ${e.message || ''}`.toLowerCase()
+      if (!text.includes(q)) return false
+    }
+    return true
+  })
+})
+
+function formatLogTime(ts) {
+  if (!ts) return '--:--:--'
+  const dt = new Date(ts)
+  if (Number.isNaN(dt.getTime())) return String(ts)
+  const hh = String(dt.getHours()).padStart(2, '0')
+  const mm = String(dt.getMinutes()).padStart(2, '0')
+  const ss = String(dt.getSeconds()).padStart(2, '0')
+  const ms = String(dt.getMilliseconds()).padStart(3, '0')
+  return `${hh}:${mm}:${ss}.${ms}`
+}
+
+function levelBadgeClass(level) {
+  switch (String(level || '').toUpperCase()) {
+    case 'ERROR':
+    case 'CRITICAL':
+      return 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+    case 'WARNING':
+      return 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+    case 'DEBUG':
+      return 'bg-stone-500/20 text-stone-300 border-stone-500/40'
+    default:
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+  }
+}
+
+function rowHighlightClass(level) {
+  switch (String(level || '').toUpperCase()) {
+    case 'ERROR':
+    case 'CRITICAL':
+      return 'bg-rose-950/30 hover:bg-rose-950/45'
+    case 'WARNING':
+      return 'bg-amber-950/20 hover:bg-amber-950/35'
+    default:
+      return 'hover:bg-white/[0.04]'
+  }
+}
+
+function scrollToBottom(force = false) {
+  if (!force && !autoScroll.value) return
+  nextTick(() => {
+    const el = viewportRef.value
+    if (el) {
+      el.scrollTop = el.scrollHeight
+    }
+  })
+}
+
+function onViewportScroll() {
+  const el = viewportRef.value
+  if (!el) return
+  const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 36
+  autoScroll.value = nearBottom
+}
+
+function appendEntry(entry) {
+  if (!entry || typeof entry !== 'object') return
+  if (paused.value) {
+    pendingEntries.value.push(entry)
+    if (pendingEntries.value.length > MAX_CLIENT_ENTRIES) {
+      pendingEntries.value.splice(0, pendingEntries.value.length - MAX_CLIENT_ENTRIES)
+    }
+    return
+  }
+  entries.value.push(entry)
+  if (entries.value.length > MAX_CLIENT_ENTRIES) {
+    entries.value.splice(0, entries.value.length - MAX_CLIENT_ENTRIES)
+  }
+  bufferStats.value.buffered = Math.min(bufferStats.value.capacity, bufferStats.value.buffered + 1)
+  scrollToBottom()
+}
+
+function togglePause() {
+  paused.value = !paused.value
+  if (!paused.value && pendingEntries.value.length > 0) {
+    entries.value.push(...pendingEntries.value)
+    pendingEntries.value = []
+    if (entries.value.length > MAX_CLIENT_ENTRIES) {
+      entries.value.splice(0, entries.value.length - MAX_CLIENT_ENTRIES)
+    }
+    scrollToBottom(true)
+  }
+}
+
+function stopStream() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+  if (streamController) {
+    streamController.abort()
+    streamController = null
+  }
+}
+
+function scheduleReconnect() {
+  if (unmounted) return
+  if (reconnectTimer) clearTimeout(reconnectTimer)
+  reconnectAttempts += 1
+  const delayMs = Math.min(2000 * reconnectAttempts, 8000)
+  streamState.value = 'reconnecting'
+  reconnectTimer = setTimeout(() => {
+    startStream()
+  }, delayMs)
+}
+
+async function startStream() {
+  stopStream()
+  if (unmounted) return
+
+  streamState.value = reconnectAttempts > 0 ? 'reconnecting' : 'connecting'
+  streamError.value = ''
+
+  const controller = new AbortController()
+  streamController = controller
+
+  try {
+    const resp = await fetch('/api/v1/admin/logs/stream?tail=300', {
+      method: 'GET',
+      headers: buildHeaders({ Accept: 'text/event-stream' }),
+      signal: controller.signal,
+    })
+
+    if (resp.status === 401 || resp.status === 403) {
+      streamState.value = 'error'
+      streamError.value = '管理員驗證已失效或權限不足，請重新登入後台。'
+      return
+    }
+    if (!resp.ok || !resp.body) {
+      const errData = await resp.json().catch(() => ({}))
+      streamState.value = 'error'
+      streamError.value = errData.detail || `無法建立日誌串流 (HTTP ${resp.status})`
+      if (resp.status >= 500 || resp.status === 429) {
+        scheduleReconnect()
+      }
+      return
+    }
+
+    streamState.value = 'live'
+    reconnectAttempts = 0
+
+    const reader = resp.body.getReader()
+    const decoder = new TextDecoder('utf-8')
+    let buffer = ''
+
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const blocks = buffer.split('\n\n')
+      buffer = blocks.pop() || ''
+
+      for (const block of blocks) {
+        const lines = block.split('\n')
+        let eventType = 'message'
+        const dataLines = []
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventType = line.slice(6).trim()
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trim())
+          }
+        }
+        if (!dataLines.length) continue
+        try {
+          const payload = JSON.parse(dataLines.join('\n'))
+          if (eventType === 'init') {
+            entries.value = Array.isArray(payload.entries) ? payload.entries.slice(-MAX_CLIENT_ENTRIES) : []
+            pendingEntries.value = []
+            bufferStats.value = {
+              buffered: payload.buffered ?? entries.value.length,
+              capacity: payload.capacity ?? 1000,
+              subscribers: payload.subscribers ?? 1,
+            }
+            scrollToBottom(true)
+          } else if (eventType === 'log') {
+            appendEntry(payload)
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!controller.signal.aborted && !unmounted) {
+      scheduleReconnect()
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError' || unmounted) return
+    streamError.value = `日誌串流中斷：${err?.message || '連線異常'}`
+    scheduleReconnect()
+  }
+}
+
+function clearLocalView() {
+  entries.value = []
+  pendingEntries.value = []
+}
+
+async function clearServerBuffer() {
+  if (!window.confirm('確定要清空後端記憶體日誌緩衝區嗎？（僅影響後台即時監測，不影響容器 stdout）')) return
+  clearingServer.value = true
+  try {
+    const resp = await fetch('/api/v1/admin/logs/clear', {
+      method: 'POST',
+      headers: buildHeaders(),
+    })
+    if (resp.ok) {
+      entries.value = []
+      pendingEntries.value = []
+      bufferStats.value.buffered = 0
+    }
+  } finally {
+    clearingServer.value = false
+  }
+}
+
+function formatEntriesAsText(list) {
+  return list
+    .map((e) => `${e.ts || ''} | ${String(e.level || 'INFO').padEnd(7)} | ${e.logger || ''} | ${e.message || ''}`)
+    .join('\n')
+}
+
+async function copyVisibleLogs() {
+  const text = formatEntriesAsText(filteredEntries.value)
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    copied.value = true
+    setTimeout(() => {
+      copied.value = false
+    }, 1800)
+  } catch (_) {}
+}
+
+function downloadLogs() {
+  const text = formatEntriesAsText(filteredEntries.value)
+  if (!text) return
+  const blob = new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  a.href = url
+  a.download = `cloudprint-logs-${stamp}.log`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+watch(
+  () => props.adminToken,
+  () => {
+    reconnectAttempts = 0
+    startStream()
+  }
+)
+
+onMounted(() => {
+  unmounted = false
+  startStream()
+})
+
+onUnmounted(() => {
+  unmounted = true
+  stopStream()
+})
+</script>
+
+<template>
+  <div class="space-y-4">
+    <!-- 頂部控制列 -->
+    <div class="bg-linen border border-clay rounded-xl p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <!-- 連線狀態與統計 -->
+        <div class="flex flex-wrap items-center gap-2.5">
+          <span
+            class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs border"
+            :class="
+              streamState === 'live' && !paused
+                ? 'bg-sage/15 text-sage border-sage/40'
+                : paused
+                  ? 'bg-amber-500/15 text-amber-800 border-amber-500/40'
+                  : streamState === 'error'
+                    ? 'bg-rose/10 text-rose border-rose/40'
+                    : 'bg-cream text-warm-gray border-clay'
+            "
+          >
+            <span
+              class="w-2 h-2 rounded-full"
+              :class="
+                streamState === 'live' && !paused
+                  ? 'bg-sage animate-pulse'
+                  : paused
+                    ? 'bg-amber-500'
+                    : streamState === 'error'
+                      ? 'bg-rose'
+                      : 'bg-terracotta animate-pulse'
+              "
+            ></span>
+            <span>
+              {{
+                paused
+                  ? `已暫停（待顯示 +${pendingEntries.length}）`
+                  : streamState === 'live'
+                    ? '即時串流中 (SSE)'
+                    : streamState === 'reconnecting'
+                      ? '重新連線中…'
+                      : streamState === 'error'
+                        ? '連線異常'
+                        : '連線中…'
+              }}
+            </span>
+          </span>
+
+          <span class="text-xs text-warm-gray">
+            顯示 <strong class="text-charcoal font-mono">{{ filteredEntries.length }}</strong> / {{ entries.length }} 筆
+          </span>
+          <span
+            v-if="warningCount > 0"
+            class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 text-amber-800 border border-amber-500/30"
+          >
+            WARN {{ warningCount }}
+          </span>
+          <span
+            v-if="errorCount > 0"
+            class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-rose/15 text-rose border border-rose/30"
+          >
+            ERR {{ errorCount }}
+          </span>
+        </div>
+
+        <!-- 操作按鈕群 -->
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            @click="togglePause"
+            class="px-3 py-1.5 rounded-lg text-xs border transition-colors cursor-pointer"
+            :class="
+              paused
+                ? 'bg-terracotta text-cream border-terracotta hover:bg-copper'
+                : 'bg-cream text-charcoal border-clay hover:border-terracotta'
+            "
+          >
+            {{ paused ? `▶ 繼續 (${pendingEntries.length})` : '⏸ 暫停捲動' }}
+          </button>
+
+          <button
+            type="button"
+            @click="reconnectAttempts = 0; startStream()"
+            class="px-3 py-1.5 rounded-lg text-xs border border-clay bg-cream text-warm-gray hover:text-charcoal hover:border-terracotta transition-colors cursor-pointer"
+          >
+            ↻ 重連同步
+          </button>
+
+          <button
+            type="button"
+            @click="copyVisibleLogs"
+            :disabled="filteredEntries.length === 0"
+            class="px-3 py-1.5 rounded-lg text-xs border border-clay bg-cream text-warm-gray hover:text-charcoal hover:border-terracotta transition-colors cursor-pointer disabled:opacity-40"
+          >
+            {{ copied ? '✓ 已複製' : '複製' }}
+          </button>
+
+          <button
+            type="button"
+            @click="downloadLogs"
+            :disabled="filteredEntries.length === 0"
+            class="px-3 py-1.5 rounded-lg text-xs border border-clay bg-cream text-warm-gray hover:text-charcoal hover:border-terracotta transition-colors cursor-pointer disabled:opacity-40"
+          >
+            ⬇ 匯出 .log
+          </button>
+
+          <button
+            type="button"
+            @click="clearLocalView"
+            class="px-3 py-1.5 rounded-lg text-xs border border-clay bg-cream text-warm-gray hover:text-charcoal transition-colors cursor-pointer"
+          >
+            清除畫面
+          </button>
+
+          <button
+            type="button"
+            @click="clearServerBuffer"
+            :disabled="clearingServer"
+            class="px-3 py-1.5 rounded-lg text-xs border border-rose/40 text-rose hover:bg-rose/10 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            清空緩衝區
+          </button>
+        </div>
+      </div>
+
+      <!-- 等級篩選與關鍵字搜尋 -->
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-clay/60">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            v-for="lv in ['ALL', 'INFO', 'WARNING', 'ERROR']"
+            :key="lv"
+            type="button"
+            @click="levelFilter = lv"
+            class="px-3 py-1 rounded-full text-xs font-mono border transition-colors cursor-pointer"
+            :class="
+              levelFilter === lv
+                ? 'bg-charcoal text-cream border-charcoal'
+                : 'bg-cream text-warm-gray border-clay hover:border-terracotta'
+            "
+          >
+            {{ lv === 'ALL' ? '全部' : lv === 'INFO' ? 'INFO+' : lv === 'WARNING' ? 'WARN+' : 'ERROR+' }}
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-3 w-full sm:w-auto">
+          <label class="inline-flex items-center gap-1.5 text-xs text-warm-gray cursor-pointer select-none">
+            <input v-model="autoScroll" type="checkbox" class="accent-terracotta" />
+            <span>自動捲動到底</span>
+          </label>
+          <input
+            v-model="searchQuery"
+            type="search"
+            placeholder="過濾關鍵字、訂單編號、logger..."
+            class="w-full sm:w-72 border border-clay rounded-lg px-3 py-1.5 bg-cream text-xs text-charcoal focus:outline-none focus:border-terracotta"
+          />
+        </div>
+      </div>
+
+      <p v-if="streamError" class="text-xs text-rose bg-rose/10 border border-rose/30 rounded-lg px-3 py-2">
+        {{ streamError }}
+      </p>
+    </div>
+
+    <!-- 終端機日誌檢視區 -->
+    <div class="relative rounded-xl border border-charcoal/80 bg-[#1B1A18] shadow-sm overflow-hidden">
+      <div
+        ref="viewportRef"
+        @scroll="onViewportScroll"
+        class="h-[540px] overflow-y-auto px-3 py-3 font-mono text-[12px] leading-relaxed text-[#E9E4DC] space-y-0.5"
+      >
+        <div v-if="filteredEntries.length === 0" class="h-full flex items-center justify-center text-xs text-stone-400">
+          {{ entries.length === 0 ? '尚無日誌紀錄，後端有新事件時將自動即時顯示。' : '目前篩選條件下沒有符合的日誌。' }}
+        </div>
+
+        <div
+          v-for="entry in filteredEntries"
+          :key="entry.id"
+          class="flex items-start gap-2.5 px-2 py-1 rounded transition-colors"
+          :class="rowHighlightClass(entry.level)"
+        >
+          <span class="text-stone-500 shrink-0 select-none tabular-nums">
+            {{ formatLogTime(entry.ts) }}
+          </span>
+          <span
+            class="px-1.5 py-0.2 rounded border text-[10px] font-semibold tracking-wider shrink-0 uppercase min-w-[62px] text-center"
+            :class="levelBadgeClass(entry.level)"
+          >
+            {{ entry.level }}
+          </span>
+          <span class="text-amber-200/75 shrink-0 max-w-[190px] truncate" :title="entry.logger">
+            {{ entry.logger }}
+          </span>
+          <span class="text-[#F2EDE4] whitespace-pre-wrap break-all flex-1 min-w-0">
+            {{ entry.message }}
+          </span>
+        </div>
+      </div>
+
+      <!-- 向上翻閱時顯示回到底部懸浮鈕 -->
+      <button
+        v-if="!autoScroll && filteredEntries.length > 0"
+        type="button"
+        @click="autoScroll = true; scrollToBottom(true)"
+        class="absolute right-4 bottom-11 px-3 py-1.5 rounded-full bg-terracotta text-cream text-xs shadow-lg hover:bg-copper transition-colors cursor-pointer"
+      >
+        ↓ 跳至最新日誌
+      </button>
+
+      <!-- 底部狀態列 -->
+      <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-[#141311] border-t border-white/10 text-[11px] font-mono text-stone-400">
+        <span>後端記憶體環形緩衝區上限：{{ bufferStats.capacity }} 筆（自動遮罩敏感 Token／密碼）</span>
+        <span>目前連線：{{ bufferStats.subscribers }} 個管理視窗</span>
+      </div>
+    </div>
+  </div>
+</template>

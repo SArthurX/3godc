@@ -22,6 +22,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 from app.config import settings
 from app.api.v1.router import router as v1_router
+from app.services.core.log_stream import install_log_stream_handler
 
 # ── Logging 設定 ──────────────────────────────────
 logging.basicConfig(
@@ -29,6 +30,7 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+install_log_stream_handler()
 logger = logging.getLogger(__name__)
 
 
@@ -214,6 +216,7 @@ async def lifespan(app: FastAPI):
     from app.services.printer.registry import printer_registry
 
     # Startup
+    install_log_stream_handler()
     settings.upload_path.mkdir(parents=True, exist_ok=True)
     settings.gcode_path.mkdir(parents=True, exist_ok=True)
 

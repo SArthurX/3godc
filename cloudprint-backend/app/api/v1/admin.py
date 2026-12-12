@@ -8,11 +8,12 @@ CloudPrint Backend — 管理後台 API (/api/v1/admin/*)
 
 import asyncio
 from datetime import datetime, timezone
+import json
 import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
 
@@ -25,6 +26,11 @@ from app.commerce.router import (
     schedule_partner_status_callback,
 )
 from app.services.core.admin_auth import require_admin
+from app.services.core.log_stream import (
+    log_broadcaster,
+    matches_log_filter,
+    parse_level_floor,
+)
 from app.services.core.r2_storage import is_r2_upload_configured
 from app.services.notifications.mailer import (
     schedule_order_completed_email,
@@ -1178,4 +1184,78 @@ async def admin_update_config(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     logger.info(f"⚙️ 管理員 ({identity}) 已更新執行期系統設定: {list(patch.keys())}")
     return _build_admin_config_response(identity)
+
+
+# ── 即時系統日誌監測 API ────────────────────────────────────
+
+
+@router.get("/logs", summary="管理員查詢最近後端日誌緩衝區")
+async def admin_get_logs(
+    limit: int = Query(default=200, ge=1, le=1000, description="回傳最近筆數"),
+    level: str = Query(default="ALL", max_length=16, description="最低等級：ALL / DEBUG / INFO / WARNING / ERROR"),
+    q: str = Query(default="", max_length=120, description="關鍵字過濾"),
+    identity: str = Depends(require_admin),
+):
+    entries = log_broadcaster.snapshot(limit=limit, level=level, query=q)
+    return {
+        "success": True,
+        "identity": identity,
+        "entries": entries,
+        **log_broadcaster.stats(),
+    }
+
+
+@router.get("/logs/stream", summary="管理員即時訂閱後端日誌串流 (SSE)")
+async def admin_stream_logs(
+    tail: int = Query(default=150, ge=0, le=1000, description="連線初期回填最近幾筆日誌"),
+    level: str = Query(default="ALL", max_length=16, description="最低等級過濾"),
+    q: str = Query(default="", max_length=120, description="關鍵字過濾"),
+    identity: str = Depends(require_admin),
+):
+    min_levelno = parse_level_floor(level)
+    initial_entries = log_broadcaster.snapshot(limit=tail, level=level, query=q) if tail > 0 else []
+    try:
+        sub_id, queue = log_broadcaster.subscribe()
+    except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
+
+    async def event_generator():
+        try:
+            init_payload = {
+                "entries": initial_entries,
+                **log_broadcaster.stats(),
+            }
+            yield f"event: init\ndata: {json.dumps(init_payload, ensure_ascii=False)}\n\n"
+            last_id = initial_entries[-1]["id"] if initial_entries else 0
+            while True:
+                try:
+                    entry = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    if entry["id"] <= last_id:
+                        continue
+                    last_id = entry["id"]
+                    if matches_log_filter(entry, min_levelno=min_levelno, query=q):
+                        yield f"event: log\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            log_broadcaster.unsubscribe(sub_id)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/logs/clear", summary="管理員清空記憶體日誌緩衝區")
+async def admin_clear_logs(identity: str = Depends(require_admin)):
+    cleared = log_broadcaster.clear()
+    logger.info(f"🧹 管理員 ({identity}) 已清空即時日誌緩衝區（清除 {cleared} 筆）")
+    return {"success": True, "cleared": cleared}
+
 
