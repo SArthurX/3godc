@@ -551,6 +551,8 @@ function onReset() {
               v-show="previewTab === 'gcode'"
               :active="previewTab === 'gcode'"
               :job-id="jobId"
+              :build-volume="buildVolume"
+              :filament-color="slicerConfig.filament_color || ''"
               @loaded="onGcodeLoaded"
               @error="onGcodeError"
             />

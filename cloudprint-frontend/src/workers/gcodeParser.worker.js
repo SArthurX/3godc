@@ -1,6 +1,6 @@
 /**
  * G-code Parser Worker
- * CloudPrint — 解析 OrcaSlicer G-code，輸出擠出路徑線段供 Three.js 繪製
+ * CloudPrint — 解析 OrcaSlicer G-code，輸出擠出路徑線段、圓弧細分與層高供 Three.js 立體著色繪製
  *
  * 輸入：{ file: File, bedCenter: [x, y] } 或 { url: string, bedCenter: [x, y] }
  * 輸出：{
@@ -10,6 +10,7 @@
  *   typeNames: string[]      // OrcaSlicer ;TYPE: 名稱
  *   layerEnds: Uint32Array   // 每層結束時的累計線段數
  *   layerZ: Float32Array     // 每層高度 (mm)
+ *   layerHeight: number      // 推估主要層高 (mm)
  *   bounds: { min: [x,y,z], max: [x,y,z] }  // 不含第一層之前的起始擠出線
  * }
  */
@@ -38,6 +39,27 @@ async function fetchText(url) {
     throw new Error(resp.status === 404 ? '找不到切片檔案，請重新上傳' : '切片檔案下載失敗，請稍後再試')
   }
   return resp.text()
+}
+
+function estimateLayerHeight(layerZ) {
+  if (!layerZ || layerZ.length < 2) return 0.2
+  const buckets = new Map()
+  for (let i = 1; i < layerZ.length; i++) {
+    const dz = layerZ[i] - layerZ[i - 1]
+    if (dz >= 0.05 && dz <= 0.6) {
+      const key = Math.round(dz * 100) / 100
+      buckets.set(key, (buckets.get(key) || 0) + 1)
+    }
+  }
+  let bestHeight = 0.2
+  let bestCount = 0
+  for (const [h, count] of buckets.entries()) {
+    if (count > bestCount) {
+      bestCount = count
+      bestHeight = h
+    }
+  }
+  return Math.min(0.4, Math.max(0.08, bestHeight))
 }
 
 function parseGcode(text, [cx, cy]) {
@@ -105,6 +127,41 @@ function parseGcode(text, [cx, cy]) {
     if (bz > max[2]) max[2] = bz
   }
 
+  function pushArcSegments(x0, y0, z0, x1, y1, z1, ioff, joff, clockwise) {
+    const centerX = x0 + ioff
+    const centerY = y0 + joff
+    const radius = Math.hypot(ioff, joff)
+    if (!(radius > 0.01)) {
+      pushSegment(x0, y0, z0, x1, y1, z1)
+      return
+    }
+    const startAngle = Math.atan2(y0 - centerY, x0 - centerX)
+    const endAngle = Math.atan2(y1 - centerY, x1 - centerX)
+    let sweep = endAngle - startAngle
+    if (clockwise) {
+      if (sweep >= 0) sweep -= Math.PI * 2
+      if (Math.abs(x1 - x0) < 1e-4 && Math.abs(y1 - y0) < 1e-4) sweep = -Math.PI * 2
+    } else {
+      if (sweep <= 0) sweep += Math.PI * 2
+      if (Math.abs(x1 - x0) < 1e-4 && Math.abs(y1 - y0) < 1e-4) sweep = Math.PI * 2
+    }
+
+    const arcLen = Math.abs(sweep) * radius
+    const steps = Math.max(2, Math.min(28, Math.ceil(arcLen / 1.2)))
+    let px = x0, py = y0, pz = z0
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps
+      const ang = startAngle + sweep * t
+      const qx = s === steps ? x1 : centerX + Math.cos(ang) * radius
+      const qy = s === steps ? y1 : centerY + Math.sin(ang) * radius
+      const qz = z0 + (z1 - z0) * t
+      pushSegment(px, py, pz, qx, qy, qz)
+      px = qx
+      py = qy
+      pz = qz
+    }
+  }
+
   const lines = text.split('\n')
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]
@@ -133,6 +190,8 @@ function parseGcode(text, [cx, cy]) {
 
     if (cmd === 'G0' || cmd === 'G1' || cmd === 'G2' || cmd === 'G3') {
       let nx = x, ny = y, nz = z
+      let ioff = 0, joff = 0
+      let hasIJ = false
       let de = 0
       for (let t = 1; t < tokens.length; t++) {
         const tok = tokens[t]
@@ -142,6 +201,8 @@ function parseGcode(text, [cx, cy]) {
           case 88: nx = absXYZ ? v : x + v; break // X
           case 89: ny = absXYZ ? v : y + v; break // Y
           case 90: nz = absXYZ ? v : z + v; break // Z
+          case 73: ioff = v; hasIJ = true; break  // I
+          case 74: joff = v; hasIJ = true; break  // J
           case 69: // E
             if (absXYZ && absE) {
               de = v - e
@@ -154,9 +215,12 @@ function parseGcode(text, [cx, cy]) {
         }
       }
       // 只畫實際擠出且有位移的路徑（排除空跑、回抽、擦嘴）
-      // G2/G3 圓弧以弦線近似（OrcaSlicer 預設不輸出圓弧）
-      if (de > 0 && (nx !== x || ny !== y || nz !== z)) {
-        pushSegment(x, y, z, nx, ny, nz)
+      if (de > 0 && (nx !== x || ny !== y || nz !== z || hasIJ)) {
+        if ((cmd === 'G2' || cmd === 'G3') && hasIJ) {
+          pushArcSegments(x, y, z, nx, ny, nz, ioff, joff, cmd === 'G2')
+        } else {
+          pushSegment(x, y, z, nx, ny, nz)
+        }
       }
       x = nx
       y = ny
@@ -196,12 +260,15 @@ function parseGcode(text, [cx, cy]) {
     throw new Error('檔案中找不到任何擠出路徑，請確認這是有效的 G-code 檔案')
   }
 
+  const finalLayerZ = Float32Array.from(layerZ)
+
   return {
     positions: positions.slice(0, segCount * 6),
     types: types.slice(0, segCount),
     typeNames,
     layerEnds: Uint32Array.from(layerEnds),
-    layerZ: Float32Array.from(layerZ),
+    layerZ: finalLayerZ,
+    layerHeight: estimateLayerHeight(finalLayerZ),
     bounds: { min, max },
   }
 }

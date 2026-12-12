@@ -5,6 +5,10 @@ import { useGcodeViewer } from '../composables/useGcodeViewer.js'
 const props = defineProps({
   // 後端切片產物的 job_id；有值時自動載入，不開放使用者自行上傳 G-code
   jobId: { type: String, default: '' },
+  // 選填：熱床尺寸 { x, y, z }（同步啟用 .3mf 設定檔）
+  buildVolume: { type: Object, default: null },
+  // 選填：線材真實色票（用於「成品質感」3D 層紋預覽）
+  filamentColor: { type: String, default: '' },
   // 當前是否處於可見分頁
   active: { type: Boolean, default: false },
 })
@@ -20,6 +24,9 @@ const {
   BED_SIZE,
   initViewer,
   loadToolpath,
+  setViewMode,
+  setFilamentColor,
+  updateBuildPlateSize,
   resetCamera,
   setLayer,
   play,
@@ -28,6 +35,7 @@ const {
   cleanup,
   handleResize,
   isLoaded,
+  viewMode,
   layerCount,
   currentLayer,
   currentZ,
@@ -79,7 +87,9 @@ function startWorker(payload) {
     worker = null
   }
 
-  worker.postMessage({ ...payload, bedCenter: [BED_SIZE / 2, BED_SIZE / 2] })
+  const bedX = Number(props.buildVolume?.x) || BED_SIZE
+  const bedY = Number(props.buildVolume?.y) || BED_SIZE
+  worker.postMessage({ ...payload, bedCenter: [bedX / 2, bedY / 2] })
 }
 
 function loadJob(id) {
@@ -115,9 +125,29 @@ function togglePlay() {
 }
 
 onMounted(() => {
-  if (canvasContainer.value) initViewer(canvasContainer.value)
+  if (canvasContainer.value) {
+    initViewer(canvasContainer.value, {
+      bedSizeX: props.buildVolume?.x,
+      bedSizeY: props.buildVolume?.y,
+    })
+  }
+  if (props.filamentColor) setFilamentColor(props.filamentColor)
   if (props.jobId) loadJob(props.jobId)
 })
+
+watch(
+  () => props.filamentColor,
+  (hex) => setFilamentColor(hex || ''),
+  { immediate: true }
+)
+
+watch(
+  () => props.buildVolume,
+  (vol) => {
+    if (vol) updateBuildPlateSize(vol)
+  },
+  { deep: true }
+)
 
 onUnmounted(() => {
   worker?.terminate()
@@ -132,29 +162,53 @@ onUnmounted(() => {
     <!-- Three.js Canvas Container -->
     <div ref="canvasContainer" class="w-full h-full min-h-[340px] md:min-h-[420px]"></div>
 
-    <!-- ── Loaded: Feature Legend (Top-Left) ────── -->
+    <!-- ── Loaded: Mode Switcher & Feature Legend (Top-Left) ────── -->
     <div
       v-if="isLoaded"
-      class="absolute top-3.5 left-3.5 z-10 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-3 py-2.5 shadow-xs max-h-[calc(100%-7.5rem)] overflow-y-auto"
+      class="absolute top-3.5 left-3.5 z-10 bg-cream/92 backdrop-blur-xs border border-clay rounded-lg px-3 py-2.5 shadow-xs max-h-[calc(100%-7.5rem)] overflow-y-auto space-y-2.5"
     >
-      <div class="text-[10px] tracking-[0.15em] uppercase text-warm-gray mb-1.5">路徑類型 FEATURES</div>
-      <ul class="space-y-0.5">
-        <li v-for="f in features" :key="f.name">
-          <button
-            type="button"
-            @click="toggleFeature(f.name)"
-            class="w-full flex items-center gap-2 text-xs py-0.5 transition-opacity duration-200"
-            :class="f.visible ? 'text-charcoal' : 'text-light-gray opacity-50'"
-            :title="f.visible ? '點擊隱藏' : '點擊顯示'"
-          >
-            <span
-              class="w-2.5 h-2.5 rounded-sm shrink-0 border border-charcoal/10"
-              :style="{ backgroundColor: f.visible ? f.color : 'transparent' }"
-            ></span>
-            <span class="tracking-wide">{{ f.label }}</span>
-          </button>
-        </li>
-      </ul>
+      <!-- 0ms 即時切換：路徑類型 vs 成品質感 -->
+      <div class="inline-flex rounded-md bg-linen/80 border border-clay/80 p-0.5 text-[11px] w-full">
+        <button
+          type="button"
+          @click="setViewMode('feature')"
+          class="flex-1 px-2 py-0.5 rounded transition-colors cursor-pointer whitespace-nowrap"
+          :class="viewMode === 'feature' ? 'bg-cream text-charcoal font-medium shadow-2xs' : 'text-warm-gray hover:text-charcoal'"
+        >
+          路徑類型
+        </button>
+        <button
+          type="button"
+          @click="setViewMode('realistic')"
+          class="flex-1 px-2 py-0.5 rounded transition-colors cursor-pointer whitespace-nowrap"
+          :class="viewMode === 'realistic' ? 'bg-cream text-charcoal font-medium shadow-2xs' : 'text-warm-gray hover:text-charcoal'"
+        >
+          成品質感
+        </button>
+      </div>
+
+      <div>
+        <div class="text-[10px] tracking-[0.15em] uppercase text-warm-gray mb-1.5">
+          {{ viewMode === 'realistic' ? '顯示結構 LAYERS' : '路徑類型 FEATURES' }}
+        </div>
+        <ul class="space-y-0.5">
+          <li v-for="f in features" :key="f.name">
+            <button
+              type="button"
+              @click="toggleFeature(f.name)"
+              class="w-full flex items-center gap-2 text-xs py-0.5 transition-opacity duration-200 cursor-pointer"
+              :class="f.visible ? 'text-charcoal' : 'text-light-gray opacity-50'"
+              :title="f.visible ? '點擊隱藏' : '點擊顯示'"
+            >
+              <span
+                class="w-2.5 h-2.5 rounded-sm shrink-0 border border-charcoal/10"
+                :style="{ backgroundColor: f.visible ? f.color : 'transparent' }"
+              ></span>
+              <span class="tracking-wide">{{ f.label }}</span>
+            </button>
+          </li>
+        </ul>
+      </div>
     </div>
 
     <!-- ── Loaded: Layer Slider (Right, between Top-Right orientation dropdown and Bottom-Right scale card) ── -->
