@@ -7,13 +7,68 @@ import './style.css'
 const routes = [
   {
     path: '/',
+    name: 'landing',
+    component: () => import('./views/LandingView.vue'),
+    meta: {
+      title: 'CloudPrint — 3D 列印自動報價開店 SaaS 平台',
+      description:
+        '三分鐘把你的 3D 印表機變成自動報價接單店。支援免費幾何演算法估價、OrcaSlicer 雲端精準切片與 G-code 預覽、以及安全免開 Port 的機台直連驅動。',
+      robots: 'index, follow',
+    },
+  },
+  {
+    path: '/studio-demo',
     name: 'home',
     component: () => import('./views/HomeView.vue'),
     meta: {
-      title: 'CloudPrint — 台灣 3D 列印代印｜STL/3MF 即時切片報價・7-11 取貨',
-      description:
-        'CloudPrint 日常美學工藝品 3D 列印代印服務。免加 LINE 問價，上傳 STL/3MF 或貼上 Printables 網址自動切片即時報價，支援 3D 路徑預覽、即時影像監控與 7-11 超商取貨。',
+      title: 'CloudPrint — 3D 列印即時切片預覽示範',
+      description: '體驗線上 STL/3MF 3D 預覽、縮放擺放與自動切片報價。',
       robots: 'index, follow',
+    },
+  },
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('./views/AuthView.vue'),
+    meta: {
+      title: '店家登入｜CloudPrint SaaS',
+      robots: 'noindex, nofollow',
+    },
+  },
+  {
+    path: '/register',
+    name: 'register',
+    component: () => import('./views/AuthView.vue'),
+    meta: {
+      title: '免費註冊開店｜CloudPrint SaaS',
+      robots: 'index, follow',
+    },
+  },
+  {
+    path: '/dashboard',
+    name: 'dashboard',
+    component: () => import('./views/DashboardView.vue'),
+    meta: {
+      title: '商店管理後台｜CloudPrint SaaS',
+      robots: 'noindex, nofollow, noarchive',
+    },
+  },
+  {
+    path: '/s/:slug',
+    name: 'shop',
+    component: () => import('./views/ShopView.vue'),
+    meta: {
+      title: '3D 列印線上報價賣場｜CloudPrint',
+      robots: 'index, follow',
+    },
+  },
+  {
+    path: '/s/:slug/order/:orderNumber',
+    name: 'shop-order',
+    component: () => import('./views/ShopOrderView.vue'),
+    meta: {
+      title: '訂單進度查詢｜CloudPrint',
+      robots: 'noindex, nofollow, noarchive',
     },
   },
   {

@@ -2,6 +2,7 @@
 import { useRouter, useRoute } from 'vue-router'
 import { ref, computed, onMounted } from 'vue'
 import { pricingInfo, contactInfo, slicerConfig, loadSiteConfig, formatPricePerMinute } from './composables/useSiteConfig.js'
+import { authState, fetchMe } from './composables/useAuth.js'
 import { useOnboardingGuide } from './composables/useOnboardingGuide.js'
 import GuideModal from './components/GuideModal.vue'
 
@@ -38,6 +39,7 @@ const footerContactItems = computed(() => {
 
 onMounted(() => {
   loadSiteConfig()
+  fetchMe()
 })
 
 function onPricingFocusOut(event) {
@@ -223,6 +225,13 @@ function onPricingFocusOut(event) {
           >
             訂單查詢
           </router-link>
+
+          <router-link
+            :to="authState.authenticated ? '/dashboard' : '/register'"
+            class="px-3 py-1.5 rounded-lg text-xs font-medium bg-terracotta text-cream hover:bg-copper transition-colors"
+          >
+            {{ authState.authenticated ? '我的商店後台' : '免費開店' }}
+          </router-link>
         </nav>
       </div>
     </header>
@@ -264,7 +273,7 @@ function onPricingFocusOut(event) {
         </address>
 
         <p class="tracking-wide shrink-0">
-          © 2026 QuantumIceBall. Crafted with care.
+          © 2026 CloudPrint. Crafted with care.
         </p>
       </div>
     </footer>

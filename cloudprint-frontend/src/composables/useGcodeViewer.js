@@ -136,9 +136,14 @@ export function useGcodeViewer() {
    * Initializes the Three.js scene, camera, renderer and build plate.
    * @param {HTMLElement} containerEl - DOM container element
    */
-  const initViewer = (containerEl) => {
+  const initViewer = (containerEl, options = {}) => {
     if (!containerEl) return
     cleanup()
+
+    const bedSize = Math.max(
+      100,
+      Number(options?.bedSize || Math.max(Number(options?.bedSizeX || 0), Number(options?.bedSizeY || 0)) || BED_SIZE)
+    )
 
     container = containerEl
     const width = containerEl.clientWidth || 400
@@ -166,8 +171,9 @@ export function useGcodeViewer() {
     controls.minDistance = 10
     controls.maxDistance = 800
 
-    // Build plate grid: stone #C4B8A9 center line, clay #E0D5C8 grid
-    gridHelper = new THREE.GridHelper(BED_SIZE, 22, 0xC4B8A9, 0xE0D5C8)
+    // Build plate grid: dynamically sized from active .3mf build_volume (fallback 220mm)
+    const divisions = Math.max(10, Math.round(bedSize / 10))
+    gridHelper = new THREE.GridHelper(bedSize, divisions, 0xC4B8A9, 0xE0D5C8)
     gridHelper.position.y = -0.1
     scene.add(gridHelper)
 
