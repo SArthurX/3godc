@@ -5,6 +5,10 @@ import { useGcodeViewer } from '../composables/useGcodeViewer.js'
 const props = defineProps({
   // 後端切片產物的 job_id；有值時自動載入，不開放使用者自行上傳 G-code
   jobId: { type: String, default: '' },
+  // 選填：自訂 G-code 下載端點（多租戶賣場 /api/v1/shops/:slug/jobs/:id/gcode 使用）
+  gcodeUrl: { type: String, default: '' },
+  // 選填：熱床尺寸 { x, y, z }（供動態格線與置中偏移使用）
+  buildVolume: { type: Object, default: null },
   // 當前是否處於可見分頁
   active: { type: Boolean, default: false },
 })
@@ -79,20 +83,30 @@ function startWorker(payload) {
     worker = null
   }
 
-  worker.postMessage({ ...payload, bedCenter: [BED_SIZE / 2, BED_SIZE / 2] })
+  const bedX = Number(props.buildVolume?.x) || BED_SIZE
+  const bedY = Number(props.buildVolume?.y) || BED_SIZE
+  worker.postMessage({ ...payload, bedCenter: [bedX / 2, bedY / 2] })
 }
 
-function loadJob(id) {
+const effectiveGcodeUrl = computed(() => {
+  if (props.gcodeUrl) return props.gcodeUrl
+  if (props.jobId) return `/api/v1/gcode/${encodeURIComponent(props.jobId)}`
+  return ''
+})
+
+function loadFromEffectiveUrl(url) {
   parseError.value = ''
-  if (!id) return
-  startWorker({ url: `/api/v1/gcode/${encodeURIComponent(id)}` })
+  if (!url) return
+  startWorker({ url })
 }
 
 defineExpose({
   resetCamera,
 })
 
-watch(() => props.jobId, (id) => { if (id) loadJob(id) })
+watch(effectiveGcodeUrl, (url) => {
+  if (url) loadFromEffectiveUrl(url)
+})
 
 watch(
   () => props.active,
@@ -115,8 +129,13 @@ function togglePlay() {
 }
 
 onMounted(() => {
-  if (canvasContainer.value) initViewer(canvasContainer.value)
-  if (props.jobId) loadJob(props.jobId)
+  if (canvasContainer.value) {
+    initViewer(canvasContainer.value, {
+      bedSizeX: props.buildVolume?.x,
+      bedSizeY: props.buildVolume?.y,
+    })
+  }
+  if (effectiveGcodeUrl.value) loadFromEffectiveUrl(effectiveGcodeUrl.value)
 })
 
 onUnmounted(() => {

@@ -31,6 +31,11 @@ const props = defineProps({
     type: Object,
     default: null,
   },
+  // 選填：線材預覽色碼（多租戶賣場切換材質時即時同步模型顏色）
+  filamentColor: {
+    type: String,
+    default: '',
+  },
 })
 const emit = defineEmits(['dimensions'])
 
@@ -59,6 +64,8 @@ const {
   initViewer,
   loadStls,
   setScale,
+  setColor,
+  updateBuildPlate,
   setSlicing,
   handleResize,
   dimensions,
@@ -115,11 +122,28 @@ async function loadFilesContent(fileList) {
 onMounted(() => {
   if (canvasContainer.value) {
     initViewer(canvasContainer.value)
+    if (props.filamentColor) {
+      setColor(props.filamentColor)
+    }
     if (effectiveFiles.value.length > 0) {
       loadFilesContent(effectiveFiles.value)
     }
   }
 })
+
+watch(
+  () => props.filamentColor,
+  (val) => setColor(val || ''),
+  { immediate: true }
+)
+
+watch(
+  () => props.buildVolume,
+  (vol) => {
+    if (vol) updateBuildPlate(vol)
+  },
+  { deep: true }
+)
 
 watch(
   () => props.active,

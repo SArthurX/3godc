@@ -1,6 +1,8 @@
 <script setup>
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import StlPreview from '../components/StlPreview.vue'
+import GcodePreview from '../components/GcodePreview.vue'
 import { formatPricePerMinute } from '../composables/useSiteConfig.js'
 import { rememberOrderToken, submitGatewayPostForm } from '../utils/paymentForm.js'
 
@@ -13,10 +15,20 @@ const shop = ref(null)
 
 const selectedProfileId = ref('')
 const selectedFiles = ref([])
+const isDragging = ref(false)
+const fileInputRef = ref(null)
 const scale = ref(100)
 const strength = ref('standard')
 const orientation = ref('original')
 const enableSupport = ref(true)
+
+// 3D Preview state
+const previewTab = ref('model') // 'model' | 'gcode'
+const userPickedTab = ref(false)
+const gcodeReady = ref(false)
+const gcodeError = ref('')
+const stlPreviewRef = ref(null)
+const gcodePreviewRef = ref(null)
 
 const quoting = ref(false)
 const quoteError = ref('')
@@ -48,6 +60,25 @@ const selectedProfile = computed(() => {
   return list.find((p) => p.id === selectedProfileId.value) || list[0] || null
 })
 
+const activeBuildVolume = computed(
+  () => quoteResult.value?.build_volume || selectedProfile.value?.build_volume || { x: 220, y: 220, z: 240 }
+)
+
+const activeFilamentColor = computed(() => selectedProfile.value?.filament_color || '#D4C5B3')
+
+const isOrcaShop = computed(() => shop.value?.capabilities?.quote_engine === 'orca')
+const supportsGcodePreview = computed(() => Boolean(shop.value?.capabilities?.gcode_preview))
+
+const stlFiles = computed(() =>
+  selectedFiles.value.filter((f) => String(f?.name || '').toLowerCase().endsWith('.stl'))
+)
+
+const hasOnly3mf = computed(() => selectedFiles.value.length > 0 && stlFiles.value.length === 0)
+
+const activeGcodeUrl = computed(() =>
+  quoteResult.value?.gcode_available && quoteResult.value?.gcode_url ? quoteResult.value.gcode_url : ''
+)
+
 const currencyPrefix = computed(() => {
   const c = shop.value?.currency || 'TWD'
   if (c === 'TWD') return 'NT$'
@@ -68,6 +99,10 @@ async function loadShopConfig() {
   shopError.value = ''
   quoteResult.value = null
   showCheckout.value = false
+  gcodeReady.value = false
+  gcodeError.value = ''
+  previewTab.value = 'model'
+  userPickedTab.value = false
   try {
     const resp = await fetch(`/api/v1/shops/${encodeURIComponent(slug.value)}/config`)
     const data = await resp.json().catch(() => ({}))
@@ -88,17 +123,79 @@ async function loadShopConfig() {
   }
 }
 
-function onFileChange(event) {
-  const files = Array.from(event.target?.files || [])
-  if (!files.length) return
-  selectedFiles.value = files
+function acceptFiles(fileList) {
+  const valid = Array.from(fileList || []).filter((f) => {
+    const lower = String(f?.name || '').toLowerCase()
+    return lower.endsWith('.stl') || lower.endsWith('.3mf')
+  })
+  if (!valid.length) {
+    quoteError.value = '僅支援上傳 .stl 或 .3mf 3D 模型檔案。'
+    return
+  }
+  selectedFiles.value = valid
+  previewTab.value = 'model'
+  userPickedTab.value = false
+  gcodeReady.value = false
+  gcodeError.value = ''
   runQuote()
+}
+
+function onFileChange(event) {
+  acceptFiles(event.target?.files)
+  if (event.target) event.target.value = ''
+}
+
+function onDropFiles(event) {
+  isDragging.value = false
+  acceptFiles(event.dataTransfer?.files)
+}
+
+function clearWorkspace() {
+  selectedFiles.value = []
+  quoteResult.value = null
+  quoteError.value = ''
+  gcodeReady.value = false
+  gcodeError.value = ''
+  previewTab.value = 'model'
+  userPickedTab.value = false
+  showCheckout.value = false
+  scale.value = 100
+}
+
+function selectPreviewTab(tab) {
+  if (tab === 'gcode' && !gcodeReady.value) return
+  previewTab.value = tab
+  userPickedTab.value = true
+}
+
+function onGcodeLoaded() {
+  gcodeReady.value = true
+  gcodeError.value = ''
+  if (!userPickedTab.value) {
+    previewTab.value = 'gcode'
+  }
+}
+
+function onGcodeError(msg) {
+  gcodeReady.value = false
+  gcodeError.value = msg || '無法載入 G-code 路徑預覽'
+  previewTab.value = 'model'
+}
+
+function resetActiveCamera() {
+  if (previewTab.value === 'gcode') {
+    gcodePreviewRef.value?.resetCamera?.()
+  } else {
+    stlPreviewRef.value?.resetCamera?.()
+  }
 }
 
 async function runQuote() {
   if (!selectedFiles.value.length || !shop.value) return
   quoting.value = true
   quoteError.value = ''
+  gcodeReady.value = false
+  gcodeError.value = ''
   try {
     const fd = new FormData()
     for (const f of selectedFiles.value) {
@@ -123,6 +220,9 @@ async function runQuote() {
       return
     }
     quoteResult.value = data
+    if (!data.gcode_available) {
+      previewTab.value = 'model'
+    }
   } catch (err) {
     quoteError.value = `連線估價失敗：${err?.message || '網路異常'}`
   } finally {
@@ -199,7 +299,7 @@ onMounted(() => loadShopConfig())
 </script>
 
 <template>
-  <div class="max-w-5xl mx-auto px-6 py-10 space-y-8">
+  <div class="max-w-6xl mx-auto px-6 py-10 space-y-8">
     <div v-if="shopLoading" class="py-20 text-center text-xs text-warm-gray">
       正在載入商店設定與材質目錄…
     </div>
@@ -220,12 +320,12 @@ onMounted(() => loadShopConfig())
             <span
               class="px-2 py-0.5 rounded-full text-[10px] border"
               :class="
-                shop.capabilities?.quote_engine === 'orca'
+                isOrcaShop
                   ? 'bg-sage/15 text-sage border-sage/40'
                   : 'bg-cream text-warm-gray border-clay'
               "
             >
-              {{ shop.capabilities?.quote_engine === 'orca' ? 'OrcaSlicer 精準切片' : '演算法極速估價' }}
+              {{ isOrcaShop ? 'OrcaSlicer 精準切片 · 3D 路徑預覽' : '演算法極速估價' }}
             </span>
           </div>
           <h1 class="font-heading text-3xl text-charcoal font-medium">{{ shop.name }}</h1>
@@ -253,11 +353,14 @@ onMounted(() => loadShopConfig())
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <!-- Left: Upload + Material & Strength Controls -->
+        <!-- Left: 3D Preview + Upload + Material & Strength Controls -->
         <div class="lg:col-span-7 space-y-6">
-          <!-- 1. 選擇材質 -->
+          <!-- 1. 選擇材質（點擊即時改變 3D 模型線材顏色與熱床範圍） -->
           <div class="bg-linen border border-clay rounded-xl p-5 space-y-3">
-            <h2 class="font-heading text-base text-charcoal font-medium">1. 選擇列印材質與規格</h2>
+            <div class="flex items-center justify-between">
+              <h2 class="font-heading text-base text-charcoal font-medium">1. 選擇列印材質與規格</h2>
+              <span class="text-[11px] text-light-gray">點擊可即時切換 3D 預覽色澤</span>
+            </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button
                 v-for="p in shop.profiles"
@@ -274,7 +377,7 @@ onMounted(() => loadShopConfig())
                 <div class="flex items-center justify-between gap-2">
                   <span class="inline-flex items-center gap-2 text-xs font-medium text-charcoal">
                     <span
-                      class="w-3 h-3 rounded-full border border-charcoal/20 shrink-0"
+                      class="w-3.5 h-3.5 rounded-full border border-charcoal/20 shrink-0 shadow-inner"
                       :style="{ backgroundColor: p.filament_color || '#D4C5B3' }"
                     ></span>
                     {{ p.display_name }}
@@ -290,50 +393,212 @@ onMounted(() => loadShopConfig())
             </div>
           </div>
 
-          <!-- 2. 上傳 3D 模型 -->
+          <!-- 2. 上傳與互動 3D 預覽舞台 -->
           <div class="bg-linen border border-clay rounded-xl p-5 space-y-4">
-            <h2 class="font-heading text-base text-charcoal font-medium">2. 上傳 STL / 3MF 模型並調整參數</h2>
-            <label class="block border-2 border-dashed border-clay hover:border-terracotta rounded-xl p-6 text-center bg-cream/60 cursor-pointer transition-colors">
-              <input type="file" accept=".stl,.3mf" multiple class="hidden" @change="onFileChange" />
-              <p class="text-sm text-charcoal font-medium">
-                {{ selectedFiles.length ? `已選擇 ${selectedFiles.length} 個檔案：${selectedFiles.map(f => f.name).join(', ')}` : '點擊選擇 .stl 或 .3mf 模型檔案（上限 50MB）' }}
-              </p>
-              <p class="text-[11px] text-warm-gray mt-1">上傳後立即自動估算重量、列印工時與報價</p>
-            </label>
-
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-              <label class="space-y-1">
-                <span class="text-warm-gray">縮放比例 ({{ scale }}%)</span>
-                <input
-                  v-model.number="scale"
-                  type="range"
-                  min="10"
-                  max="200"
-                  step="5"
-                  @change="runQuote"
-                  class="w-full accent-terracotta"
-                />
-              </label>
-
-              <label class="space-y-1">
-                <span class="text-warm-gray">結構強度</span>
-                <select
-                  v-model="strength"
-                  @change="runQuote"
-                  class="w-full border border-clay rounded px-2.5 py-1.5 bg-cream text-charcoal"
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="font-heading text-base text-charcoal font-medium">2. 模型 3D 預覽與參數設定</h2>
+              <div v-if="selectedFiles.length" class="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  @click="fileInputRef?.click()"
+                  class="px-2.5 py-1 rounded border border-clay bg-cream hover:border-terracotta text-charcoal cursor-pointer"
                 >
-                  <option value="standard">日常擺飾 (標準)</option>
-                  <option value="durable">加強耐用 (3層牆/25%)</option>
-                  <option value="strong">高強度 (4層牆/40%)</option>
-                </select>
-              </label>
+                  更換檔案
+                </button>
+                <button
+                  type="button"
+                  @click="clearWorkspace"
+                  class="px-2.5 py-1 rounded border border-clay/70 text-warm-gray hover:text-rose cursor-pointer"
+                >
+                  清空
+                </button>
+              </div>
+            </div>
 
-              <label class="space-y-1 flex flex-col justify-center pt-3">
-                <span class="inline-flex items-center gap-2 text-charcoal cursor-pointer">
-                  <input v-model="enableSupport" type="checkbox" @change="runQuote" class="accent-terracotta" />
-                  啟用懸空支撐估算
-                </span>
-              </label>
+            <input
+              ref="fileInputRef"
+              type="file"
+              accept=".stl,.3mf"
+              multiple
+              class="hidden"
+              @change="onFileChange"
+            />
+
+            <!-- Empty Dropzone -->
+            <div
+              v-if="!selectedFiles.length"
+              @click="fileInputRef?.click()"
+              @dragover.prevent="isDragging = true"
+              @dragleave.prevent="isDragging = false"
+              @drop.prevent="onDropFiles"
+              class="border-2 border-dashed rounded-xl p-10 text-center cursor-pointer transition-colors space-y-2"
+              :class="
+                isDragging
+                  ? 'border-terracotta bg-terracotta/5'
+                  : 'border-clay hover:border-terracotta bg-cream/60'
+              "
+            >
+              <div class="w-10 h-10 mx-auto rounded-full bg-linen border border-clay flex items-center justify-center text-terracotta">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="M12 16V4m0 0l-4 4m4-4l4 4M4 17v1a2 2 0 002 2h12a2 2 0 002-2v-1" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </div>
+              <p class="text-sm text-charcoal font-medium">
+                拖曳或點擊上傳 .stl / .3mf 模型檔案（上限 50MB）
+              </p>
+              <p class="text-[11px] text-warm-gray">
+                立即開啟互動式 3D 預覽、即時調整縮放比例並自動估算重量與工時
+              </p>
+            </div>
+
+            <!-- Active 3D Viewport Stage -->
+            <div v-else class="space-y-3">
+              <!-- Preview Tab Bar -->
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="inline-flex rounded-lg bg-cream border border-clay p-0.5 text-xs">
+                  <button
+                    type="button"
+                    @click="selectPreviewTab('model')"
+                    class="px-3 py-1.5 rounded-md transition-colors cursor-pointer"
+                    :class="previewTab === 'model' ? 'bg-charcoal text-cream font-medium' : 'text-warm-gray hover:text-charcoal'"
+                  >
+                    3D 模型預覽
+                  </button>
+                  <button
+                    v-if="supportsGcodePreview"
+                    type="button"
+                    :disabled="!gcodeReady"
+                    @click="selectPreviewTab('gcode')"
+                    class="px-3 py-1.5 rounded-md transition-colors inline-flex items-center gap-1.5"
+                    :class="
+                      previewTab === 'gcode'
+                        ? 'bg-charcoal text-cream font-medium'
+                        : gcodeReady
+                          ? 'text-warm-gray hover:text-charcoal cursor-pointer'
+                          : 'text-light-gray cursor-not-allowed'
+                    "
+                  >
+                    <span>3D 切片路徑</span>
+                    <span v-if="quoting || (activeGcodeUrl && !gcodeReady && !gcodeError)" class="text-[10px] text-terracotta animate-pulse">
+                      載入中…
+                    </span>
+                    <span v-else-if="gcodeReady" class="w-1.5 h-1.5 rounded-full bg-sage"></span>
+                  </button>
+                  <span
+                    v-else
+                    title="店家升級 Pro 方案後即開放真實 OrcaSlicer 切片與 3D 逐層路徑預覽"
+                    class="px-3 py-1.5 rounded-md text-[11px] text-light-gray inline-flex items-center gap-1 select-none"
+                  >
+                    🔒 3D 切片路徑（Pro）
+                  </span>
+                </div>
+
+                <div class="flex items-center gap-2 text-[11px] text-warm-gray">
+                  <span class="truncate max-w-[180px]" :title="selectedFiles.map(f => f.name).join(', ')">
+                    {{ selectedFiles.length === 1 ? selectedFiles[0].name : `${selectedFiles.length} 件模型` }}
+                  </span>
+                  <button
+                    type="button"
+                    @click="resetActiveCamera"
+                    class="px-2 py-1 rounded border border-clay bg-cream hover:border-terracotta text-charcoal cursor-pointer"
+                  >
+                    重設視角
+                  </button>
+                </div>
+              </div>
+
+              <!-- 3D Viewers Container (v-show keeps WebGL contexts alive smoothly across tab switches) -->
+              <div class="relative">
+                <div v-show="previewTab === 'model'">
+                  <StlPreview
+                    v-if="stlFiles.length > 0"
+                    ref="stlPreviewRef"
+                    :files="stlFiles"
+                    :scale="scale"
+                    :active="previewTab === 'model'"
+                    :slicing="quoting"
+                    :build-volume="activeBuildVolume"
+                    :filament-color="activeFilamentColor"
+                  />
+                  <div
+                    v-else-if="hasOnly3mf"
+                    class="min-h-[260px] rounded-lg border border-clay bg-cream/70 flex flex-col items-center justify-center p-6 text-center space-y-2"
+                  >
+                    <p class="text-sm font-medium text-charcoal">已載入 .3mf 模型專案檔</p>
+                    <p class="text-xs text-warm-gray max-w-sm">
+                      瀏覽器 3D 模型檢視目前支援 .stl 網格即時預覽；您的 .3mf 檔案已完整送交後端精準估價
+                      <template v-if="supportsGcodePreview">，切片完成後可切換至「3D 切片路徑」檢視逐層預覽</template>。
+                    </p>
+                  </div>
+                </div>
+
+                <div v-if="supportsGcodePreview && activeGcodeUrl" v-show="previewTab === 'gcode'">
+                  <GcodePreview
+                    ref="gcodePreviewRef"
+                    :gcode-url="activeGcodeUrl"
+                    :build-volume="activeBuildVolume"
+                    :active="previewTab === 'gcode'"
+                    @loaded="onGcodeLoaded"
+                    @error="onGcodeError"
+                  />
+                </div>
+              </div>
+
+              <p v-if="gcodeError && supportsGcodePreview" class="text-[11px] text-warm-gray">
+                提示：{{ gcodeError }}（仍可正常檢視 3D 模型與報價下單）
+              </p>
+
+              <!-- Live Parameter Controls -->
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1">
+                <label class="space-y-1">
+                  <div class="flex items-center justify-between text-warm-gray">
+                    <span>縮放比例</span>
+                    <span class="font-mono text-charcoal font-medium">{{ scale }}%</span>
+                  </div>
+                  <input
+                    v-model.number="scale"
+                    type="range"
+                    min="10"
+                    max="200"
+                    step="5"
+                    @change="runQuote"
+                    class="w-full accent-terracotta cursor-pointer"
+                  />
+                </label>
+
+                <label class="space-y-1">
+                  <span class="text-warm-gray block">結構強度</span>
+                  <select
+                    v-model="strength"
+                    @change="runQuote"
+                    class="w-full border border-clay rounded px-2.5 py-1.5 bg-cream text-charcoal"
+                  >
+                    <option value="standard">日常擺飾 (標準)</option>
+                    <option value="durable">加強耐用 (3層牆/25%)</option>
+                    <option value="strong">高強度 (4層牆/40%)</option>
+                  </select>
+                </label>
+
+                <label v-if="isOrcaShop" class="space-y-1">
+                  <span class="text-warm-gray block">擺放方向</span>
+                  <select
+                    v-model="orientation"
+                    @change="runQuote"
+                    class="w-full border border-clay rounded px-2.5 py-1.5 bg-cream text-charcoal"
+                  >
+                    <option value="original">原始設計方向</option>
+                    <option value="ground_largest">最大底面貼床</option>
+                    <option value="algorithm_best">演算法最佳省支撐</option>
+                  </select>
+                </label>
+
+                <label v-else class="space-y-1 flex flex-col justify-center pt-3">
+                  <span class="inline-flex items-center gap-2 text-charcoal cursor-pointer">
+                    <input v-model="enableSupport" type="checkbox" @change="runQuote" class="accent-terracotta" />
+                    啟用懸空支撐估算
+                  </span>
+                </label>
+              </div>
             </div>
 
             <p v-if="quoteError" class="text-xs text-rose bg-rose/10 border border-rose/30 rounded px-3 py-2">
@@ -427,7 +692,13 @@ onMounted(() => loadShopConfig())
             <div class="space-y-2.5">
               <div class="flex justify-between">
                 <span class="text-warm-gray">材質規格</span>
-                <span class="text-charcoal font-medium">{{ quoteResult.profile_name }}</span>
+                <span class="text-charcoal font-medium inline-flex items-center gap-1.5">
+                  <span
+                    class="w-2.5 h-2.5 rounded-full border border-charcoal/20"
+                    :style="{ backgroundColor: activeFilamentColor }"
+                  ></span>
+                  {{ quoteResult.profile_name }}
+                </span>
               </div>
               <div class="flex justify-between">
                 <span class="text-warm-gray">預估重量</span>
@@ -466,15 +737,32 @@ onMounted(() => loadShopConfig())
 
             <div
               v-if="quoteResult.gcode_available && quoteResult.gcode_url"
-              class="rounded-lg bg-sage/10 border border-sage/30 p-3 flex items-center justify-between"
+              class="rounded-lg bg-sage/10 border border-sage/30 p-3 flex items-center justify-between gap-2"
             >
-              <span class="text-sage font-medium">✓ 已生成真實 G-code 切片路徑</span>
-              <a :href="quoteResult.gcode_url" target="_blank" class="underline text-charcoal">
-                檢視 G-code
-              </a>
+              <span class="text-sage font-medium">✓ 已生成真實 G-code 逐層路徑</span>
+              <div class="flex items-center gap-2 shrink-0">
+                <button
+                  v-if="gcodeReady && previewTab !== 'gcode'"
+                  type="button"
+                  @click="selectPreviewTab('gcode')"
+                  class="px-2 py-0.5 rounded bg-sage text-cream text-[11px] cursor-pointer"
+                >
+                  看 3D 路徑
+                </button>
+                <a :href="quoteResult.gcode_url" target="_blank" class="underline text-charcoal text-[11px]">
+                  下載
+                </a>
+              </div>
             </div>
             <div v-else class="rounded-lg bg-cream border border-clay/70 p-2.5 text-[11px] text-warm-gray">
               此商店目前使用免費版幾何算法快速估價（無 G-code 路徑預覽）。
+            </div>
+
+            <div
+              v-if="Array.isArray(quoteResult.warnings) && quoteResult.warnings.length"
+              class="rounded-lg bg-terracotta/10 border border-terracotta/30 p-2.5 text-[11px] text-charcoal space-y-1"
+            >
+              <p v-for="(w, idx) in quoteResult.warnings" :key="idx">⚠️ {{ w }}</p>
             </div>
 
             <button

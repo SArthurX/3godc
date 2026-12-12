@@ -40,6 +40,7 @@ export function useStlViewer(buildVolumeRef = null) {
   let scanGroup = null
   let scanLight = null
   let isSlicingState = false
+  let currentColorHex = 0xD4C4B0
   let scanStartTime = 0
   let animationFrameId = null
   let resizeObserver = null
@@ -239,9 +240,9 @@ export function useStlViewer(buildVolumeRef = null) {
 
     if (parsedItems.length === 0) return
 
-    // Warm clay-like material (#D4C4B0, roughness 0.65, metalness 0.05)
+    // Warm clay-like material (default #D4C4B0, dynamically tintable via setColor)
     const material = new THREE.MeshPhysicalMaterial({
-      color: 0xD4C4B0,
+      color: currentColorHex,
       roughness: 0.65,
       metalness: 0.05,
       clearcoat: 0.08,
@@ -453,6 +454,40 @@ export function useStlViewer(buildVolumeRef = null) {
   }
 
   /**
+   * 即時切換模型線材預覽顏色（例：切換 PLA/PETG 材質設定檔時免重載模型直接變色）。
+   * @param {string|number} colorValue - Hex 色碼（例 '#D4C5B3'）
+   */
+  const setColor = (colorValue) => {
+    const clean = typeof colorValue === 'string' ? colorValue.trim() : colorValue
+    const parsed = clean ? new THREE.Color(clean) : new THREE.Color(0xD4C4B0)
+    currentColorHex = parsed.getHex()
+    if (!currentMesh) return
+    currentMesh.traverse((child) => {
+      if (child.isMesh && child.material && child.material.color) {
+        child.material.color.copy(parsed)
+      }
+    })
+  }
+
+  /**
+   * 切換材質或機台設定檔時動態更新熱床格線跨距。
+   * @param {{ x?: number, y?: number, z?: number } | null} volume
+   */
+  const updateBuildPlate = (volume) => {
+    if (!scene) return
+    const plateSize = Math.max(Number(volume?.x) || 220, Number(volume?.y) || 220)
+    const divisions = Math.max(10, Math.round(plateSize / 10))
+    if (gridHelper) {
+      scene.remove(gridHelper)
+      if (gridHelper.geometry) gridHelper.geometry.dispose()
+      if (gridHelper.material) gridHelper.material.dispose()
+    }
+    gridHelper = new THREE.GridHelper(plateSize, divisions, 0xC4B8A9, 0xE0D5C8)
+    gridHelper.position.y = -0.1
+    scene.add(gridHelper)
+  }
+
+  /**
    * Cleans up scene, meshes, renderer, listeners, and animation loop.
    */
   const cleanup = () => {
@@ -520,6 +555,8 @@ export function useStlViewer(buildVolumeRef = null) {
     baseDimensions,
     handleResize,
     setScale,
+    setColor,
+    updateBuildPlate,
     setSlicing,
     isOversize,
     viewBottom,
