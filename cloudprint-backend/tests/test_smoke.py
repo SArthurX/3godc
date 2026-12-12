@@ -207,6 +207,7 @@ class TestRuntimeConfigStore(unittest.TestCase):
                 {
                     "pricing": {
                         "price_per_gram": 4,
+                        "price_per_hour": 25,
                         "min_print_fee": 100,
                         "cvs_shipping_fee": 60,
                         "free_shipping_threshold": 300,
@@ -220,6 +221,7 @@ class TestRuntimeConfigStore(unittest.TestCase):
             reloaded = RuntimeConfigStore(file_path=cfg_file)
             self.assertEqual(reloaded.get_active_profile_id(), "petg_pro")
             self.assertEqual(reloaded.get_pricing()["price_per_gram"], 4)
+            self.assertEqual(reloaded.get_pricing()["price_per_hour"], 25)
             self.assertEqual(reloaded.get_pricing()["free_shipping_threshold"], 300)
             self.assertNotIn("myship_shipping_fee", reloaded.get_pricing())
             self.assertNotIn("myship_craft_fee", reloaded.get_pricing())
@@ -449,6 +451,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                 {
                     "pricing": {
                         "price_per_gram": 3,
+                        "price_per_hour": 20,
                         "min_print_fee": 80,
                         "cvs_shipping_fee": 60,
                         "free_shipping_threshold": 0,
@@ -505,7 +508,8 @@ class TestECPayCreditFlow(unittest.TestCase):
                 self.assertEqual(checkout_body["status"], "pending_payment")
                 self.assertEqual(checkout_body["provider"], "ecpay")
                 self.assertEqual(checkout_body["pricing"]["shipping_cost"], 60)
-                self.assertEqual(checkout_body["pricing"]["total_price"], 140)
+                # 25g * 3 + 1h * 20 = 95 (> 80 起印費) + 60 運費 = 155
+                self.assertEqual(checkout_body["pricing"]["total_price"], 155)
                 self.assertEqual(checkout_body["form_fields"]["ChoosePayment"], "Credit")
 
                 order_id = checkout_body["order_id"]

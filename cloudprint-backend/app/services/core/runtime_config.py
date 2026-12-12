@@ -138,6 +138,7 @@ class RuntimeConfigStore:
         raw = self._read_raw().get("pricing") or {}
         return {
             "price_per_gram": _clamp_int(raw.get("price_per_gram"), settings.price_per_gram, 1, 500),
+            "price_per_hour": _clamp_int(raw.get("price_per_hour"), settings.price_per_hour, 0, 500),
             "min_print_fee": _clamp_int(raw.get("min_print_fee"), settings.min_print_fee, 0, 5000),
             "cvs_shipping_fee": _clamp_int(
                 raw.get("cvs_shipping_fee", raw.get("shipping_fee")),
@@ -398,6 +399,7 @@ class RuntimeConfigStore:
                 cur_p = self.get_pricing()
                 in_p = patch["pricing"]
                 cur_p["price_per_gram"] = _clamp_int(in_p.get("price_per_gram"), cur_p["price_per_gram"], 1, 500)
+                cur_p["price_per_hour"] = _clamp_int(in_p.get("price_per_hour"), cur_p["price_per_hour"], 0, 500)
                 cur_p["min_print_fee"] = _clamp_int(in_p.get("min_print_fee"), cur_p["min_print_fee"], 0, 5000)
                 cur_p["cvs_shipping_fee"] = _clamp_int(in_p.get("cvs_shipping_fee"), cur_p["cvs_shipping_fee"], 0, 1000)
                 cur_p["free_shipping_threshold"] = _clamp_int(
@@ -484,11 +486,16 @@ class RuntimeConfigStore:
 runtime_config = RuntimeConfigStore()
 
 
-def calculate_order_pricing(weight_g: float, shipping_method: str = "cvs") -> dict[str, Any]:
-    """依執行期計價公式計算材料費、免運資格與 7-11 店到店運費。"""
+def calculate_order_pricing(
+    weight_g: float,
+    shipping_method: str = "cvs",
+    print_time_sec: int = 0,
+) -> dict[str, Any]:
+    """依執行期計價公式計算印製費（耗材＋機台工時）、免運資格與 7-11 店到店運費。"""
     p = runtime_config.get_pricing()
     raw_material = max(0.0, float(weight_g)) * p["price_per_gram"]
-    material_cost = max(p["min_print_fee"], math.ceil(raw_material))
+    raw_time = (max(0.0, float(print_time_sec)) / 3600.0) * p["price_per_hour"]
+    material_cost = max(p["min_print_fee"], math.ceil(raw_material + raw_time))
 
     base_ship = p["cvs_shipping_fee"]
     threshold = p["free_shipping_threshold"]

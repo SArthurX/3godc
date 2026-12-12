@@ -400,7 +400,7 @@ async def slice_estimate(
         )
 
     # ── 5. 計算報價 ──────────────────────────────
-    material_cost, shipping_cost, total_price = calculate_price(result.weight_g)
+    material_cost, shipping_cost, total_price = calculate_price(result.weight_g, result.print_time_sec)
 
     # ── 6. 回傳結果 ──────────────────────────────
     gcode_filename = result.gcode_path.name if result.gcode_path else None

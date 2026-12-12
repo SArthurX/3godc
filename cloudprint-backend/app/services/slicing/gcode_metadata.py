@@ -172,12 +172,12 @@ def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
     return weight_g, print_time_sec
 
 
-def calculate_price(weight_g: float) -> tuple[int, int, int]:
-    """根據克重與執行期計價公式計算超商標準報價。
+def calculate_price(weight_g: float, print_time_sec: int = 0) -> tuple[int, int, int]:
+    """根據克重、預估列印秒數與執行期計價公式計算超商標準報價。
 
     Returns:
         (material_cost, shipping_cost, total_price) 元組，皆為新台幣整數。
     """
-    res = calculate_order_pricing(weight_g, shipping_method="cvs")
+    res = calculate_order_pricing(weight_g, shipping_method="cvs", print_time_sec=print_time_sec)
     return res["material_cost"], res["shipping_cost"], res["subtotal"]
 

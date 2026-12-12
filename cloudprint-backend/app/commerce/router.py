@@ -273,18 +273,20 @@ async def create_checkout(req: UnifiedCheckoutRequest):
 
     # 2. 伺服器端權威計算價格
     weight_g = 50.0
+    print_time_sec = 0
     nozzle_target: float | None = None
     bed_target: float | None = None
     try:
-        weight_g, _ = parse_gcode_metadata(target_path)
+        weight_g, print_time_sec = parse_gcode_metadata(target_path)
     except Exception:
         cached = slicer_service.get_cached(Path(safe_name).stem)
         if cached:
             weight_g = cached.weight_g
+            print_time_sec = cached.print_time_sec
             nozzle_target = cached.nozzle_target
             bed_target = cached.bed_target
 
-    pricing_calc = calculate_order_pricing(weight_g, "cvs")
+    pricing_calc = calculate_order_pricing(weight_g, "cvs", print_time_sec=print_time_sec)
     raw_mat = pricing_calc["material_cost"]
     raw_ship = pricing_calc["shipping_cost"]
     subtotal = pricing_calc["subtotal"]

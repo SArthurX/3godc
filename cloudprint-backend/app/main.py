@@ -229,6 +229,7 @@ async def lifespan(app: FastAPI):
         logger.info(f"   🔧 OrcaSlicer: {settings.orca_slicer_path}")
     logger.info(
         f"   💰 計價: {settings.price_per_gram}元/g, "
+        f"工時{settings.price_per_hour}元/時, "
         f"最低{settings.min_print_fee}元, "
         f"運費{settings.shipping_fee}元"
     )

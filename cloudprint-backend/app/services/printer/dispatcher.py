@@ -220,15 +220,17 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
         )
 
     weight_g = 50.0
+    print_time_sec = 0
     nozzle_target, bed_target = 205.0, 60.0
     try:
-        weight_g, _ = parse_gcode_metadata(target_path)
+        weight_g, print_time_sec = parse_gcode_metadata(target_path)
     except Exception:
         cached = slicer_service.get_cached(Path(safe_name).stem)
         if cached:
             weight_g = cached.weight_g
+            print_time_sec = cached.print_time_sec
 
-    raw_mat, raw_ship, calculated_total = calculate_price(weight_g)
+    raw_mat, raw_ship, calculated_total = calculate_price(weight_g, print_time_sec)
     all_existing = order_store.list_all(limit=None)
 
     discount_amount = 0
