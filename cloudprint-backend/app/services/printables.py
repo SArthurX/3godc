@@ -21,10 +21,12 @@ logger = logging.getLogger(__name__)
 
 GRAPHQL_URL = "https://api.printables.com/graphql/"
 ALLOWED_FILE_HOST = "files.printables.com"
+FILES_BASE = f"https://{ALLOWED_FILE_HOST}/"
 _HEADERS = {"User-Agent": "Mozilla/5.0 CloudPrint/0.1", "Content-Type": "application/json"}
 MEDIA_BASE = "https://media.printables.com/"
 _FRAGMENT_FILE_RE = re.compile(r"^preview\.[a-z0-9_]+\.(\d{1,12})")
 _MODEL_PATH_RE = re.compile(r"^/(?:[a-z]{2}/)?model/(\d{1,12})(?:-[^/]*)?(?:/.*)?$")
+_PREVIEW_SUFFIX_RE = re.compile(r"_preview\.png$", re.IGNORECASE)
 
 _MODEL_QUERY = """
 query ModelFiles($id: ID!) {
@@ -34,16 +36,6 @@ query ModelFiles($id: ID!) {
     license { name }
     user { publicUsername }
     stls { id name fileSize folder filePreviewPath }
-  }
-}
-"""
-
-_LINK_MUTATION = """
-mutation GetLink($id: ID!, $printId: ID!) {
-  getDownloadLink(id: $id, printId: $printId, fileType: stl, source: model_detail) {
-    ok
-    errors { field messages }
-    output { link }
   }
 }
 """
@@ -65,6 +57,7 @@ class PrintablesFile:
     name: str
     size: int
     thumbnail_url: str = ""
+    download_url: str = ""
 
 
 @dataclass
@@ -113,6 +106,15 @@ def _media_url(path: str | None) -> str:
     return f"{MEDIA_BASE}{path.lstrip('/')}" if path else ""
 
 
+def _build_download_url(preview_path: str | None, file_name: str) -> str:
+    """由 filePreviewPath 推導靜態 CDN 下載網址（繞過 getDownloadLink 的 Turnstile）。"""
+    if not preview_path or "." not in file_name or not _PREVIEW_SUFFIX_RE.search(preview_path):
+        return ""
+    ext = file_name.rsplit(".", 1)[-1].lower()
+    cdn_path = _PREVIEW_SUFFIX_RE.sub(f".{ext}", preview_path.lstrip("/"))
+    return f"{FILES_BASE}{cdn_path}"
+
+
 async def _graphql(client: httpx.AsyncClient, query: str, variables: dict) -> dict:
     try:
         resp = await client.post(GRAPHQL_URL, json={"query": query, "variables": variables})
@@ -139,6 +141,7 @@ async def fetch_model(model_id: str) -> PrintablesModel:
             name=f["name"],
             size=int(f.get("fileSize") or 0),
             thumbnail_url=_media_url(f.get("filePreviewPath")),
+            download_url=_build_download_url(f.get("filePreviewPath"), f["name"]),
         )
         for f in (p.get("stls") or [])
         if str(f.get("name", "")).lower().endswith((".stl", ".3mf"))
@@ -169,16 +172,17 @@ async def download_stl(model_id: str, file_id: str) -> tuple[str, bytes, Printab
             413,
         )
 
-    async with httpx.AsyncClient(headers=_HEADERS, timeout=15.0) as client:
-        data = await _graphql(client, _LINK_MUTATION, {"id": file_id, "printId": model_id})
-    result = data.get("getDownloadLink") or {}
-    link = (result.get("output") or {}).get("link")
-    if not result.get("ok") or not link:
+    link = target.download_url
+    if not link:
         raise PrintablesError("DOWNLOAD_DENIED", "Printables 未提供此檔案的下載連結", 502)
 
     parsed = urlparse(link)
-    if parsed.scheme != "https" or (parsed.hostname or "").lower() != ALLOWED_FILE_HOST:
-        logger.error(f"拒絕非預期的下載主機: {parsed.hostname}")
+    if (
+        parsed.scheme != "https"
+        or (parsed.hostname or "").lower() != ALLOWED_FILE_HOST
+        or ".." in parsed.path
+    ):
+        logger.error(f"拒絕非預期的下載主機或路徑: {link}")
         raise PrintablesError("DOWNLOAD_DENIED", "下載連結來源不受信任", 502)
 
     buf = bytearray()
