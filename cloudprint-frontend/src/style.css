@@ -140,3 +140,144 @@
 .stagger-children > *:nth-child(4) { animation-delay: 240ms; }
 .stagger-children > *:nth-child(5) { animation-delay: 320ms; }
 .stagger-children > *:nth-child(6) { animation-delay: 400ms; }
+
+/* ── Custom Ceramic Atelier Range Sliders ─────── */
+.atelier-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.atelier-slider:focus {
+  outline: none;
+}
+
+.atelier-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--slider-fill, var(--color-terracotta)) 0%,
+    var(--slider-fill, var(--color-terracotta)) var(--slider-pct, 0%),
+    var(--color-clay) var(--slider-pct, 0%),
+    var(--color-clay) 100%
+  );
+}
+
+.atelier-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 9999px;
+  background: var(--color-cream);
+  border: 2px solid var(--slider-fill, var(--color-terracotta));
+  box-shadow: 0 1px 4px rgba(44, 40, 37, 0.18);
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.atelier-slider:hover::-webkit-slider-thumb,
+.atelier-slider:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+  border-color: var(--slider-fill, var(--color-copper));
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--slider-fill, var(--color-terracotta)) 22%, transparent);
+}
+
+.atelier-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--slider-fill, var(--color-terracotta)) 32%, transparent);
+}
+
+.atelier-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--color-clay);
+}
+
+.atelier-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--slider-fill, var(--color-terracotta));
+}
+
+.atelier-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--color-cream);
+  border: 2px solid var(--slider-fill, var(--color-terracotta));
+  box-shadow: 0 1px 4px rgba(44, 40, 37, 0.18);
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.atelier-slider:hover::-moz-range-thumb,
+.atelier-slider:active::-moz-range-thumb {
+  transform: scale(1.12);
+  border-color: var(--slider-fill, var(--color-copper));
+}
+
+/* Vertical variant (G-code layer scrubber) */
+.atelier-slider-vertical {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.atelier-slider-vertical:focus {
+  outline: none;
+}
+
+.atelier-slider-vertical::-webkit-slider-runnable-track {
+  width: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to top,
+    var(--color-terracotta) 0%,
+    var(--color-terracotta) var(--slider-pct, 100%),
+    var(--color-clay) var(--slider-pct, 100%),
+    var(--color-clay) 100%
+  );
+}
+
+.atelier-slider-vertical::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-left: -5px;
+  border-radius: 9999px;
+  background: var(--color-cream);
+  border: 2px solid var(--color-terracotta);
+  box-shadow: 0 1px 4px rgba(44, 40, 37, 0.18);
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.atelier-slider-vertical:hover::-webkit-slider-thumb,
+.atelier-slider-vertical:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+  border-color: var(--color-copper);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-terracotta) 22%, transparent);
+}
+
+.atelier-slider-vertical::-moz-range-track {
+  width: 4px;
+  border-radius: 9999px;
+  background: var(--color-clay);
+}
+
+.atelier-slider-vertical::-moz-range-progress {
+  width: 4px;
+  border-radius: 9999px;
+  background: var(--color-terracotta);
+}
+
+.atelier-slider-vertical::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--color-cream);
+  border: 2px solid var(--color-terracotta);
+  box-shadow: 0 1px 4px rgba(44, 40, 37, 0.18);
+}

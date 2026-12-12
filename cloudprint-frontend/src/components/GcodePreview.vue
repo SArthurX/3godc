@@ -227,7 +227,10 @@ onUnmounted(() => {
         :max="layerCount - 1"
         step="1"
         aria-label="顯示到第幾層"
-        class="flex-1 w-4 accent-terracotta cursor-pointer [writing-mode:vertical-lr] [direction:rtl]"
+        class="atelier-slider-vertical flex-1 w-4 [writing-mode:vertical-lr] [direction:rtl]"
+        :style="{
+          '--slider-pct': `${layerCount > 1 ? Math.round((currentLayer / (layerCount - 1)) * 100) : 100}%`,
+        }"
       />
       <div class="text-[10px] text-warm-gray tabular-nums">Z {{ currentZ.toFixed(2) }}</div>
     </div>

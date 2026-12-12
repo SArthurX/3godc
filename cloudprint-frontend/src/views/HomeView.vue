@@ -695,7 +695,11 @@ function onReset() {
                 step="1"
                 @input="onScaleDrag"
                 @change="onScaleInput"
-                class="w-full h-1.5 accent-terracotta cursor-pointer my-1 block"
+                class="atelier-slider w-full h-4 my-0.5 block"
+                :style="{
+                  '--slider-pct': `${Math.max(0, Math.min(100, ((scalePercent - SCALE_MIN) / (SCALE_MAX - SCALE_MIN)) * 100))}%`,
+                  '--slider-fill': scaledOversize ? 'var(--color-rose)' : 'var(--color-terracotta)',
+                }"
                 aria-label="模型縮放比例"
               />
               <div class="mt-1 flex items-center justify-between text-[11px]">
