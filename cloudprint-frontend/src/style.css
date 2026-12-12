@@ -37,35 +37,60 @@
   --font-body: 'Inter', 'Noto Sans JP', system-ui, sans-serif;
 }
 
-/* ── Auto Theme Sync (依瀏覽器深淺色自動切換炭灰工藝主題) ── */
+/* ── Auto & Toggleable Theme (預設跟隨瀏覽器，亦支援手動切換溫潤霧灰深色模式) ── */
 @layer base {
   :root {
     color-scheme: light dark;
   }
 
+  :root[data-theme="light"] {
+    color-scheme: light;
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    /* Background & Surface — Soft Warm Gray Atelier (溫潤霧灰清水模風) */
+    --color-cream: #2F2E2C;
+    --color-oatmeal: #383633;
+    --color-linen: #403E3B;
+
+    /* Borders & Subtle */
+    --color-clay: #55524D;
+    --color-stone: #706C65;
+
+    /* Text */
+    --color-charcoal: #F5F2EC;
+    --color-warm-gray: #CBC5BC;
+    --color-light-gray: #A39D94;
+
+    /* Accent */
+    --color-terracotta: #DDA978;
+    --color-copper: #CB9564;
+
+    /* Status */
+    --color-sage: #A4C4A0;
+    --color-rose: #DE9A9A;
+  }
+
   @media (prefers-color-scheme: dark) {
-    :root {
-      /* Background & Surface — Warm Charcoal Atelier (炭灰職人窯燒風) */
-      --color-cream: #1E1C1A;
-      --color-oatmeal: #262320;
-      --color-linen: #2E2A27;
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --color-cream: #2F2E2C;
+      --color-oatmeal: #383633;
+      --color-linen: #403E3B;
 
-      /* Borders & Subtle */
-      --color-clay: #433D38;
-      --color-stone: #5E564E;
+      --color-clay: #55524D;
+      --color-stone: #706C65;
 
-      /* Text */
-      --color-charcoal: #F2EDE6;
-      --color-warm-gray: #BDB4A8;
-      --color-light-gray: #91887C;
+      --color-charcoal: #F5F2EC;
+      --color-warm-gray: #CBC5BC;
+      --color-light-gray: #A39D94;
 
-      /* Accent */
-      --color-terracotta: #D6A474;
-      --color-copper: #C48F5C;
+      --color-terracotta: #DDA978;
+      --color-copper: #CB9564;
 
-      /* Status */
-      --color-sage: #9AB897;
-      --color-rose: #D48E8E;
+      --color-sage: #A4C4A0;
+      --color-rose: #DE9A9A;
     }
   }
 }

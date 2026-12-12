@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
+import { getEffectiveIsDark } from './useTheme.js'
 
 /**
  * Three.js G-code Toolpath Viewer Composable
@@ -69,11 +70,7 @@ export function useGcodeViewer() {
   let container = null
 
   const getGridColors = () => {
-    const isDark =
-      typeof window !== 'undefined' &&
-      window.matchMedia &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches
-    return isDark ? [0x5E564E, 0x3A342F] : [0xC4B8A9, 0xE0D5C8]
+    return getEffectiveIsDark() ? [0x706C65, 0x4B4843] : [0xC4B8A9, 0xE0D5C8]
   }
 
   const rebuildGridHelper = () => {
@@ -204,6 +201,7 @@ export function useGcodeViewer() {
     resizeObserver = new ResizeObserver(() => handleResize())
     resizeObserver.observe(containerEl)
     window.addEventListener('resize', handleResize)
+    window.addEventListener('cloudprint-theme-change', handleThemeChange)
     if (typeof window !== 'undefined' && window.matchMedia) {
       colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
       colorSchemeQuery.addEventListener?.('change', handleThemeChange)
@@ -381,6 +379,7 @@ export function useGcodeViewer() {
       resizeObserver = null
     }
     window.removeEventListener('resize', handleResize)
+    window.removeEventListener('cloudprint-theme-change', handleThemeChange)
     if (colorSchemeQuery) {
       colorSchemeQuery.removeEventListener?.('change', handleThemeChange)
       colorSchemeQuery = null

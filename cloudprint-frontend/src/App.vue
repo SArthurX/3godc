@@ -3,6 +3,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { ref, computed, onMounted } from 'vue'
 import { pricingInfo, contactInfo, slicerConfig, loadSiteConfig, formatPricePerMinute } from './composables/useSiteConfig.js'
 import { useOnboardingGuide } from './composables/useOnboardingGuide.js'
+import { isDarkTheme, initTheme, toggleTheme } from './composables/useTheme.js'
 import BrandLogo from './components/BrandLogo.vue'
 import GuideModal from './components/GuideModal.vue'
 
@@ -38,6 +39,7 @@ const footerContactItems = computed(() => {
 })
 
 onMounted(() => {
+  initTheme()
   loadSiteConfig()
 })
 
@@ -222,6 +224,45 @@ function onPricingFocusOut(event) {
           >
             訂單查詢
           </router-link>
+
+          <!-- 主題切換（預設跟隨瀏覽器，點擊手動切換米白／霧灰） -->
+          <button
+            type="button"
+            @click="toggleTheme"
+            :aria-label="isDarkTheme ? '切換至淺米白主題' : '切換至深灰主題'"
+            :title="isDarkTheme ? '切換至淺米白主題' : '切換至深灰主題'"
+            class="w-8 h-8 rounded-full border border-clay/80 bg-oatmeal/60 hover:border-terracotta text-warm-gray hover:text-charcoal flex items-center justify-center transition-colors duration-300 cursor-pointer shrink-0"
+          >
+            <!-- Sun icon (currently dark -> switch to light) -->
+            <svg
+              v-if="isDarkTheme"
+              aria-hidden="true"
+              class="w-4 h-4 text-terracotta"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+            <!-- Moon icon (currently light -> switch to dark gray) -->
+            <svg
+              v-else
+              aria-hidden="true"
+              class="w-4 h-4"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          </button>
         </nav>
       </div>
     </header>

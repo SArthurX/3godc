@@ -2,6 +2,7 @@ import { ref, computed } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { STLLoader } from 'three/addons/loaders/STLLoader.js'
+import { getEffectiveIsDark } from './useTheme.js'
 
 /**
  * Three.js STL Viewer Composable
@@ -47,11 +48,7 @@ export function useStlViewer(buildVolumeRef = null) {
   let container = null
 
   const getGridColors = () => {
-    const isDark =
-      typeof window !== 'undefined' &&
-      window.matchMedia &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches
-    return isDark ? [0x5E564E, 0x3A342F] : [0xC4B8A9, 0xE0D5C8]
+    return getEffectiveIsDark() ? [0x706C65, 0x4B4843] : [0xC4B8A9, 0xE0D5C8]
   }
 
   const rebuildGridHelper = () => {
@@ -198,6 +195,7 @@ export function useStlViewer(buildVolumeRef = null) {
     resizeObserver = new ResizeObserver(() => handleResize())
     resizeObserver.observe(containerEl)
     window.addEventListener('resize', handleResize)
+    window.addEventListener('cloudprint-theme-change', handleThemeChange)
     if (typeof window !== 'undefined' && window.matchMedia) {
       colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
       colorSchemeQuery.addEventListener?.('change', handleThemeChange)
@@ -492,6 +490,7 @@ export function useStlViewer(buildVolumeRef = null) {
     }
 
     window.removeEventListener('resize', handleResize)
+    window.removeEventListener('cloudprint-theme-change', handleThemeChange)
     if (colorSchemeQuery) {
       colorSchemeQuery.removeEventListener?.('change', handleThemeChange)
       colorSchemeQuery = null
