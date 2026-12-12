@@ -7,6 +7,8 @@ services:
     image: postgres:16-alpine
     container_name: ${CONTAINER_PREFIX:-}cloudprint-postgres
     restart: unless-stopped
+    networks:
+      - default
     environment:
       - POSTGRES_DB=${POSTGRES_DB:-cloudprint}
       - POSTGRES_USER=${POSTGRES_USER:-cloudprint}
@@ -28,6 +30,10 @@ services:
       dockerfile: Dockerfile
     container_name: ${CONTAINER_PREFIX:-}orca-slicer
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:${ORCA_PORT:-8001}:8000"
     networks:

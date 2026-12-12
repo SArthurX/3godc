@@ -91,7 +91,7 @@ jobs:
           if [ -f .env ] && [ -f scripts/sync_env.py ]; then
             python3 scripts/sync_env.py || true
           fi
-          DIRS="data data/profiles data/fulfillment orca/custom_profiles uploads gcodes"
+          DIRS="data data/profiles data/fulfillment data/tenants orca/custom_profiles uploads gcodes"
           if sudo -n true 2>/dev/null; then
             sudo -n mkdir -p $DIRS
             sudo -n chown -R 10001:10001 $DIRS
@@ -111,6 +111,19 @@ jobs:
             if ! grep -qE '^ENVIRONMENT=' .env 2>/dev/null; then
               export ENVIRONMENT=development
             fi
+            # 若 develop .env 尚未設定 JWT_SECRET / SECRET_ENCRYPTION_KEY，自動產生並持久化，避免重啟後 Session 與加密金鑰失效
+            if [ -f .env ]; then
+              if ! grep -qE '^JWT_SECRET=.+' .env 2>/dev/null; then
+                GEN_JWT=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')
+                sed -i '/^JWT_SECRET=/d' .env 2>/dev/null || true
+                echo "JWT_SECRET=${GEN_JWT}" >> .env
+              fi
+              if ! grep -qE '^SECRET_ENCRYPTION_KEY=.+' .env 2>/dev/null; then
+                GEN_ENC=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')
+                sed -i '/^SECRET_ENCRYPTION_KEY=/d' .env 2>/dev/null || true
+                echo "SECRET_ENCRYPTION_KEY=${GEN_ENC}" >> .env
+              fi
+            fi
             if grep -qE '^PAYMENT_PROVIDER=[^[:space:]#]+' .env .env.commerce 2>/dev/null && ! grep -qE '^PAYMENT_PROVIDER=(none|mock)$' .env .env.commerce 2>/dev/null; then
               if ! grep -qE '^PUBLIC_FRONTEND_URL=.+' .env .env.commerce 2>/dev/null || ! grep -qE '^PUBLIC_BACKEND_URL=.+' .env .env.commerce 2>/dev/null; then
                 echo "::warning::External PAYMENT_PROVIDER is enabled, please configure PUBLIC_FRONTEND_URL and PUBLIC_BACKEND_URL in .env.commerce (or .env)."
@@ -119,8 +132,15 @@ jobs:
             if ! grep -qE '^REMOTE_SLICER_URL=' .env 2>/dev/null; then
               export REMOTE_SLICER_URL="http://orca-slicer:8000/slice"
             fi
-            echo "Deploying [develop] backend-only (sharing prod orca-slicer & cloudflared via cloudprint-edge)..."
-            docker compose --profile full up -d --no-deps --build --remove-orphans backend
+            echo "Deploying [develop] postgres + backend (sharing prod orca-slicer & cloudflared via cloudprint-edge)..."
+            docker compose --profile full up -d --no-deps postgres
+            for i in $(seq 1 15); do
+              if docker exec "${CONTAINER_PREFIX}cloudprint-postgres" pg_isready -U "${POSTGRES_USER:-cloudprint}" >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            docker compose --profile full up -d --no-deps --build --remove-orphans postgres backend
           else
             MODE="${{ github.event.inputs.deploy_mode }}"
             if [ -z "$MODE" ] && [ -f .env ]; then
