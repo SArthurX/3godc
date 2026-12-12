@@ -181,9 +181,11 @@ class TestMailerMicroservice(unittest.TestCase):
         sent_messages: list = []
 
         class _FakeSMTP:
-            def __init__(self, host, port, timeout=30):
+            def __init__(self, host, port, timeout=30, context=None):
                 self.host = host
                 self.port = port
+                self.timeout = timeout
+                self.tls_context = context
                 self.tls_started = False
                 self.logged_in = False
 
@@ -196,14 +198,15 @@ class TestMailerMicroservice(unittest.TestCase):
             def ehlo(self):
                 pass
 
-            def starttls(self):
+            def starttls(self, context=None):
                 self.tls_started = True
+                self.tls_context = context
 
             def login(self, user, pwd):
                 self.logged_in = True
 
             def send_message(self, msg):
-                sent_messages.append((self.tls_started, self.logged_in, msg))
+                sent_messages.append((self.tls_started, self.tls_context, self.logged_in, msg))
 
         with (
             mock.patch.dict(os.environ, env_patch, clear=False),
@@ -222,8 +225,9 @@ class TestMailerMicroservice(unittest.TestCase):
             )
             self.assertEqual(resp.status_code, 200, resp.text)
             self.assertEqual(len(sent_messages), 1)
-            tls_started, logged_in, msg = sent_messages[0]
+            tls_started, tls_context, logged_in, msg = sent_messages[0]
             self.assertTrue(tls_started)
+            self.assertIsNotNone(tls_context)
             self.assertTrue(logged_in)
             self.assertEqual(msg["To"], "customer@example.com")
             self.assertEqual(list(msg.iter_attachments()), [])

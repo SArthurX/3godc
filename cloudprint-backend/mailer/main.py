@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 import secrets
 import smtplib
+import ssl
 from typing import Any
 import uuid
 
@@ -469,7 +470,7 @@ async def _send_via_resend(
     if not cfg.resend_api_key or not cfg.from_email:
         raise PermanentDeliveryError("Resend 驅動未設定 RESEND_API_KEY 或 MAILER_FROM_EMAIL")
 
-    from_header = f"{sanitize_header_text(cfg.from_name, 80)} <{cfg.from_email}>" if cfg.from_name else cfg.from_email
+    from_header = formataddr((sanitize_header_text(cfg.from_name, 80), cfg.from_email)) if cfg.from_name else cfg.from_email
     body: dict[str, Any] = {
         "from": from_header,
         "to": [to_email],
@@ -480,7 +481,7 @@ async def _send_via_resend(
     if cfg.reply_to:
         body["reply_to"] = cfg.reply_to
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=12.0) as client:
         resp = await client.post(
             "https://api.resend.com/emails",
             headers={
@@ -520,23 +521,26 @@ def _send_via_smtp_sync(
     msg.set_content(text_body, subtype="plain", charset="utf-8")
     msg.add_alternative(html_body, subtype="html", charset="utf-8")
 
+    tls_context = ssl.create_default_context()
     try:
         if cfg.smtp_use_ssl:
-            with smtplib.SMTP_SSL(cfg.smtp_host, cfg.smtp_port, timeout=30) as server:
+            with smtplib.SMTP_SSL(cfg.smtp_host, cfg.smtp_port, timeout=12, context=tls_context) as server:
                 if cfg.smtp_user and cfg.smtp_password:
                     server.login(cfg.smtp_user, cfg.smtp_password)
                 server.send_message(msg)
         else:
-            with smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=30) as server:
+            with smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=12) as server:
                 server.ehlo()
                 if cfg.smtp_use_tls:
-                    server.starttls()
+                    server.starttls(context=tls_context)
                     server.ehlo()
                 if cfg.smtp_user and cfg.smtp_password:
                     server.login(cfg.smtp_user, cfg.smtp_password)
                 server.send_message(msg)
     except smtplib.SMTPAuthenticationError as e:
         raise PermanentDeliveryError(f"SMTP 驗證失敗，請檢查帳號與密碼: {e}") from e
+    except smtplib.SMTPSenderRefused as e:
+        raise PermanentDeliveryError(f"寄件者地址被 SMTP 伺服器拒絕: {e}") from e
     except smtplib.SMTPRecipientsRefused as e:
         raise PermanentDeliveryError(f"收件者地址被拒絕: {e}") from e
 

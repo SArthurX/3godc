@@ -94,7 +94,7 @@ def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
         "to_email": _extract_customer_email(order),
         "customer_name": str(customer.get("name") or order.get("customer_name") or "貴賓"),
         "brand_name": brand_name,
-        "contact_email": str(site_cfg.get("email") or "").strip(),
+        "contact_email": str(site_cfg.get("contact_email") or site_cfg.get("email") or "").strip(),
         "tracking_url": tracking_url,
         "timelapse_url": str(order.get("timelapse_url") or "").strip(),
         "timelapse_retention_days": max(1, int(settings.timelapse_retention_days or 30)),
@@ -253,7 +253,7 @@ async def send_order_confirmed_email(order_id: str, *, force: bool = False) -> d
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
         payload = _build_order_payload(order)
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(
                 f"{base_url}/send/order-confirmed",
                 headers=_mailer_headers(),
@@ -344,7 +344,7 @@ async def send_order_completed_email(order_id: str, *, force: bool = False) -> d
         if timelapse_url:
             payload["timelapse_url"] = timelapse_url
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(
                 f"{base_url}/send/order-completed",
                 headers=_mailer_headers(),
@@ -393,7 +393,7 @@ async def send_test_email(to_email: str) -> dict[str, Any]:
     base_url = _mailer_base_url()
     if not base_url:
         raise RuntimeError("尚未設定 MAILER_URL，請先啟用 Email 微服務。")
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=45.0) as client:
         resp = await client.post(
             f"{base_url}/send/test",
             headers=_mailer_headers(),
