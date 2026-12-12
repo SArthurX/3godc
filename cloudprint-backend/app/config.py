@@ -142,6 +142,7 @@ class Settings(BaseSettings):
 
     # ── SaaS 多租戶核心設定（PostgreSQL / Auth / 加密金鑰）──────────
     database_url: str = "sqlite+aiosqlite:///./data/cloudprint_saas.db"
+    google_client_id: str = ""
     jwt_secret: str = ""
     secret_encryption_key: str = ""
     access_token_ttl_minutes: int = 60

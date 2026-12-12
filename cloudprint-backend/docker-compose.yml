@@ -78,6 +78,7 @@ services:
       - PORT=8000
       - ENVIRONMENT=${ENVIRONMENT:-production}
       - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-cloudprint}:${POSTGRES_PASSWORD:-cloudprint}@postgres:5432/${POSTGRES_DB:-cloudprint}}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
       - JWT_SECRET=${JWT_SECRET}
       - SECRET_ENCRYPTION_KEY=${SECRET_ENCRYPTION_KEY}
       - ADMIN_TOKEN=${ADMIN_TOKEN:-}

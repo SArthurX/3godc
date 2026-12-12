@@ -1,10 +1,11 @@
 """
-CloudPrint SaaS Phase 1 — Multi-Tenant Isolation, Auth, 3-Tier Plans & Storefront Tests
+CloudPrint SaaS Phase 1 — Google Auth, Multi-Tenant Isolation, 3-Tier Plans & Storefront Tests
 """
 
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import struct
 import sys
@@ -18,11 +19,14 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.api.v1 import auth as auth_mod
 from app.api.v1 import dashboard as dashboard_mod
 from app.api.v1 import shops as shops_mod
 from app.config import settings
 from app.db import base as db_base
 from app.main import app
+from app.services.security import google_oauth as google_oauth_mod
+from app.services.security.google_oauth import GoogleAuthConfigError, GoogleAuthError, GoogleIdentity
 from app.services.security.rate_limit import (
     login_limiter,
     order_lookup_limiter,
@@ -50,6 +54,65 @@ def _make_cube_stl(size: float = 30.0) -> bytes:
     return bytes(buf)
 
 
+class TestGoogleOidcVerification(unittest.TestCase):
+    def test_verify_google_id_token_rs256_valid_and_rejects_bad_audience(self) -> None:
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        import jwt
+
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public_key = private_key.public_key()
+        now = datetime.now(timezone.utc)
+
+        valid_token = jwt.encode(
+            {
+                "iss": "https://accounts.google.com",
+                "aud": "test-client-id.apps.googleusercontent.com",
+                "sub": "google-sub-12345",
+                "email": "Alice@Gmail.com",
+                "email_verified": True,
+                "name": "Alice Maker",
+                "picture": "https://lh3.googleusercontent.com/a/alice",
+                "iat": int(now.timestamp()),
+                "exp": int((now + timedelta(minutes=10)).timestamp()),
+            },
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "test-kid-1"},
+        )
+
+        # Missing GOOGLE_CLIENT_ID -> fail-closed GoogleAuthConfigError
+        with mock.patch.object(settings, "google_client_id", ""):
+            with self.assertRaises(GoogleAuthConfigError):
+                asyncio.run(google_oauth_mod.verify_google_id_token(valid_token))
+
+        # Valid RS256 token passes
+        with (
+            mock.patch.object(settings, "google_client_id", "test-client-id.apps.googleusercontent.com"),
+            mock.patch.object(
+                google_oauth_mod._jwks_cache,
+                "get_public_key",
+                new=mock.AsyncMock(return_value=public_key),
+            ),
+        ):
+            ident = asyncio.run(google_oauth_mod.verify_google_id_token(valid_token))
+            self.assertEqual(ident.sub, "google-sub-12345")
+            self.assertEqual(ident.email, "alice@gmail.com")
+            self.assertEqual(ident.name, "Alice Maker")
+            self.assertTrue(ident.email_verified)
+
+        # Wrong audience fails
+        with (
+            mock.patch.object(settings, "google_client_id", "other-client-id.apps.googleusercontent.com"),
+            mock.patch.object(
+                google_oauth_mod._jwks_cache,
+                "get_public_key",
+                new=mock.AsyncMock(return_value=public_key),
+            ),
+        ):
+            with self.assertRaises(GoogleAuthError):
+                asyncio.run(google_oauth_mod.verify_google_id_token(valid_token))
+
+
 class TestSaaSPhase1MultiTenant(unittest.TestCase):
     def test_end_to_end_multi_tenant_isolation_and_three_tier_plans(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -61,16 +124,40 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
             for lim in (login_limiter, register_limiter, order_lookup_limiter, shop_quote_limiter):
                 lim.reset()
 
+            fake_identities = {
+                "google-token-alice-placeholder-123456": GoogleIdentity(
+                    sub="sub-alice-001",
+                    email="alice@example.com",
+                    name="Alice",
+                    picture="https://lh3.googleusercontent.com/alice",
+                    email_verified=True,
+                ),
+                "google-token-bob-placeholder-789012": GoogleIdentity(
+                    sub="sub-bob-002",
+                    email="bob@example.com",
+                    name="Bob",
+                    picture="https://lh3.googleusercontent.com/bob",
+                    email_verified=True,
+                ),
+            }
+
+            async def _fake_verify(token: str) -> GoogleIdentity:
+                if token in fake_identities:
+                    return fake_identities[token]
+                raise GoogleAuthError("invalid fake token")
+
             try:
                 with (
                     mock.patch.object(settings, "database_url", db_url),
                     mock.patch.object(settings, "environment", "development"),
+                    mock.patch.object(settings, "google_client_id", "test-client-id.apps.googleusercontent.com"),
                     mock.patch.object(settings, "jwt_secret", "test-saas-jwt-secret-key-at-least-32-chars"),
                     mock.patch.object(settings, "secret_encryption_key", "test-saas-enc-secret-key"),
                     mock.patch.object(settings, "mock_slicer", True),
                     mock.patch.object(settings, "gcode_dir", str(tmp_root / "gcodes")),
                     mock.patch.object(dashboard_mod, "TENANT_STORAGE_ROOT", tenant_storage),
                     mock.patch.object(shops_mod, "TENANT_STORAGE_ROOT", tenant_storage),
+                    mock.patch.object(auth_mod, "verify_google_id_token", new=_fake_verify),
                 ):
                     asyncio.run(db_base.init_db(db_url))
 
@@ -79,14 +166,30 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                     public_client = TestClient(app)
                     csrf = {"X-CloudPrint-Client": "1"}
 
-                    # 1. Register Tenant A (free) and Tenant B (will upgrade to pro)
+                    # 0. Public auth config exposes Google Client ID
+                    cfg_resp = public_client.get("/api/v1/auth/config")
+                    self.assertEqual(cfg_resp.status_code, 200)
+                    self.assertTrue(cfg_resp.json()["google_enabled"])
+                    self.assertEqual(
+                        cfg_resp.json()["google_client_id"],
+                        "test-client-id.apps.googleusercontent.com",
+                    )
+
+                    # 1. Google Sign-In -> First-time onboarding for Tenant A (free) & Tenant B
+                    g_a = client_a.post(
+                        "/api/v1/auth/google",
+                        headers=csrf,
+                        json={"credential": "google-token-alice-placeholder-123456"},
+                    )
+                    self.assertEqual(g_a.status_code, 200, g_a.text)
+                    self.assertTrue(g_a.json()["needs_onboarding"])
+                    self.assertEqual(g_a.json()["profile"]["email"], "alice@example.com")
+
                     reg_a = client_a.post(
-                        "/api/v1/auth/register",
+                        "/api/v1/auth/onboarding",
                         headers=csrf,
                         json={
-                            "email": "alice@example.com",
-                            "password": "password1234",
-                            "display_name": "Alice",
+                            "onboarding_token": g_a.json()["onboarding_token"],
                             "shop_name": "Alpha 3D Lab",
                             "shop_slug": "alpha-3d",
                             "region": "TW",
@@ -96,14 +199,30 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                     self.assertEqual(reg_a.status_code, 201, reg_a.text)
                     self.assertEqual(reg_a.json()["tenant"]["plan"], "free")
                     self.assertEqual(reg_a.json()["entitlements"]["quote_engine"], "geometric")
+                    self.assertEqual(reg_a.json()["user"]["avatar_url"], "https://lh3.googleusercontent.com/alice")
 
+                    # Returning Google Sign-In skips onboarding and goes straight to session
+                    g_a_again = client_a.post(
+                        "/api/v1/auth/google",
+                        headers=csrf,
+                        json={"credential": "google-token-alice-placeholder-123456"},
+                    )
+                    self.assertEqual(g_a_again.status_code, 200, g_a_again.text)
+                    self.assertFalse(g_a_again.json()["needs_onboarding"])
+                    self.assertEqual(g_a_again.json()["tenant"]["slug"], "alpha-3d")
+
+                    g_b = client_b.post(
+                        "/api/v1/auth/google",
+                        headers=csrf,
+                        json={"credential": "google-token-bob-placeholder-789012"},
+                    )
+                    self.assertEqual(g_b.status_code, 200, g_b.text)
+                    self.assertTrue(g_b.json()["needs_onboarding"])
                     reg_b = client_b.post(
-                        "/api/v1/auth/register",
+                        "/api/v1/auth/onboarding",
                         headers=csrf,
                         json={
-                            "email": "bob@example.com",
-                            "password": "password5678",
-                            "display_name": "Bob",
+                            "onboarding_token": g_b.json()["onboarding_token"],
                             "shop_name": "Beta Pro Studio",
                             "shop_slug": "beta-studio",
                             "region": "TW",
@@ -221,7 +340,6 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                         client_b.get(f"/api/v1/dashboard/orders/{order_a_id}/model").status_code,
                         404,
                     )
-                    # Tenant A's coupon does NOT work on Tenant B's shop
                     self.assertEqual(
                         public_client.post(
                             "/api/v1/shops/beta-studio/validate-coupon",
@@ -236,7 +354,6 @@ class TestSaaSPhase1MultiTenant(unittest.TestCase):
                     self.assertEqual(up_b.status_code, 200, up_b.text)
                     self.assertEqual(up_b.json()["entitlements"]["quote_engine"], "orca")
 
-                    # Tenant B adds PETG profile with NT$ 6/g override
                     petg = client_b.post(
                         "/api/v1/dashboard/profiles/manual",
                         headers=csrf,

@@ -31,6 +31,25 @@ export function clearSessionState() {
   authState.entitlements = null
 }
 
+export async function fetchAuthConfig() {
+  try {
+    const resp = await fetch('/api/v1/auth/config')
+    if (resp.ok) {
+      const data = await resp.json()
+      const clientId = String(data?.google_client_id || import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim()
+      return {
+        google_enabled: Boolean(clientId),
+        google_client_id: clientId,
+      }
+    }
+  } catch (_) {}
+  const fallback = String(import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim()
+  return {
+    google_enabled: Boolean(fallback),
+    google_client_id: fallback,
+  }
+}
+
 export async function fetchMe(force = false) {
   if (authState.initialized && !force) return authState.authenticated
   authState.loading = true
@@ -52,8 +71,26 @@ export async function fetchMe(force = false) {
   }
 }
 
-export async function registerAccount(payload) {
-  const resp = await fetch('/api/v1/auth/register', {
+export async function signInWithGoogle(credential) {
+  const resp = await fetch('/api/v1/auth/google', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
+    body: JSON.stringify({ credential }),
+  })
+  const data = await resp.json().catch(() => ({}))
+  if (!resp.ok) {
+    throw new Error(data.detail || 'Google 登入驗證失敗，請重試。')
+  }
+  if (!data.needs_onboarding) {
+    applySessionPayload(data)
+    authState.initialized = true
+  }
+  return data
+}
+
+export async function completeOnboarding(payload) {
+  const resp = await fetch('/api/v1/auth/onboarding', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
@@ -61,23 +98,7 @@ export async function registerAccount(payload) {
   })
   const data = await resp.json().catch(() => ({}))
   if (!resp.ok) {
-    throw new Error(data.detail || '註冊失敗，請檢查輸入資料。')
-  }
-  applySessionPayload(data)
-  authState.initialized = true
-  return data
-}
-
-export async function loginAccount(email, password) {
-  const resp = await fetch('/api/v1/auth/login', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', 'X-CloudPrint-Client': '1' },
-    body: JSON.stringify({ email, password }),
-  })
-  const data = await resp.json().catch(() => ({}))
-  if (!resp.ok) {
-    throw new Error(data.detail || '登入失敗，請確認信箱與密碼。')
+    throw new Error(data.detail || '建立商店失敗，請檢查輸入資料。')
   }
   applySessionPayload(data)
   authState.initialized = true

@@ -77,6 +77,41 @@ def decode_access_token(token: str) -> dict[str, Any]:
     return payload
 
 
+def create_onboarding_token(*, user_id: str, email: str) -> str:
+    """為首次透過 Google 登入、尚未建立商店的使用者簽發 15 分鐘一次性開場憑證。"""
+    now = datetime.now(timezone.utc)
+    exp = now + timedelta(minutes=15)
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "type": "onboarding",
+        "iat": int(now.timestamp()),
+        "exp": int(exp.timestamp()),
+    }
+    return jwt.encode(payload, _get_jwt_secret(), algorithm=JWT_ALGORITHM)
+
+
+def decode_onboarding_token(token: str) -> dict[str, Any]:
+    try:
+        payload = jwt.decode(token, _get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="開店驗證已逾時，請重新點擊 Google 登入。",
+        ) from e
+    except jwt.InvalidTokenError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="無效的開店驗證憑證，請重新登入。",
+        ) from e
+    if payload.get("type") != "onboarding" or not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="開店驗證憑證格式無效。",
+        )
+    return payload
+
+
 def set_auth_cookies(
     response: Response,
     *,

@@ -1,5 +1,10 @@
 """
-CloudPrint SaaS — Authentication & Shop Onboarding API (/api/v1/auth/*)
+CloudPrint SaaS — Google Auth & Shop Onboarding API (/api/v1/auth/*)
+--------------------------------------------------------------------
+全面採用 Google Identity Services (OIDC ID Token) 驗證使用者身分：
+- 零密碼儲存、零重設密碼／驗證信維護負擔
+- 既有店家點「使用 Google 繼續」一鍵進入後台
+- 新使用者點完 Google 後進入 1 步開店引導（店名 + 賣場代號 /s/:slug）
 """
 
 from __future__ import annotations
@@ -21,21 +26,22 @@ from app.services.security.auth import (
     TenantContext,
     clear_auth_cookies,
     create_access_token,
+    create_onboarding_token,
+    decode_onboarding_token,
     enforce_cookie_csrf,
     get_tenant_context,
     set_auth_cookies,
 )
-from app.services.security.crypto import (
-    generate_opaque_token,
-    hash_opaque_token,
-    hash_password,
-    verify_password,
+from app.services.security.crypto import generate_opaque_token, hash_opaque_token
+from app.services.security.google_oauth import (
+    GoogleAuthConfigError,
+    GoogleAuthError,
+    verify_google_id_token,
 )
 from app.services.security.rate_limit import get_client_ip, login_limiter, register_limiter
 
 router = APIRouter()
 
-_EMAIL_RE = re.compile(r"^[^@\s<>\"']+@[^@\s<>\"']+\.[^@\s<>\"']+$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,48}$")
 _RESERVED_SLUGS = frozenset({
     "admin",
@@ -64,19 +70,26 @@ _RESERVED_SLUGS = frozenset({
 })
 
 
-class RegisterRequest(BaseModel):
-    email: str = Field(..., min_length=5, max_length=255)
-    password: str = Field(..., min_length=8, max_length=128)
-    display_name: str = Field(default="", max_length=80)
+class GoogleSignInRequest(BaseModel):
+    credential: str = Field(..., min_length=20, max_length=4096)
+
+
+class OnboardingRequest(BaseModel):
+    onboarding_token: str = Field(..., min_length=20, max_length=2048)
     shop_name: str = Field(..., min_length=2, max_length=120)
     shop_slug: str = Field(..., min_length=3, max_length=48)
     region: str = Field(default="TW", max_length=16)
     currency: str = Field(default="TWD", max_length=8)
 
 
-class LoginRequest(BaseModel):
-    email: str = Field(..., min_length=5, max_length=255)
-    password: str = Field(..., min_length=1, max_length=128)
+def _suggest_slug(email: str) -> str:
+    local = (email.split("@")[0] if "@" in email else email).lower()
+    cleaned = re.sub(r"[^a-z0-9]+", "-", local).strip("-")
+    if len(cleaned) < 3:
+        cleaned = f"studio-{cleaned or '3d'}"
+    if cleaned in _RESERVED_SLUGS:
+        cleaned = f"{cleaned}-3d"
+    return cleaned[:40]
 
 
 def _serialize_session(user: User, tenant: Tenant, role: str) -> dict:
@@ -85,6 +98,7 @@ def _serialize_session(user: User, tenant: Tenant, role: str) -> dict:
             "id": user.id,
             "email": user.email,
             "display_name": user.display_name,
+            "avatar_url": user.avatar_url or "",
             "is_superadmin": user.is_superadmin,
         },
         "tenant": {
@@ -125,17 +139,120 @@ async def _issue_session_cookies(
     set_auth_cookies(response, access_token=access_token, refresh_token=raw_refresh, request=request)
 
 
-@router.post("/register", status_code=status.HTTP_201_CREATED, summary="註冊新帳號並建立專屬 3D 代印賣場")
-async def register(
-    req: RegisterRequest,
+@router.get("/config", summary="取得前端登入所需之公開 OAuth 設定")
+async def get_auth_config():
+    client_id = (settings.google_client_id or "").strip()
+    return {
+        "google_enabled": bool(client_id),
+        "google_client_id": client_id,
+    }
+
+
+@router.post("/google", summary="使用 Google ID Token 登入或進入首次開店引導")
+async def google_sign_in(
+    req: GoogleSignInRequest,
     request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
-    register_limiter.check(f"reg:{get_client_ip(request)}", detail="註冊嘗試過於頻繁，請稍後再試。")
-    email = req.email.strip().lower()
-    if not _EMAIL_RE.fullmatch(email):
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="電子信箱格式不正確。")
+    login_limiter.check(f"google:{get_client_ip(request)}", detail="登入嘗試次數過多，請稍後再試。")
+    try:
+        identity = await verify_google_id_token(req.credential)
+    except GoogleAuthConfigError as e:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
+    except GoogleAuthError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e)) from e
+
+    # 先以 Google 唯一識別碼 google_sub 查找，再以已驗證信箱對齊既有帳號
+    user = (
+        await db.execute(select(User).where(User.google_sub == identity.sub))
+    ).scalar_one_or_none()
+    if user is None:
+        user = (
+            await db.execute(select(User).where(User.email == identity.email))
+        ).scalar_one_or_none()
+
+    if user is None:
+        user = User(
+            google_sub=identity.sub,
+            email=identity.email,
+            password_hash=None,
+            display_name=identity.name,
+            avatar_url=identity.picture,
+            is_email_verified=True,
+        )
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+    else:
+        changed = False
+        if user.google_sub != identity.sub:
+            user.google_sub = identity.sub
+            changed = True
+        if identity.name and not user.display_name:
+            user.display_name = identity.name
+            changed = True
+        if identity.picture and user.avatar_url != identity.picture:
+            user.avatar_url = identity.picture
+            changed = True
+        if not user.is_email_verified:
+            user.is_email_verified = True
+            changed = True
+        if changed:
+            await db.commit()
+
+    membership = (
+        await db.execute(select(TenantMembership).where(TenantMembership.user_id == user.id))
+    ).scalars().first()
+    if membership:
+        tenant = await db.get(Tenant, membership.tenant_id)
+        if not tenant or not tenant.is_active:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="所屬商店已停用。")
+        await _issue_session_cookies(db, response, user=user, tenant=tenant, role=membership.role, request=request)
+        return {
+            "success": True,
+            "needs_onboarding": False,
+            **_serialize_session(user, tenant, membership.role),
+        }
+
+    # 首次登入：簽發 15 分鐘開場憑證，請前端填寫商店名稱與網址代號
+    onboarding_token = create_onboarding_token(user_id=user.id, email=user.email)
+    return {
+        "success": True,
+        "needs_onboarding": True,
+        "onboarding_token": onboarding_token,
+        "profile": {
+            "email": user.email,
+            "display_name": user.display_name,
+            "avatar_url": user.avatar_url or "",
+            "suggested_slug": _suggest_slug(user.email),
+        },
+    }
+
+
+@router.post("/onboarding", status_code=status.HTTP_201_CREATED, summary="Google 首次登入後建立專屬 3D 代印賣場")
+async def complete_onboarding(
+    req: OnboardingRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    register_limiter.check(f"onboard:{get_client_ip(request)}", detail="建立商店嘗試過於頻繁，請稍後再試。")
+    payload = decode_onboarding_token(req.onboarding_token)
+    user = await db.get(User, str(payload["sub"]))
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="帳號不存在，請重新使用 Google 登入。")
+
+    existing_membership = (
+        await db.execute(select(TenantMembership).where(TenantMembership.user_id == user.id))
+    ).scalars().first()
+    if existing_membership:
+        tenant = await db.get(Tenant, existing_membership.tenant_id)
+        if tenant and tenant.is_active:
+            await _issue_session_cookies(
+                db, response, user=user, tenant=tenant, role=existing_membership.role, request=request
+            )
+            return {"success": True, **_serialize_session(user, tenant, existing_membership.role)}
 
     slug = req.shop_slug.strip().lower()
     if not _SLUG_RE.fullmatch(slug) or slug in _RESERVED_SLUGS:
@@ -143,10 +260,6 @@ async def register(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="商店網址代號須為 3~48 碼小寫英數字或連字號，且不可使用系統保留字。",
         )
-
-    existing_user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
-    if existing_user:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="此電子信箱已被註冊。")
 
     existing_slug = (await db.execute(select(Tenant).where(Tenant.slug == slug))).scalar_one_or_none()
     if existing_slug:
@@ -164,11 +277,6 @@ async def register(
         else [{"code": "flat_address", "label": "Standard Shipping", "enabled": True}]
     )
 
-    user = User(
-        email=email,
-        password_hash=hash_password(req.password),
-        display_name=(req.display_name or email.split("@")[0]).strip()[:80],
-    )
     tenant = Tenant(
         slug=slug,
         name=req.shop_name.strip()[:120],
@@ -180,7 +288,7 @@ async def register(
         branding_json={
             "tagline": "上傳 3D 模型，即時透明報價",
             "announcement": "",
-            "contact_email": email,
+            "contact_email": user.email,
             "contact_phone": "",
             "contact_hours": "",
             "contact_location": "",
@@ -194,7 +302,6 @@ async def register(
         },
         shipping_methods_json=default_shipping,
     )
-    db.add(user)
     db.add(tenant)
     await db.flush()
 
@@ -236,36 +343,6 @@ async def register(
     db.add_all([membership, starter_profile, starter_printer])
     await _issue_session_cookies(db, response, user=user, tenant=tenant, role="owner", request=request)
     return {"success": True, **_serialize_session(user, tenant, "owner")}
-
-
-@router.post("/login", summary="登入商店管理帳號")
-async def login(
-    req: LoginRequest,
-    request: Request,
-    response: Response,
-    db: AsyncSession = Depends(get_db),
-):
-    email = req.email.strip().lower()
-    login_limiter.check(f"login:{get_client_ip(request)}:{email}", detail="登入嘗試次數過多，請 5 分鐘後再試。")
-    user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
-    if not user or not verify_password(req.password, user.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="電子信箱或密碼錯誤。",
-        )
-
-    membership = (
-        await db.execute(select(TenantMembership).where(TenantMembership.user_id == user.id))
-    ).scalars().first()
-    if not membership:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="此帳號尚未歸屬任何商店。")
-
-    tenant = await db.get(Tenant, membership.tenant_id)
-    if not tenant or not tenant.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="所屬商店已停用。")
-
-    await _issue_session_cookies(db, response, user=user, tenant=tenant, role=membership.role, request=request)
-    return {"success": True, **_serialize_session(user, tenant, membership.role)}
 
 
 @router.post("/refresh", summary="使用 Refresh Cookie 換發新的 Access Token")

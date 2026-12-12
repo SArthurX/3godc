@@ -1,7 +1,6 @@
 """
-CloudPrint SaaS — Cryptography & Password Hashing Utilities
------------------------------------------------------------
-- 密碼雜湊：Argon2id (argon2-cffi)
+CloudPrint SaaS — Cryptography & Token Hashing Utilities
+--------------------------------------------------------
 - 租戶金流／機台金鑰加密落盤：Fernet (AES-128-CBC + HMAC-SHA256)
 - 不透明權杖（Refresh Token / Order Token / Agent Token）：SHA-256 雜湊入庫
 """
@@ -15,36 +14,13 @@ import logging
 import secrets
 from typing import Any
 
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from cryptography.fernet import Fernet, InvalidToken
 
 from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-_password_hasher = PasswordHasher(
-    time_cost=2,
-    memory_cost=65536,
-    parallelism=2,
-)
-
 _DEV_FALLBACK_ENC_KEY: bytes | None = None
-
-
-def hash_password(plain: str) -> str:
-    if not plain or len(plain) < 8:
-        raise ValueError("密碼長度至少需 8 個字元")
-    return _password_hasher.hash(plain)
-
-
-def verify_password(plain: str, hashed: str) -> bool:
-    if not plain or not hashed:
-        return False
-    try:
-        return _password_hasher.verify(hashed, plain)
-    except (VerifyMismatchError, InvalidHashError, Exception):
-        return False
 
 
 def hash_opaque_token(token: str) -> str:

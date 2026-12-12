@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 import uuid
 
-from sqlalchemy import JSON
+from sqlalchemy import JSON, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
@@ -94,6 +94,12 @@ async def init_db(database_url: str | None = None) -> None:
     engine = get_engine(database_url)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # 既有機台若已建立早期 users 表，冪等補齊 Google Auth 欄位並放寬 password_hash
+        if conn.dialect.name == "postgresql":
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR(64)"))
+            await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(512) NOT NULL DEFAULT ''"))
+            await conn.execute(text("ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL"))
+            await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

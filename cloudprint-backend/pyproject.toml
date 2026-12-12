@@ -16,6 +16,5 @@ dependencies = [
     "asyncpg>=0.30.0",
     "aiosqlite>=0.20.0",
     "alembic>=1.14.0",
-    "argon2-cffi>=23.1.0",
     "cryptography>=44.0.0",
 ]
