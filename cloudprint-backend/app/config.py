@@ -140,6 +140,23 @@ class Settings(BaseSettings):
             headers["CF-Access-Client-Secret"] = self.cf_access_client_secret
         return headers
 
+    # ── SaaS 多租戶核心設定（PostgreSQL / Auth / 加密金鑰）──────────
+    database_url: str = "sqlite+aiosqlite:///./data/cloudprint_saas.db"
+    jwt_secret: str = ""
+    secret_encryption_key: str = ""
+    access_token_ttl_minutes: int = 60
+    refresh_token_ttl_days: int = 30
+    platform_brand_name: str = "CloudPrint"
+    cookie_secure: bool = False
+
+    @property
+    def is_production(self) -> bool:
+        return (self.environment or "").strip().lower() == "production"
+
+    @property
+    def effective_cookie_secure(self) -> bool:
+        return bool(self.cookie_secure or self.is_production)
+
     @property
     def upload_path(self) -> Path:
         return Path(self.upload_dir)

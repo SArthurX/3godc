@@ -1,5 +1,25 @@
 services:
   # ──────────────────────────────────────────────────────────
+  # 0. PostgreSQL 16 主資料庫（多租戶 SaaS 唯一真相來源）
+  # ──────────────────────────────────────────────────────────
+  postgres:
+    profiles: ["full"]
+    image: postgres:16-alpine
+    container_name: ${CONTAINER_PREFIX:-}cloudprint-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-cloudprint}
+      - POSTGRES_USER=${POSTGRES_USER:-cloudprint}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-cloudprint}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cloudprint} -d ${POSTGRES_DB:-cloudprint}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ──────────────────────────────────────────────────────────
   # 1. OrcaSlicer 雲端切片微服務 (預設總是啟動)
   # ──────────────────────────────────────────────────────────
   orca:
@@ -51,25 +71,28 @@ services:
     environment:
       - PORT=8000
       - ENVIRONMENT=${ENVIRONMENT:-production}
-      - ADMIN_TOKEN=${ADMIN_TOKEN}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-cloudprint}:${POSTGRES_PASSWORD:-cloudprint}@postgres:5432/${POSTGRES_DB:-cloudprint}}
+      - JWT_SECRET=${JWT_SECRET}
+      - SECRET_ENCRYPTION_KEY=${SECRET_ENCRYPTION_KEY}
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
       - CUSTOM_PROFILES_DIR=/app/data/profiles
       # 同機容器內網直連 orca 切片服務，0 網路延遲
       - REMOTE_SLICER_URL=${REMOTE_SLICER_URL:-http://orca:8000/slice}
       - ORCA_API_KEY=${ORCA_API_KEY}
-      - R2_PUBLIC_DOMAIN=${R2_PUBLIC_DOMAIN}
+      - R2_PUBLIC_DOMAIN=${R2_PUBLIC_DOMAIN:-}
       - PRICE_PER_GRAM=${PRICE_PER_GRAM:-3}
+      - PRICE_PER_HOUR=${PRICE_PER_HOUR:-30}
       - MIN_PRINT_FEE=${MIN_PRINT_FEE:-80}
       - SHIPPING_FEE=${SHIPPING_FEE:-60}
-      # MOONRAKER_* / WEBCAM_* / CF_ACCESS_* / PAYMENT_PROVIDER / LOGISTICS_PROVIDER /
-      # PUBLIC_* / MAILER_* / PARTNER_* 統一由上方 env_file (.env 與 .env.commerce) 帶入，
-      # 不可列於此處以免 .env 瘦身省略機台參數時出現空值覆寫或 Compose 警告；
-      # 多台列印機 IP 與鏡頭網址亦建議改由 /admin「印表機管理」寫入 ./data/runtime_config.json。
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
       - ./gcodes:/app/gcodes
     depends_on:
-      - orca
+      postgres:
+        condition: service_healthy
+      orca:
+        condition: service_started
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s
@@ -114,8 +137,10 @@ services:
     depends_on:
       - orca
 
+volumes:
+  pg_data:
+
 networks:
   edge:
     name: cloudprint-edge
-    external: true
 
