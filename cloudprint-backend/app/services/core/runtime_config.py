@@ -499,7 +499,6 @@ def calculate_order_pricing(weight_g: float, shipping_method: str = "cvs") -> di
     return {
         "material_cost": material_cost,
         "shipping_cost": shipping_cost,
-        "craft_fee": 0,
         "subtotal": subtotal,
         "free_shipping_applied": free_shipping_applied,
         "base_shipping_fee": base_ship,

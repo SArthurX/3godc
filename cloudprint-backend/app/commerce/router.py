@@ -287,7 +287,6 @@ async def create_checkout(req: UnifiedCheckoutRequest):
     pricing_calc = calculate_order_pricing(weight_g, "cvs")
     raw_mat = pricing_calc["material_cost"]
     raw_ship = pricing_calc["shipping_cost"]
-    craft_fee = pricing_calc["craft_fee"]
     subtotal = pricing_calc["subtotal"]
 
     all_existing = order_store.list_all(limit=None)
@@ -377,7 +376,6 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         "pricing": {
             "weight_g": round(weight_g, 2),
             "material_cost": raw_mat,
-            "craft_service_cost": craft_fee,
             "shipping_cost": raw_ship,
             "discount": discount_amount,
             "coupon_code": applied_coupon,

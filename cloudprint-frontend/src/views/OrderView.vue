@@ -126,11 +126,6 @@ const displayMaterialCost = computed(() => {
   return val != null ? val : null
 })
 
-const displayCraftServiceCost = computed(() => {
-  const val = Number(orderData.value?.pricing?.craftServiceCost ?? orderData.value?.pricing?.craft_service_cost ?? 0)
-  return Number.isFinite(val) && val > 0 ? val : 0
-})
-
 const displayShippingCost = computed(() => {
   const val = orderData.value?.pricing?.shippingCost ?? orderData.value?.pricing?.shipping_cost ?? orderData.value?.shipping_cost
   return val != null ? val : null
@@ -217,9 +212,8 @@ function generateMockOrder(id) {
     },
     pricing: {
       materialCost: 180,
-      craftServiceCost: 50,
       shippingCost: 60,
-      total: 290,
+      total: 240,
       paymentMethod: '信用卡付款 (•••• 8821)',
       paymentStatus: '已付款完成',
     },
@@ -998,10 +992,6 @@ onUnmounted(() => {
               <div class="flex items-center justify-between text-warm-gray">
                 <span>模型成型與材質費用</span>
                 <span class="text-charcoal font-medium">{{ displayMaterialCost != null ? `NT$ ${displayMaterialCost}` : '—' }}</span>
-              </div>
-              <div v-if="displayCraftServiceCost > 0" class="flex items-center justify-between text-warm-gray">
-                <span>職人後處理與質檢費用</span>
-                <span class="text-charcoal font-medium">NT$ {{ displayCraftServiceCost }}</span>
               </div>
               <div class="flex items-center justify-between text-warm-gray">
                 <span>超商物流運費 (常溫)</span>
