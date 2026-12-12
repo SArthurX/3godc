@@ -44,15 +44,16 @@ const DEFAULT_SITE_CONFIG = {
 }
 
 const SITE_CONFIG_TTL_MS = 60 * 1000
+const SITE_CONFIG_FAILURE_TTL_MS = 15 * 1000
 let cachedSiteConfig = null
-let cachedSiteConfigAt = 0
+let cachedSiteConfigExpiresAt = 0
 
 /**
- * 讀取並正規化 /api/v1/site-config（附記憶體 TTL 快取，適合 SEO/LLM 端點高頻讀取）
+ * 讀取並正規化 /api/v1/site-config（附記憶體 TTL 快取與失敗短期快取，避免爬蟲或後端維護時放大延遲）
  */
 export async function fetchSiteConfigForEdge(env, { bypassCache = false } = {}) {
   const now = Date.now()
-  if (!bypassCache && cachedSiteConfig && now - cachedSiteConfigAt < SITE_CONFIG_TTL_MS) {
+  if (!bypassCache && cachedSiteConfig && now < cachedSiteConfigExpiresAt) {
     return cachedSiteConfig
   }
 
@@ -105,10 +106,8 @@ export async function fetchSiteConfigForEdge(env, { bypassCache = false } = {}) 
     },
   }
 
-  if (backendCfg) {
-    cachedSiteConfig = merged
-    cachedSiteConfigAt = now
-  }
+  cachedSiteConfig = merged
+  cachedSiteConfigExpiresAt = now + (backendCfg ? SITE_CONFIG_TTL_MS : SITE_CONFIG_FAILURE_TTL_MS)
 
   return merged
 }
@@ -742,7 +741,9 @@ export async function enhanceHtmlResponse(response, url, env) {
     return response
   }
 
-  const cfg = await fetchSiteConfigForEdge(env)
+  const normalizedPath = url.pathname === '/' ? '/' : url.pathname.replace(/\/+$/, '')
+  const needsLiveConfig = normalizedPath === '/' || normalizedPath === '/contact'
+  const cfg = needsLiveConfig ? await fetchSiteConfigForEdge(env) : null
   const seo = resolveRouteSeo(url.pathname, url.origin, cfg)
   const isDev = env.ENVIRONMENT === 'development'
   const robotsContent = isDev ? 'noindex, nofollow, noarchive' : seo.robots
