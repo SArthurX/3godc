@@ -1,5 +1,6 @@
 <script setup>
 import { reactive, ref, watch, computed } from 'vue'
+import { formatPricePerMinute } from '../../composables/useSiteConfig.js'
 
 const props = defineProps({
   config: {
@@ -68,6 +69,8 @@ function syncDraftFromConfig(cfg) {
 }
 
 watch(() => props.config, (val) => syncDraftFromConfig(val), { immediate: true, deep: true })
+
+const previewPricePerMin = computed(() => formatPricePerMinute(draft.pricing.price_per_hour))
 
 // 即時試算預覽
 const previewMaterialCost = computed(() => {
@@ -190,7 +193,12 @@ function handleSubmit() {
         </label>
 
         <label class="block space-y-1.5">
-          <span class="text-warm-gray">機台工時費 (NT$/小時，按分鐘計；0 = 停用)</span>
+          <span class="text-warm-gray">
+            機台工時費 (NT$/小時，0 = 停用)
+            <span v-if="draft.pricing.price_per_hour > 0" class="text-terracotta ml-1">
+              · 前台顯示 NT$ {{ previewPricePerMin }}/分
+            </span>
+          </span>
           <input
             v-model.number="draft.pricing.price_per_hour"
             type="number"

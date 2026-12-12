@@ -124,6 +124,7 @@ function summarizeConfig(cfg) {
     p.price_per_hour !== undefined && p.price_per_hour !== null && Number.isFinite(Number(p.price_per_hour))
       ? Math.max(0, Number(p.price_per_hour))
       : 20
+  const pricePerMinuteText = pricePerHour > 0 ? String(Number((pricePerHour / 60).toFixed(2))) : '0'
   const minPrintFee = Number.isFinite(Number(p.min_print_fee)) ? Number(p.min_print_fee) : 80
   const cvsRaw = p.cvs_shipping_fee ?? p.shipping_fee ?? 60
   const cvsShippingFee = Number.isFinite(Number(cvsRaw)) ? Number(cvsRaw) : 60
@@ -158,6 +159,7 @@ function summarizeConfig(cfg) {
   return {
     pricePerGram,
     pricePerHour,
+    pricePerMinuteText,
     minPrintFee,
     cvsShippingFee,
     freeThreshold,
@@ -186,9 +188,9 @@ function buildFaqItems(summary) {
       : ''
 
   const hourFormulaPart =
-    summary.pricePerHour > 0 ? ` + 列印工時(小時) × NT$ ${summary.pricePerHour}/時` : ''
+    summary.pricePerHour > 0 ? ` + 列印分鐘 × NT$ ${summary.pricePerMinuteText}/分` : ''
   const hourSummaryPart =
-    summary.pricePerHour > 0 ? `、機台工時 NT$ ${summary.pricePerHour}/時（按分鐘比例計費）` : ''
+    summary.pricePerHour > 0 ? `、機台工時 NT$ ${summary.pricePerMinuteText}/分鐘` : ''
 
   return [
     {
@@ -368,7 +370,7 @@ function buildJsonLd(seo, origin) {
       priceCurrency: 'TWD',
       price: String(summary.minPrintFee),
       availability: 'https://schema.org/InStock',
-      description: `最低起印費 NT$ ${summary.minPrintFee}/件，耗材計價 NT$ ${summary.pricePerGram}/g${summary.pricePerHour > 0 ? `，機台工時 NT$ ${summary.pricePerHour}/時（按分鐘比例）` : ''}，7-11 店到店運費 NT$ ${summary.cvsShippingFee}${summary.freeThreshold > 0 ? `（滿 NT$ ${summary.freeThreshold} 免運）` : ''}`,
+      description: `最低起印費 NT$ ${summary.minPrintFee}/件，耗材計價 NT$ ${summary.pricePerGram}/g${summary.pricePerHour > 0 ? `，機台工時 NT$ ${summary.pricePerMinuteText}/分鐘` : ''}，7-11 店到店運費 NT$ ${summary.cvsShippingFee}${summary.freeThreshold > 0 ? `（滿 NT$ ${summary.freeThreshold} 免運）` : ''}`,
       priceSpecification: {
         '@type': 'UnitPriceSpecification',
         priceCurrency: 'TWD',
@@ -546,9 +548,9 @@ function buildSemanticFallbackHtml(seo, origin) {
     <ul style="padding-left:1.25rem;font-size:0.95rem;color:#7A7267">
       <li>目前線材：${escapeHtml(summary.materialLabel)}</li>
       <li>成型範圍：${escapeHtml(summary.buildVolumeText)}</li>
-      <li>耗材單價：NT$ ${summary.pricePerGram} / g${summary.pricePerHour > 0 ? `；機台工時費：NT$ ${summary.pricePerHour} / 小時（按分鐘比例計費）` : ''}（最低起印費 NT$ ${summary.minPrintFee} / 件）</li>
+      <li>耗材單價：NT$ ${summary.pricePerGram} / g${summary.pricePerHour > 0 ? `；機台工時費：NT$ ${summary.pricePerMinuteText} / 分鐘` : ''}（最低起印費 NT$ ${summary.minPrintFee} / 件）</li>
       <li>配送方式：7-11 超商純取貨 NT$ ${summary.cvsShippingFee}${escapeHtml(freeNote)}</li>
-      <li>計費公式：印製費 = max(NT$ ${summary.minPrintFee}, ⌈克重 × NT$ ${summary.pricePerGram}${summary.pricePerHour > 0 ? ` + 工時(小時) × NT$ ${summary.pricePerHour}` : ''}⌉)，總價 = 印製費 + 運費</li>
+      <li>計費公式：印製費 = max(NT$ ${summary.minPrintFee}, ⌈克重 × NT$ ${summary.pricePerGram}${summary.pricePerHour > 0 ? ` + 分鐘 × NT$ ${summary.pricePerMinuteText}` : ''}⌉)，總價 = 印製費 + 運費</li>
     </ul>
   </section>
   <section style="margin-bottom:2rem">
@@ -739,11 +741,11 @@ export async function handleLlmsTxt(url, env, { full = false } = {}) {
     '',
     '## 即時透明計價（TWD）',
     `- 耗材單價：NT$ ${s.pricePerGram} / g`,
-    ...(s.pricePerHour > 0 ? [`- 機台工時費：NT$ ${s.pricePerHour} / 小時（按實際分鐘比例計費）`] : []),
+    ...(s.pricePerHour > 0 ? [`- 機台工時費：NT$ ${s.pricePerMinuteText} / 分鐘`] : []),
     `- 最低起印費：NT$ ${s.minPrintFee} / 件`,
     `- 7-11 超商純取貨運費：NT$ ${s.cvsShippingFee}`,
     freeShippingLine,
-    `- 計費公式：印製費 = max(NT$ ${s.minPrintFee}, ceil(實際耗材克重 × NT$ ${s.pricePerGram}${s.pricePerHour > 0 ? ` + 預估工時(小時) × NT$ ${s.pricePerHour}` : ''}))；總價 = 印製費 + 運費`,
+    `- 計費公式：印製費 = max(NT$ ${s.minPrintFee}, ceil(實際耗材克重 × NT$ ${s.pricePerGram}${s.pricePerHour > 0 ? ` + 預估分鐘 × NT$ ${s.pricePerMinuteText}` : ''}))；總價 = 印製費 + 運費`,
     '',
     '## 機台、線材與檔案規格',
     ...specLines,

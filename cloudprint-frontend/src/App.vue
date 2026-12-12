@@ -1,7 +1,7 @@
 <script setup>
 import { useRouter, useRoute } from 'vue-router'
 import { ref, computed, onMounted } from 'vue'
-import { pricingInfo, contactInfo, slicerConfig, loadSiteConfig } from './composables/useSiteConfig.js'
+import { pricingInfo, contactInfo, slicerConfig, loadSiteConfig, formatPricePerMinute } from './composables/useSiteConfig.js'
 import { useOnboardingGuide } from './composables/useOnboardingGuide.js'
 import GuideModal from './components/GuideModal.vue'
 
@@ -13,6 +13,7 @@ const isHome = computed(() => route.name === 'home')
 const isGuide = computed(() => route.name === 'guide')
 const isContact = computed(() => route.name === 'contact')
 const pricingOpen = ref(false)
+const pricePerMinuteLabel = computed(() => formatPricePerMinute(pricingInfo.pricePerHour))
 
 function onGuideNavClick(event, navigate) {
   // 若使用者正在首頁檢視已上傳的模型且為一般左鍵點擊，改開彈窗以免切頁清空工作區
@@ -140,7 +141,7 @@ function onPricingFocusOut(event) {
                   <div v-if="pricingInfo.pricePerHour > 0" class="flex items-baseline justify-between">
                     <dt class="tracking-[0.08em] text-warm-gray">機台工時費</dt>
                     <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
-                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.pricePerHour }} / 時</dd>
+                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricePerMinuteLabel }} / 分鐘</dd>
                   </div>
 
                   <div class="flex items-baseline justify-between">
@@ -166,7 +167,7 @@ function onPricingFocusOut(event) {
                 <div class="rounded-lg bg-linen/70 border border-clay/60 px-3.5 py-2.5 text-[11px] space-y-1 text-warm-gray">
                   <p class="font-medium text-charcoal">
                     <template v-if="pricingInfo.pricePerHour > 0">
-                      印製費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }} + 工時(時) × NT$ {{ pricingInfo.pricePerHour }}⌉)
+                      印製費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }} + 分鐘 × NT$ {{ pricePerMinuteLabel }}⌉)
                     </template>
                     <template v-else>
                       材料費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }}⌉)
@@ -181,7 +182,7 @@ function onPricingFocusOut(event) {
                 </div>
 
                 <p class="mt-3 text-[11px] text-light-gray leading-relaxed">
-                  上傳 STL / 3MF 後，系統會透過切片引擎計算實際耗材克重{{ pricingInfo.pricePerHour > 0 ? '與預估工時（按分鐘比例計費）' : '' }}並即時報價。
+                  上傳 STL / 3MF 後，系統會透過切片引擎計算實際耗材克重{{ pricingInfo.pricePerHour > 0 ? '與預估工時' : '（含必要支撐）' }}並即時報價。
                 </p>
               </div>
             </div>

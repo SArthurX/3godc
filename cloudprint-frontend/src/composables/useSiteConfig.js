@@ -60,6 +60,12 @@ export const siteMeta = reactive({
   sliceTimeoutSec: 120,
 })
 
+export function formatPricePerMinute(pricePerHour) {
+  const n = Number(pricePerHour || 0)
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  return String(Number((n / 60).toFixed(2)))
+}
+
 export function calculateOrderShipping(materialCost) {
   const baseShip = pricingInfo.cvsShippingFee
   const threshold = Number(pricingInfo.freeShippingThreshold || 0)
