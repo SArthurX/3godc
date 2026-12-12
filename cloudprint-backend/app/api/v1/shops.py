@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.commerce.providers.ecpay import ECPayGateway, ECPaySettings
+from app.commerce.providers.ecpay import ECPayPaymentGateway, ECPayProviderSettings
 from app.config import settings
 from app.db.base import get_db
 from app.db.models import Coupon, Order, Printer, SliceJob, SlicerProfile, Tenant
@@ -469,7 +469,7 @@ async def validate_shop_coupon(slug: str, req: ShopCouponRequest, db: AsyncSessi
     }
 
 
-def _build_tenant_ecpay_gateway(tenant: Tenant) -> ECPayGateway | None:
+def _build_tenant_ecpay_gateway(tenant: Tenant) -> ECPayPaymentGateway | None:
     cfg = tenant.commerce_config_json or {}
     if str(cfg.get("payment_provider", "none")).lower() != "ecpay":
         return None
@@ -483,14 +483,14 @@ def _build_tenant_ecpay_gateway(tenant: Tenant) -> ECPayGateway | None:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="此商店尚未完成綠界正式環境金鑰設定，暫時無法線上刷卡。",
         )
-    ec_settings = ECPaySettings(
+    ec_settings = ECPayProviderSettings(
         ecpay_merchant_id=mid,
         ecpay_hash_key=hk,
         ecpay_hash_iv=hiv,
         ecpay_test_mode=test_mode,
         ecpay_payment_methods=str(cfg.get("ecpay_payment_methods") or "Credit"),
     )
-    return ECPayGateway(ec_settings)
+    return ECPayPaymentGateway(custom_settings=ec_settings)
 
 
 @router.post("/{slug}/checkout", summary="多租戶結帳建立訂單（支援 BYOG 綠界或免付款排單）")

@@ -585,6 +585,18 @@ class ProfileManager:
 profile_manager = ProfileManager()
 
 
+def parse_3mf_profile_bytes(
+    raw_3mf: bytes,
+    profile_id: str,
+    filename: str = "profile.3mf",
+    *,
+    source: str = "uploaded",
+    deletable: bool = True,
+) -> ThreeMFProfile:
+    """公開介面：驗證並解析上傳的 .3mf 二進位內容（供多租戶 Dashboard 呼叫）。"""
+    return _parse_3mf_bytes(raw_3mf, profile_id, Path(filename), source=source, deletable=deletable)
+
+
 def load_3mf_profile(profile_id: str | None = None) -> ThreeMFProfile:
     """取得指定或當前啟用的 3MF 設定檔（未指定或不存在時直接拋出 SlicerProfileError）。"""
     return profile_manager.get_profile(profile_id)

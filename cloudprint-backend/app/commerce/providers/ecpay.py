@@ -116,12 +116,23 @@ def _runtime_ecpay_flags() -> tuple[bool, str]:
 
 
 class ECPayPaymentGateway(PaymentGateway):
-    """綠界科技 AioCheckOut V5 金流供應商。"""
+    """綠界科技 AioCheckOut V5 金流供應商（支援全域預設與多租戶 BYOG 獨立金鑰）。"""
 
     provider_name = "ecpay"
 
+    def __init__(self, custom_settings: ECPayProviderSettings | None = None) -> None:
+        self._custom_settings = custom_settings
+
+    def _resolve_flags(self) -> tuple[bool, str]:
+        if self._custom_settings is not None:
+            return (
+                bool(self._custom_settings.ecpay_test_mode),
+                (self._custom_settings.ecpay_payment_methods or "Credit").strip(),
+            )
+        return _runtime_ecpay_flags()
+
     def _get_credentials(self) -> tuple[str, str, str, str]:
-        test_mode, _ = _runtime_ecpay_flags()
+        test_mode, _ = self._resolve_flags()
         if test_mode:
             return (
                 _STAGE_PAYMENT_MERCHANT_ID,
@@ -129,18 +140,19 @@ class ECPayPaymentGateway(PaymentGateway):
                 _STAGE_PAYMENT_HASH_IV,
                 _STAGE_PAYMENT_ACTION_URL,
             )
+        src = self._custom_settings or ecpay_settings
         if not (
-            ecpay_settings.ecpay_merchant_id
-            and ecpay_settings.ecpay_hash_key
-            and ecpay_settings.ecpay_hash_iv
+            src.ecpay_merchant_id
+            and src.ecpay_hash_key
+            and src.ecpay_hash_iv
         ):
             raise PaymentConfigError(
                 "正式金流模式已啟用，但伺服器尚未設定完整的 ECPAY_MERCHANT_ID / ECPAY_HASH_KEY / ECPAY_HASH_IV（拒絕降級至測試環境）。"
             )
         return (
-            ecpay_settings.ecpay_merchant_id.strip(),
-            ecpay_settings.ecpay_hash_key.strip(),
-            ecpay_settings.ecpay_hash_iv.strip(),
+            src.ecpay_merchant_id.strip(),
+            src.ecpay_hash_key.strip(),
+            src.ecpay_hash_iv.strip(),
             _PROD_PAYMENT_ACTION_URL,
         )
 
@@ -163,7 +175,7 @@ class ECPayPaymentGateway(PaymentGateway):
         merchant_trade_no = f"{clean_oid}{trade_suffix}"[:20]
 
         now_tw = datetime.now(_TW_TZ).strftime("%Y/%m/%d %H:%M:%S")
-        _, raw_methods = _runtime_ecpay_flags()
+        _, raw_methods = self._resolve_flags()
         choose_payment = raw_methods or "Credit"
         if choose_payment not in ("Credit", "ALL", "WebATM", "ATM", "CVS"):
             choose_payment = "Credit"
