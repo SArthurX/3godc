@@ -58,7 +58,10 @@ const disclaimers = [
       </div>
 
       <address class="not-italic">
-        <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5 text-sm">
+        <dl
+          class="grid grid-cols-1 gap-x-8 gap-y-5 text-sm"
+          :class="contactInfo.phone ? 'sm:grid-cols-2' : 'sm:grid-cols-3'"
+        >
           <div>
             <dt class="text-xs tracking-[0.15em] uppercase text-light-gray mb-1">電子信箱 Email</dt>
             <dd class="text-charcoal font-medium">
@@ -73,17 +76,15 @@ const disclaimers = [
             </dd>
           </div>
 
-          <div>
+          <div v-if="contactInfo.phone">
             <dt class="text-xs tracking-[0.15em] uppercase text-light-gray mb-1">聯絡電話 Phone</dt>
             <dd class="text-charcoal font-medium">
               <a
-                v-if="contactInfo.phone"
                 :href="`tel:${contactInfo.phone}`"
                 class="hover:text-terracotta transition-colors underline underline-offset-4"
               >
                 {{ contactInfo.phone }}
               </a>
-              <span v-else class="text-warm-gray">—</span>
             </dd>
           </div>
 
