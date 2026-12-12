@@ -56,7 +56,7 @@ def matches_log_filter(entry: dict[str, Any], *, min_levelno: int = 0, query: st
         return False
     q = query.strip().lower()
     if q:
-        haystack = f"{entry.get('level', '')} {entry.get('logger', '')} {entry.get('message', '')}".lower()
+        haystack = f"{entry.get('service', '')} {entry.get('level', '')} {entry.get('logger', '')} {entry.get('message', '')}".lower()
         if q not in haystack:
             return False
     return True
@@ -103,6 +103,8 @@ class InMemoryLogBroadcaster(logging.Handler):
                 self._seq += 1
                 entry: dict[str, Any] = {
                     "id": self._seq,
+                    "uid": f"backend:{self._seq}",
+                    "service": "backend",
                     "ts": ts_dt.isoformat(),
                     "level": record.levelname,
                     "levelno": record.levelno,

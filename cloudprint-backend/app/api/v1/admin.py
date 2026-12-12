@@ -1186,61 +1186,308 @@ async def admin_update_config(
     return _build_admin_config_response(identity)
 
 
-# ── 即時系統日誌監測 API ────────────────────────────────────
+# ── 即時系統日誌監測 API（支援跨機彙總 Backend / Orca / Mailer） ─────
 
 
-@router.get("/logs", summary="管理員查詢最近後端日誌緩衝區")
+_VALID_LOG_SERVICES = ("all", "backend", "orca", "mailer")
+
+
+def _normalize_log_service(service: str | None) -> str:
+    val = (service or "all").strip().lower()
+    return val if val in _VALID_LOG_SERVICES else "all"
+
+
+def _resolve_remote_log_targets() -> dict[str, tuple[str, str]]:
+    """依據已設定之 REMOTE_SLICER_URL 與 MAILER_URL 解析遠端微服務日誌端點（同機 Compose 或跨機 HTTPS 皆適用）。"""
+    targets: dict[str, tuple[str, str]] = {}
+    raw_orca = (settings.remote_slicer_url or "").strip().rstrip("/")
+    if raw_orca:
+        base_orca = raw_orca[:-6] if raw_orca.endswith("/slice") else raw_orca
+        targets["orca"] = (base_orca, (settings.orca_api_key or "").strip())
+    raw_mailer = (settings.mailer_url or "").strip().rstrip("/")
+    if raw_mailer:
+        targets["mailer"] = (raw_mailer, (settings.mailer_api_key or "").strip())
+    return targets
+
+
+def _normalize_remote_entry(service_name: str, entry: dict) -> dict:
+    item = dict(entry)
+    item["service"] = service_name
+    item["uid"] = f"{service_name}:{item.get('id', '')}"
+    return item
+
+
+async def _fetch_remote_log_snapshot(
+    service_name: str,
+    base_url: str,
+    api_key: str,
+    *,
+    limit: int,
+    level: str,
+    q: str,
+) -> tuple[list[dict], dict]:
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    try:
+        async with httpx.AsyncClient(timeout=3.5) as client:
+            resp = await client.get(
+                f"{base_url}/logs",
+                headers=headers,
+                params={"limit": limit, "level": level, "q": q},
+            )
+        if resp.status_code != 200:
+            return [], {"state": "error", "detail": f"HTTP {resp.status_code}"}
+        data = resp.json()
+        raw_entries = data.get("entries") if isinstance(data, dict) else []
+        entries = [
+            _normalize_remote_entry(service_name, e)
+            for e in (raw_entries or [])
+            if isinstance(e, dict)
+        ]
+        return entries, {"state": "connected", "detail": ""}
+    except Exception as e:
+        return [], {"state": "error", "detail": str(e)[:120]}
+
+
+@router.get("/logs", summary="管理員查詢最近系統日誌（支援彙總 Backend / Orca / Mailer）")
 async def admin_get_logs(
     limit: int = Query(default=200, ge=1, le=1000, description="回傳最近筆數"),
     level: str = Query(default="ALL", max_length=16, description="最低等級：ALL / DEBUG / INFO / WARNING / ERROR"),
     q: str = Query(default="", max_length=120, description="關鍵字過濾"),
+    service: str = Query(default="all", max_length=16, description="來源服務：all / backend / orca / mailer"),
     identity: str = Depends(require_admin),
 ):
-    entries = log_broadcaster.snapshot(limit=limit, level=level, query=q)
+    target_service = _normalize_log_service(service)
+    remote_targets = _resolve_remote_log_targets()
+    services_status: dict[str, dict] = {
+        "backend": {"state": "connected", "detail": ""},
+        "orca": {"state": "unconfigured", "detail": "未設定 REMOTE_SLICER_URL"},
+        "mailer": {"state": "unconfigured", "detail": "未設定 MAILER_URL"},
+    }
+
+    merged: list[dict] = []
+    if target_service in ("all", "backend"):
+        merged.extend(log_broadcaster.snapshot(limit=limit, level=level, query=q))
+
+    remote_tasks: list[tuple[str, asyncio.Task]] = []
+    for svc_name in ("orca", "mailer"):
+        if svc_name in remote_targets:
+            if target_service in ("all", svc_name):
+                base_url, api_key = remote_targets[svc_name]
+                remote_tasks.append(
+                    (
+                        svc_name,
+                        asyncio.create_task(
+                            _fetch_remote_log_snapshot(svc_name, base_url, api_key, limit=limit, level=level, q=q)
+                        ),
+                    )
+                )
+            else:
+                services_status[svc_name] = {"state": "configured", "detail": ""}
+
+    for svc_name, task in remote_tasks:
+        entries, st = await task
+        services_status[svc_name] = st
+        merged.extend(entries)
+
+    merged.sort(key=lambda e: (str(e.get("ts") or ""), int(e.get("id") or 0)))
     return {
         "success": True,
         "identity": identity,
-        "entries": entries,
+        "service": target_service,
+        "services": services_status,
+        "entries": merged[-limit:],
         **log_broadcaster.stats(),
     }
 
 
-@router.get("/logs/stream", summary="管理員即時訂閱後端日誌串流 (SSE)")
+@router.get("/logs/stream", summary="管理員即時訂閱多服務日誌串流 (SSE：Backend + Orca + Mailer)")
 async def admin_stream_logs(
-    tail: int = Query(default=150, ge=0, le=1000, description="連線初期回填最近幾筆日誌"),
+    tail: int = Query(default=200, ge=0, le=1000, description="連線初期回填最近幾筆日誌"),
     level: str = Query(default="ALL", max_length=16, description="最低等級過濾"),
     q: str = Query(default="", max_length=120, description="關鍵字過濾"),
+    service: str = Query(default="all", max_length=16, description="來源服務：all / backend / orca / mailer"),
     identity: str = Depends(require_admin),
 ):
+    target_service = _normalize_log_service(service)
     min_levelno = parse_level_floor(level)
-    initial_entries = log_broadcaster.snapshot(limit=tail, level=level, query=q) if tail > 0 else []
-    try:
-        sub_id, queue = log_broadcaster.subscribe()
-    except RuntimeError as e:
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
+    remote_targets = _resolve_remote_log_targets()
+    services_status: dict[str, dict] = {
+        "backend": {"state": "connected", "detail": ""},
+        "orca": {"state": "unconfigured", "detail": "未設定 REMOTE_SLICER_URL"},
+        "mailer": {"state": "unconfigured", "detail": "未設定 MAILER_URL"},
+    }
+
+    want_backend = target_service in ("all", "backend")
+    local_sub_id: int | None = None
+    local_queue: asyncio.Queue[dict] | None = None
+    if want_backend:
+        try:
+            local_sub_id, local_queue = log_broadcaster.subscribe()
+        except RuntimeError as e:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
+
+    # 1. 平行拉取初始歷史日誌（遠端設有 3.5s 逾時上限，避免單一微服務異常拖慢開頁）
+    initial_entries: list[dict] = []
+    last_ids: dict[str, int] = {"backend": 0, "orca": 0, "mailer": 0}
+    if want_backend and tail > 0:
+        local_init = log_broadcaster.snapshot(limit=tail, level=level, query=q)
+        initial_entries.extend(local_init)
+        if local_init:
+            last_ids["backend"] = int(local_init[-1].get("id") or 0)
+
+    active_remotes: list[tuple[str, str, str]] = []
+    init_remote_tasks: list[tuple[str, asyncio.Task]] = []
+    for svc_name in ("orca", "mailer"):
+        if svc_name in remote_targets:
+            base_url, api_key = remote_targets[svc_name]
+            if target_service in ("all", svc_name):
+                active_remotes.append((svc_name, base_url, api_key))
+                if tail > 0:
+                    init_remote_tasks.append(
+                        (
+                            svc_name,
+                            asyncio.create_task(
+                                _fetch_remote_log_snapshot(svc_name, base_url, api_key, limit=tail, level=level, q=q)
+                            ),
+                        )
+                    )
+                else:
+                    services_status[svc_name] = {"state": "connecting", "detail": ""}
+            else:
+                services_status[svc_name] = {"state": "configured", "detail": ""}
+
+    for svc_name, task in init_remote_tasks:
+        entries, st = await task
+        services_status[svc_name] = st
+        initial_entries.extend(entries)
+        if entries:
+            last_ids[svc_name] = max(int(e.get("id") or 0) for e in entries)
+
+    initial_entries.sort(key=lambda e: (str(e.get("ts") or ""), int(e.get("id") or 0)))
+    if tail > 0 and len(initial_entries) > tail:
+        initial_entries = initial_entries[-tail:]
+
+    merged_queue: asyncio.Queue[tuple[str, dict]] = asyncio.Queue(maxsize=400)
+
+    def _push_merged(kind: str, payload: dict) -> None:
+        if merged_queue.full():
+            try:
+                merged_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            merged_queue.put_nowait((kind, payload))
+        except asyncio.QueueFull:
+            pass
+
+    async def _pump_local() -> None:
+        assert local_queue is not None
+        while True:
+            entry = await local_queue.get()
+            eid = int(entry.get("id") or 0)
+            if eid <= last_ids["backend"]:
+                continue
+            last_ids["backend"] = eid
+            if matches_log_filter(entry, min_levelno=min_levelno, query=q):
+                _push_merged("log", entry)
+
+    async def _pump_remote(svc_name: str, base_url: str, api_key: str) -> None:
+        headers = {"Accept": "text/event-stream"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        first_connect = True
+        while True:
+            try:
+                # 首次連線已經由 init 快照補齊，只需 tail=0；斷線重連時補抓 tail=30 並靠 last_ids 去重
+                req_tail = 0 if first_connect else 30
+                first_connect = False
+                async with httpx.AsyncClient(timeout=httpx.Timeout(connect=5.0, read=None, write=5.0, pool=5.0)) as client:
+                    async with client.stream(
+                        "GET",
+                        f"{base_url}/logs/stream",
+                        headers=headers,
+                        params={"tail": req_tail, "level": level, "q": q},
+                    ) as resp:
+                        if resp.status_code != 200:
+                            services_status[svc_name] = {"state": "error", "detail": f"HTTP {resp.status_code}"}
+                            _push_merged("status", {"services": dict(services_status)})
+                            await asyncio.sleep(5.0)
+                            continue
+
+                        if services_status.get(svc_name, {}).get("state") != "connected":
+                            services_status[svc_name] = {"state": "connected", "detail": ""}
+                            _push_merged("status", {"services": dict(services_status)})
+
+                        event_type = "message"
+                        data_lines: list[str] = []
+                        async for line in resp.aiter_lines():
+                            if line == "":
+                                if data_lines:
+                                    try:
+                                        payload = json.loads("\n".join(data_lines))
+                                        if event_type == "log" and isinstance(payload, dict):
+                                            eid = int(payload.get("id") or 0)
+                                            if eid > last_ids[svc_name]:
+                                                last_ids[svc_name] = eid
+                                                norm = _normalize_remote_entry(svc_name, payload)
+                                                if matches_log_filter(norm, min_levelno=min_levelno, query=q):
+                                                    _push_merged("log", norm)
+                                        elif event_type == "init" and isinstance(payload, dict):
+                                            for raw_e in payload.get("entries") or []:
+                                                if not isinstance(raw_e, dict):
+                                                    continue
+                                                eid = int(raw_e.get("id") or 0)
+                                                if eid > last_ids[svc_name]:
+                                                    last_ids[svc_name] = eid
+                                                    norm = _normalize_remote_entry(svc_name, raw_e)
+                                                    if matches_log_filter(norm, min_levelno=min_levelno, query=q):
+                                                        _push_merged("log", norm)
+                                    except Exception:
+                                        pass
+                                event_type = "message"
+                                data_lines = []
+                            elif line.startswith("event:"):
+                                event_type = line[6:].strip()
+                            elif line.startswith("data:"):
+                                data_lines.append(line[5:].strip())
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                services_status[svc_name] = {"state": "error", "detail": str(e)[:120]}
+                _push_merged("status", {"services": dict(services_status)})
+                await asyncio.sleep(5.0)
 
     async def event_generator():
+        tasks: list[asyncio.Task] = []
         try:
             init_payload = {
+                "service": target_service,
+                "services": dict(services_status),
                 "entries": initial_entries,
                 **log_broadcaster.stats(),
             }
             yield f"event: init\ndata: {json.dumps(init_payload, ensure_ascii=False)}\n\n"
-            last_id = initial_entries[-1]["id"] if initial_entries else 0
+
+            if want_backend and local_queue is not None:
+                tasks.append(asyncio.create_task(_pump_local()))
+            for svc_name, base_url, api_key in active_remotes:
+                tasks.append(asyncio.create_task(_pump_remote(svc_name, base_url, api_key)))
+
             while True:
                 try:
-                    entry = await asyncio.wait_for(queue.get(), timeout=20.0)
-                    if entry["id"] <= last_id:
-                        continue
-                    last_id = entry["id"]
-                    if matches_log_filter(entry, min_levelno=min_levelno, query=q):
-                        yield f"event: log\ndata: {json.dumps(entry, ensure_ascii=False)}\n\n"
+                    kind, payload = await asyncio.wait_for(merged_queue.get(), timeout=20.0)
+                    yield f"event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
         except asyncio.CancelledError:
             pass
         finally:
-            log_broadcaster.unsubscribe(sub_id)
+            for t in tasks:
+                t.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            if local_sub_id is not None:
+                log_broadcaster.unsubscribe(local_sub_id)
 
     return StreamingResponse(
         event_generator(),
@@ -1252,10 +1499,31 @@ async def admin_stream_logs(
     )
 
 
-@router.post("/logs/clear", summary="管理員清空記憶體日誌緩衝區")
-async def admin_clear_logs(identity: str = Depends(require_admin)):
-    cleared = log_broadcaster.clear()
-    logger.info(f"🧹 管理員 ({identity}) 已清空即時日誌緩衝區（清除 {cleared} 筆）")
-    return {"success": True, "cleared": cleared}
+@router.post("/logs/clear", summary="管理員清空即時日誌緩衝區（可指定服務或全部）")
+async def admin_clear_logs(
+    service: str = Query(default="all", max_length=16, description="all / backend / orca / mailer"),
+    identity: str = Depends(require_admin),
+):
+    target_service = _normalize_log_service(service)
+    cleared_map: dict[str, int] = {}
+
+    if target_service in ("all", "backend"):
+        cleared_map["backend"] = log_broadcaster.clear()
+        logger.info(f"🧹 管理員 ({identity}) 已清空 Backend 即時日誌緩衝區（清除 {cleared_map['backend']} 筆）")
+
+    remote_targets = _resolve_remote_log_targets()
+    for svc_name in ("orca", "mailer"):
+        if target_service in ("all", svc_name) and svc_name in remote_targets:
+            base_url, api_key = remote_targets[svc_name]
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            try:
+                async with httpx.AsyncClient(timeout=4.0) as client:
+                    resp = await client.post(f"{base_url}/logs/clear", headers=headers)
+                if resp.status_code == 200:
+                    cleared_map[svc_name] = int(resp.json().get("cleared") or 0)
+            except Exception as e:
+                logger.warning(f"⚠️ 清空遠端 {svc_name} 日誌緩衝區失敗: {e}")
+
+    return {"success": True, "cleared": sum(cleared_map.values()), "by_service": cleared_map}
 
 

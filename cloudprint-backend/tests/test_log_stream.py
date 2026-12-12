@@ -101,9 +101,30 @@ class TestInMemoryLogBroadcaster(unittest.TestCase):
         self.assertEqual(parse_level_floor("ALL"), 0)
         self.assertEqual(parse_level_floor("warn"), logging.WARNING)
         self.assertEqual(parse_level_floor("ERROR"), logging.ERROR)
-        entry = {"level": "WARNING", "levelno": logging.WARNING, "logger": "app.main", "message": "printer offline"}
+        entry = {"service": "orca", "level": "WARNING", "levelno": logging.WARNING, "logger": "orca-service", "message": "printer offline"}
         self.assertTrue(matches_log_filter(entry, min_levelno=logging.INFO, query="offline"))
+        self.assertTrue(matches_log_filter(entry, min_levelno=logging.INFO, query="orca"))
         self.assertFalse(matches_log_filter(entry, min_levelno=logging.ERROR, query="offline"))
+
+    def test_orca_and_mailer_log_broadcasters_tag_service_name(self) -> None:
+        from mailer import log_stream as mailer_ls
+        from orca import log_stream as orca_ls
+
+        for mod, expected_svc in ((orca_ls, "orca"), (mailer_ls, "mailer")):
+            b = mod.InMemoryLogBroadcaster(max_entries=10)
+            lg = logging.getLogger(f"test.{expected_svc}.ls")
+            lg.propagate = False
+            lg.setLevel(logging.INFO)
+            lg.addHandler(b)
+            try:
+                lg.info("service log test Bearer secret_abc_9999")
+                items = b.snapshot(limit=5)
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["service"], expected_svc)
+                self.assertIn("Bearer [REDACTED]", items[0]["message"])
+                self.assertNotIn("secret_abc_9999", items[0]["message"])
+            finally:
+                lg.removeHandler(b)
 
 
 if __name__ == "__main__":
