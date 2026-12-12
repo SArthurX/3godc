@@ -8,10 +8,11 @@
 
 ## 🏗️ 彈性部署拓撲（3 種運作模式隨時切換）
 
-系統分為三大獨立積木，完全透過環境變數銜接，無須修改程式碼即可自由組合：
-1. **Slicer（切片器）**：由 `REMOTE_SLICER_URL` 控制（留空則呼叫本機 CLI，設定則轉發給遠端容器）。
-2. **Backend（主後端與訂單佇列）**：由 Cloudflare Worker 的 `TUNNEL_BACKEND_URL` 控制路由目標。
-3. **Touch（印表機 Moonraker + Webcam）**：由 `MOONRAKER_HOST` 與 `WEBCAM_*_URL` 控制硬體位址。
+系統分為四大獨立積木，完全透過環境變數與後台設定銜接，無須修改程式碼即可自由組合：
+1. **Slicer（切片微服務 `orca/`）**：由 `REMOTE_SLICER_URL` 控制（留空則呼叫本機 CLI，設定則轉發給遠端容器）。
+2. **Backend（主後端與訂單佇列 `app/`）**：由 Cloudflare Worker 的 `TUNNEL_BACKEND_URL` 控制路由目標。
+3. **Mailer（郵件通知微服務 `mailer/`）**：由 `MAILER_URL` 與 `MAILER_API_KEY` 控制（未設定時靜默略過）。
+4. **Touch（印表機群組 Moonraker + Webcam）**：統一於 `/admin`「印表機群組管理」寫入 `data/runtime_config.json` 並熱重載，不需於 `.env` 硬填機台 IP。
 
 | 模式 | 切片 (Orca) | 主後端 (FastAPI) | 印表機連線 (Touch) | 啟動與設定方式 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -31,14 +32,13 @@ uv sync --locked
 
 # 2. 建立 .env
 cp .env.example .env
-# 編輯 .env 填入你的 OrcaSlicer 路徑與 ORCA_PROFILES_DIR / ORCA_ACTIVE_PROFILE
+# 編輯 .env 填入 ADMIN_TOKEN、ORCA_API_KEY（本機直切則填 ORCA_SLICER_PATH）
 
-# 3. 確認 3MF 切片設定檔
-# 將 OrcaSlicer 匯出的 .3mf 設定檔放入 orca/profiles/{profile_id}.3mf
-# 並在 orca/profiles/active.json 指定啟用設定檔，例如：{"active_profile_id": "ke"}
-
-# 4. 啟動開發伺服器
+# 3. 啟動開發伺服器
 uv run uvicorn app.main:app --reload --port 8000
+
+# 4. 上傳並啟用 3MF 切片設定檔
+# 啟動後前往前端 /admin →「3MF 設定檔與材質」上傳並啟用 OrcaSlicer 匯出的 .3mf（持久化於 data/profiles/）
 ```
 
 ### 方式 B：Oracle Cloud A1 (ARM64) 容器化部署
@@ -90,14 +90,13 @@ docker compose --profile full up -d --build
 | GET/POST | `/api/v1/printer/*` | Moonraker 機台遙測、SSE 串流、攝影機票券/快照 (`X-Order-Token`)、排隊調度開印、緊急停止 |
 | GET/POST | `/api/v1/orders/*` | 訂單查詢（`POST /lookup` 或 `X-Order-Token` 標頭驗證）與訂單狀態即時 SSE (`GET /{id}/stream`) |
 | GET/POST | `/api/v1/commerce/*` | 統一結帳（`none` 直入佇列或 `ecpay` AioCheckOut 跳轉）、金流 Webhook (`CheckMacValue` 驗證) 與 7-11 電子地圖選店 |
-| GET/POST/DELETE | `/api/v1/admin/*` | 管理後台 API（訂單總覽/放行/取消/刪除、開印調度、急停與非敏感設定檢視；`ADMIN_TOKEN` / Zero Trust JWT 雙軌驗證） |
+| GET/POST/DELETE | `/api/v1/admin/*` | 管理後台 API（訂單調度、多印表機 CRUD、`.3mf` 上傳切換、計價設定與跨服務即時日誌串流；`ADMIN_TOKEN` / Zero Trust JWT 雙軌驗證） |
 
-## 3MF 切片設定檔管理 (`orca/profiles/`)
+## 3MF 切片設定檔管理 (`data/profiles/`)
 
-系統直接讀取 OrcaSlicer 儲存之 `.3mf` 專案檔內的 `Metadata/project_settings.config`（包含完整機台、工藝、線材攤平參數），無需維護傳統 `datadir` 下的數十個 JSON 檔案：
-- **存放路徑**：`cloudprint-backend/orca/profiles/{profile_id}.3mf`
-- **預設啟用設定**：`cloudprint-backend/orca/profiles/active.json`（或環境變數 `ORCA_ACTIVE_PROFILE`）
-- **嚴格指定原則**：若系統未設定 `active_profile_id`（或指定的 `.3mf` 不存在），API 將直接回傳 HTTP 422 報錯，絕不隨意挑選其他 `.3mf` 檔案。
+系統不內建預設 `.3mf` 基底，啟動後統一由 `/admin` 上傳 OrcaSlicer 專案檔並讀取內建之 `Metadata/project_settings.config`（包含完整機台、工藝、線材攤平參數）：
+- **存放路徑**：持久化於 `data/profiles/{profile_id}.3mf`（環境變數 `CUSTOM_PROFILES_DIR`），啟用設定寫入 `data/runtime_config.json` 並自動同步至遠端 `orca-slicer`。
+- **嚴格指定原則**：若後台尚未上傳／啟用 `active_profile_id`（或指定的 `.3mf` 不存在），API 將直接回傳 HTTP 422 報錯，絕不隨意挑選其他 `.3mf` 檔案。
 
 ## Mock Mode
 
@@ -112,11 +111,12 @@ API 會回傳模擬數據，方便前端開發。
 ## 計費公式
 
 ```
-材料費 = max(最低起印費, 克重 × 每克單價)
-總價   = 材料費 + 運費
+印製費 = max(最低起印費, ⌈克重 × 每克單價 + 列印分鐘 × 每分鐘工時費⌉)
+總價   = 印製費 + 運費（達免運門檻則免運）
 ```
 
-預設參數（`app/config.py`，可透過 `.env` 調整）：
-- `PRICE_PER_GRAM=3` — 每克 3 元
-- `MIN_PRINT_FEE=80` — 最低起印 80 元
-- `SHIPPING_FEE=60` — 程式預設運費 60 元（`.env.example` 示範為 `38`；另可透過 `.env.commerce` 設定綠界 ECPay 金流／7-11 電子地圖）
+預設參數（`app/config.py`，可透過 `.env` 或 `/admin` 後台熱更新）：
+- `PRICE_PER_GRAM=3` — 每克 NT$ 3
+- `PRICE_PER_HOUR=30` — 每小時 NT$ 30（前台精確顯示為 `NT$ 0.5 / 分鐘`）
+- `MIN_PRINT_FEE=80` — 最低起印 NT$ 80
+- `SHIPPING_FEE=60` — 7-11 店到店運費 NT$ 60（另可透過 `.env.commerce` 設定綠界 ECPay 金流／電子地圖）

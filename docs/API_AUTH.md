@@ -50,14 +50,16 @@
 | `POST` | `/api/v1/admin/printer/dispatch` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 在該機台獨立互斥鎖保護下開印指定訂單或指定 `printer_id` 之 FIFO 下一筆 | 回傳 `401`（非遠端派工／未註冊機台回 `409`） |
 | `POST` | `/api/v1/admin/printer/pause`<br>`/resume` · `/cancel` · `/firmware-restart` · `/emergency-stop` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 針對指定 `printer_id`（預設系統預設機台）執行暫停、續印、溫和終止、韌體重啟或 `M112` 急停，影響範圍嚴格隔離於該機台 | 回傳 `401` / `400` / `409` |
 | `POST` | `/api/v1/admin/printer/camera/ticket` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 不限狀態隨時換取綁定 `?printer_id=` 之 60 秒一次性攝影機 WebSocket 連線票券 | 回傳 `401` |
-| `GET/PUT` | `/api/v1/admin/config` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 檢視或熱更新計價公式、金流模式、優惠碼、網站設定與機台群組摘要 | 回傳 `401` |
+| `GET/PUT` | `/api/v1/admin/config` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 檢視或熱更新計價公式（含每克材料費、每小時工時費、起印費、運費）、金流模式、優惠碼、網站設定與機台群組摘要 | 回傳 `401` |
+| `GET/POST/DELETE` | `/api/v1/admin/slicer/profiles*` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 列出、上傳、切換啟用或刪除 `data/profiles/` 中之 `.3mf` 切片設定檔（並自動同步至遠端 `orca-slicer`） | 回傳 `401` |
+| `GET/POST` | `/api/v1/admin/logs` · `/logs/stream` · `/logs/clear` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 查詢、即時 SSE 串流或清空跨服務（`backend` + `orca` + `mailer`）脫敏系統日誌（支援 `?service=` 與 `?level=` 篩選） | 回傳 `401` |
 
 #### B. 傳統 `ADMIN_TOKEN` Bearer 端點
 以下端點維持驗證 `Authorization: Bearer <ADMIN_TOKEN>`：
 
 | 方法 | 路徑 | 所在檔案 | 功能說明 | 未設或未帶 Token 時的行為 |
 | :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/slicer/profiles` | [`slice.py`](../cloudprint-backend/app/api/v1/slice.py) | **唯讀**列出 `orca/profiles/` 目錄下所有已安裝的 `.3mf` 設定檔清單與當前 `active_profile_id`（不開放外部寫入/刪除） | 未設回 `503`；未帶回 `401`；帶錯回 `403` |
+| `GET` | `/api/v1/slicer/profiles` | [`slice.py`](../cloudprint-backend/app/api/v1/slice.py) | **唯讀**列出 `data/profiles/` 目錄下所有已上傳的 `.3mf` 設定檔清單與當前 `active_profile_id`（寫入／切換請使用 `/api/v1/admin/slicer/profiles*`） | 未設回 `503`；未帶回 `401`；帶錯回 `403` |
 | `GET` | `/api/v1/printer/queue` | [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) | 查詢目前排隊等待開印的所有訂單佇列 (`status == "queued"`) | 回傳 `401 Unauthorized` |
 | `POST` | `/api/v1/printer/dispatch-next` | [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) | 確認機台空閒與 `.3mf` 設定檔一致性後調度下一筆待印訂單開印 | 回傳 `401 Unauthorized` |
 | `POST` | `/api/v1/printer/print-local` | [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) | **當 `PAYMENT_PROVIDER` 已啟用（非 `none/mock/direct`）時，非管理員一律回 `403`**。<br>管理員帶 `ADMIN_TOKEN` 呼叫可於機台待機時直接上傳開印；僅在免金流模式下允許訪客進入 `queued`。 | 已開金流且非管理員回 `403` |
@@ -106,14 +108,15 @@
 | `POST` | `/api/v1/commerce/webhook/{provider}` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 接收金流商 Server-to-Server 付款通知。直接以 UTF-8 解析表單主體後驗證 SHA256 `CheckMacValue`（`secrets.compare_digest`），支援 `CustomField1` 與 `MerchantTradeNo`/`trade_attempts` 反查訂單；核對 `TradeAmt >= expected_total`（不符回 `400 "0|Amount Mismatch"`）、於正式模式過濾 `SimulatePaid=1`，並忽略過期重試單號的失敗回呼，驗證通過方將訂單由 `pending_payment`/`payment_failed` 升級為 `queued` |
 | `POST` | `/api/v1/commerce/logistics/map/callback` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 接收綠界 7-11 電子地圖門市選取回傳，透過 `json.dumps` + `html.escape` 輸出 `window.opener.postMessage` HTML 回傳門市資料至結帳頁 |
 
-#### C. 獨立微服務內網端點（`cloudprint-mailer`，僅限內網 `Authorization: Bearer <MAILER_API_KEY>`）
+#### C. 獨立微服務內網端點（`cloudprint-mailer` 與 `orca-slicer`，僅限內網各自 Bearer Key）
 
 | 方法 | 路徑 | 所在檔案 | 說明與防護機制 |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/health` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 供 Docker healthcheck 使用，僅回傳非機密狀態（`provider`、`provider_configured`、`ffmpeg_available`、`max_attachment_mb`） |
+| `GET` | `/health` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 供 Docker healthcheck 使用，僅回傳非機密狀態（`provider`、`provider_configured`、`api_key_configured`） |
 | `POST` | `/send/order-confirmed` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 需帶 `Authorization: Bearer <MAILER_API_KEY>`（未設回 `503`、未帶回 `401`、帶錯回 `403`）；驗證信箱防 Header Injection 並對 HTML 樣板全面 `html.escape` |
-| `POST` | `/send/order-completed` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 同上；接收 `multipart/form-data`（`payload` JSON + 選填 `timelapse` `.mp4`，上限 `MAILER_MAX_UPLOAD_MB`），必要時以 `ffmpeg` 壓縮至 `MAILER_MAX_ATTACHMENT_MB` 內並於 `finally` 立即清除暫存 |
+| `POST` | `/send/order-completed` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 同上；純 JSON 請求（`OrderEmailPayload`，可附由主後端上傳 R2 後產生之 `timelapse_url` 高畫質連結） |
 | `POST` | `/send/test` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 同上；供管理後台發送連線測試信 |
+| `GET` | `/internal/logs` · `/internal/logs/stream` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) & [`orca/main.py`](../cloudprint-backend/orca/main.py) | 各自驗證 `MAILER_API_KEY` / `ORCA_API_KEY`，供主後端跨容器／跨主機即時匯流脫敏日誌至 `/admin` |
 
 #### D. 外部品牌 Partner 內網整合端點 (`/api/v1/internal/partner/*`，僅限內網 `Authorization: Bearer <PARTNER_API_KEY>`)
 

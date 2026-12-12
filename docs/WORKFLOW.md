@@ -15,15 +15,15 @@
      * **右上角「模型擺放」下拉選單**（取代原看底面按鈕）：可隨時切換「原始設計」、「面積最大擺放」、「演算法最佳 (`--orient`)」，旁附「重置視角」按鈕；當使用者完成**第一次切片**時，右上角選單下方會自動彈出一次性引導提示：**「擺放不佳嗎？嘗試其他擺放方式」**（透過 `useOnceHint` 持久化記錄於 `localStorage`，關閉後不再重複跳出）。
      * **右下角「模型縮放 (`SCALE`)」浮動卡片**：整合 10%~200% 縮放拉桿與 `原始` / `最大可印` 快速按鈕（不再佔用預覽框下方的獨立方格）。
 2. **防抖排程與本機快取請求**：
-   * 使用者調整縮放、切換擺放或增減同盤模型份數時，若命中前端記憶體快取 (`estimateCache`) 則 **0ms 立即套用**；未命中則重置預覽並防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（單件傳 `file`、多件傳 `files`，連同 `scale` 與 `orientation`）。
+   * 使用者調整縮放、切換擺放、調整**結構強度（`standard` 日常擺飾／`durable` 加強耐用 3 層牆 25%／`strong` 高強度 4 層牆 40%）**或增減同盤模型份數時，若命中前端記憶體快取 (`estimateCache`) 則 **0ms 立即套用**；未命中則重置預覽並防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（單件傳 `file`、多件傳 `files`，連同 `scale`、`orientation` 與 `strength`）。
 3. **Cloudflare Worker 邊緣處理與轉發 (`worker/slice.js`)**：
-   * `worker.js` 先驗證 `Content-Length`（邊緣切片上限 25MB，其餘請求依後台 `max_upload_size_mb` 設定）並以 D1 記錄單 IP 速率配額。
-   * 逐一計算各模型檔案 SHA-256 前 16 碼 `partHash`（多件時排序後組合雜湊，確保同盤模型不論上傳順序皆產出相同 `contentHash` 與 `jobId`），並向後端 `/api/v1/site-config` 同步最新 `activeProfileId`、`configHash` 與動態計價公式；命中 D1/R2 快取時套用最新費率 0ms 直接回應，未命中則轉發至雲端 Orca 微服務 (`REMOTE_SLICER_URL`) 或主後端 (`TUNNEL_BACKEND_URL`)。
+   * `worker.js` 先驗證 `Content-Length`（邊緣切片上限 25MB，其餘請求依後台 `max_upload_size_mb` 設定）並以 D1 記錄單 IP 速率配額；同時於邊緣透過 `worker/seo.js` 提供 `/robots.txt`、`/sitemap.xml`、`/llms.txt`、`/llms-full.txt` 與 HTMLRewriter JSON-LD / AI 爬蟲語意化補強。
+   * 逐一計算各模型檔案 SHA-256 前 16 碼 `partHash`（多件時排序後組合雜湊，確保同盤模型不論上傳順序皆產出相同 `contentHash` 與 `jobId`），並向後端 `/api/v1/site-config` 同步最新 `activeProfileId`、`configHash` 與動態計價公式（含每克材料費與每分鐘工時費）；命中 D1/R2 快取時套用最新費率 0ms 直接回應，未命中則轉發至雲端 Orca 微服務 (`REMOTE_SLICER_URL`) 或主後端 (`TUNNEL_BACKEND_URL`)。
 4. **3MF 設定檔嚴格解析與尺寸檢核**：
-   * 後端由 `ProfileManager`（`app/services/slicing/profiles.py`）強制讀取當前啟用之 `.3mf`（優先順序：後台動態設定 `runtime_config` → `orca/profiles/active.json` → 環境變數 `ORCA_ACTIVE_PROFILE`）。若未指定或 `.3mf` 檔案不存在，立即回傳 HTTP 422（`PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不盲猜目錄下的設定檔。
+   * 後端由 `ProfileManager`（`app/services/slicing/profiles.py`）強制讀取後台上傳並啟用之 `.3mf`（位於 `data/profiles/`，由 `runtime_config.json` 指定 `active_profile_id`，無內建預設基底）。若未啟用或 `.3mf` 檔案不存在，立即回傳 HTTP 422（`PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不盲猜目錄下的設定檔。
    * 依據 `.3mf` 內建的 `build_volume` 檢查縮放後單件模型外框尺寸，超限則回傳 `MODEL_OVERSIZE`。
-5. **OrcaSlicer 自動排盤 (`--arrange 1`) 切片**：
-   * `slicer.py` 透過 `REMOTE_SLICER_URL`（OCI `--profile full` 內網為 `http://orca:8000/slice`）或本機 OrcaSlicer CLI，在獨立臨時工作目錄中透過 `--load-settings` 載入完整機台、工藝與線材參數，並啟用 `--arrange 1` 自動排盤防止多模型重疊。
+5. **OrcaSlicer 自動排盤 (`--arrange 1`) 與智慧支撐切片**：
+   * `slicer.py` 透過 `REMOTE_SLICER_URL`（OCI `--profile full` 內網為 `http://orca:8000/slice`）或本機 OrcaSlicer CLI，在獨立臨時工作目錄中套用強度白名單覆寫（`wall_loops`、`sparse_infill_density`）與 `support_critical_regions_only: "1"`（僅對關鍵懸垂生成支撐，減少廢料與表面傷痕），再透過 `--load-settings` 載入並啟用 `--arrange 1` 自動排盤防止多模型重疊。
    * 若同盤多件模型排列後超出單一熱床面積導致 OrcaSlicer 切出第 2 盤 (`plate_2.gcode`)，服務立即攔截並回傳 HTTP 422 `MODEL_OVERSIZE` 提示縮小比例或減少件數。
 6. **G-code 同步持久化與回傳**：
    * 主後端切片完成後將 G-code 存至 `settings.gcode_path`；若走 Worker 邊緣切片路徑，`worker/slice.js` 會**同步 `await` 將 G-code 寫入 R2 (`gcodes/{job_id}.gcode`) 完成後**才回傳 `SliceEstimateResponse`（含總克重、總時間、動態計價金額与 `job_id`），確保前端收到 `job_id` 時 G-code 必定已存在於 R2。
@@ -44,20 +44,20 @@
 
 ### 1.3 3MF 切片設定檔管理、材質解析與線上切換
 
-1. **設定檔目錄結構 (`cloudprint-backend/orca/profiles/`)**：
-   * 存放多個由 OrcaSlicer 匯出的 `.3mf` 專案設定檔（如 `ke.3mf`），以及記錄預設啟用設定檔的 `active.json`（格式：`{"active_profile_id": "ke"}`）。
-2. **`Metadata/project_settings.config` 單一真相來源与完整材質規格萃取**：
-   * `ThreeMFProfile`（`app/services/slicing/profiles.py`）自動從 `.3mf` 解析機台名稱、工藝名稱、線材名稱、材質種類 (`filament_type`，如 PLA/PETG)、色票 (`filament_color`)、廠商 (`filament_vendor`)、層高 (`layer_height`)、填充率 (`infill_density`)、噴嘴口徑 (`nozzle_diameter`)、噴嘴/熱床目標溫度與成型體積 (`build_volume`)。
-   * 載入時自動將 `"from": "project"` 轉換為 `"from": "User"`、設定 `"type": "process"` 並移除 `"inherits"`，使無頭 `OrcaSlicer --load-settings` 能單檔一次載入完整設定。
+1. **全後台上傳管理 (`data/profiles/`)**：
+   * 專案不內建任何預設 `.3mf` 基底；所有 OrcaSlicer 匯出的 `.3mf` 專案設定檔均於啟動後透過 `/admin`「3MF 設定檔與材質」分頁上傳至持久化目錄 `data/profiles/`（環境變數 `CUSTOM_PROFILES_DIR`），啟用狀態記錄於 `data/runtime_config.json`（並透過 `/profiles` API 自動同步至共享 `orca-slicer` 容器；若共享容器掛載為唯讀則自動寫入 `ORCA_SYNCED_PROFILES_DIR`）。
+2. **`Metadata/project_settings.config` 單一真相來源與完整材質規格萃取**：
+   * `ThreeMFProfile`（`app/services/slicing/profiles.py`）自動從 `.3mf` 解析機台名稱、工藝名稱、線材名稱、材質種類 (`filament_type`，如 PLA/PETG)、色票 (`filament_color`)、廠商 (`filament_vendor`)、層高 (`layer_height`)、填充率 (`infill_density`)、噴嘴口徑 (`nozzle_diameter`)、噴嘴/熱床目標溫度與成型體積 (`build_volume`)，並阻擋含 `post_process` 外部腳本指令的惡意 `.3mf`。
+   * 載入時自動將 `"from": "project"` 轉換為 `"from": "User"`、設定 `"type": "process"`、移除 `"inherits"`，並套用 `support_critical_regions_only: "1"` 與強度預設檔覆寫，使無頭 `OrcaSlicer --load-settings` 能單檔一次載入完整設定。
 3. **嚴格拒絕盲猜 (Strict No-Guessing)**：
-   * 解析順序：`請求指定 profile_id` → `後台動態設定 runtime_config` → `orca/profiles/active.json` → `環境變數 ORCA_ACTIVE_PROFILE`。
+   * 解析順序：`請求指定 profile_id` → `後台動態設定 runtime_config.active_profile_id`。
    * 若上述皆未指定，或指定的 `{profile_id}.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422），**絕不隨便抓取目錄下第一個 `.3mf` 頂替**。
-4. **管理後台線上切換與公開設定同步**：
-   * `GET /api/v1/admin/slicer/profiles`（或 `GET /api/v1/slicer/profiles`）：列出所有已安裝 `.3mf` 設定檔完整材質規格與當前 `active_profile_id`。
-   * `POST /api/v1/admin/slicer/profiles/{profile_id}/activate`：管理員於 `/admin` 後台一鍵切換啟用的 `.3mf` 設定檔，自動寫入 `runtime_config.json` 與 `active.json`；前台首頁、報價卡與 Cloudflare Worker 透過 `GET /api/v1/site-config` 即時同步最新 `profile_id`、`config_hash`、線材材質、色票與成型尺寸。
+4. **管理後台線上上傳、切換與公開設定同步**：
+   * `GET /api/v1/admin/slicer/profiles`：列出 `data/profiles/` 中所有 `.3mf` 設定檔完整材質規格與當前 `active_profile_id`。
+   * `POST /api/v1/admin/slicer/profiles`（上傳）、`POST /api/v1/admin/slicer/profiles/{profile_id}/activate`（切換啟用）、`DELETE /api/v1/admin/slicer/profiles/{profile_id}`（刪除未啟用檔）：管理員於 `/admin` 直接操作，前台首頁、報價卡與 Cloudflare Worker 透過 `GET /api/v1/site-config` 即時同步最新 `profile_id`、`config_hash`、線材材質、色票與成型尺寸。
 
-### 1.4 多色 `.3mf` 保留切片 (`preserve_3mf`) 與多槽耗材解析
-針對由外部服務或專業工具匯出、已內含塗色分區／多物件結構的多色 `.3mf` 模型，雲端切片微服務 ([`orca/main.py`](../cloudprint-backend/orca/main.py)) 支援 `preserve_3mf=true` 模式：
+### 1.4 多色 `.3mf` 保留切片 (`preserve_3mf`) 與模組化 `orca/` 服務
+雲端切片微服務已模組化拆分為 `orca/` PEP 420 套件（`config.py`、`auth.py`、`threemf.py`、`gcode.py`、`profiles.py`、`slicer.py`、`log_stream.py`、`main.py`，由 `uvicorn orca.main:app` 啟動），並支援針對多色模型之 `preserve_3mf=true` 模式：
 1. **ZIP 安全結構驗證 (`_validate_safe_3mf_zip`)**：檢查 ZIP Magic Bytes、條目數上限、阻擋路徑穿越（Zip Slip）與符號連結 (`S_ISLNK`)、限制解壓總量（100 MB）、確認含 `.model` 幾何檔，並嚴格拒絕夾帶 `post_process` 後處理腳本的惡意 `.3mf`。
 2. **保留原始排版與塗色**：不拆成 Binary STL，直接以原始 `.3mf` 送入 OrcaSlicer、略過 `--arrange 1`（保留多色物件相對座標）、附加 `--allow-newer-file` 參數。
 3. **32 KB 尾端與多槽克重解析**：[`gcode_metadata.py`](../cloudprint-backend/app/services/slicing/gcode_metadata.py) 與 `orca/main.py` 將 G-code 尾端讀取緩衝擴增至 32 KB，優先解析 `; total filament used [g]` 並相容多槽逗號分隔數值加總，於 `SliceResponse` 回傳各槽重量陣列 `per_slot_weights_g`。
@@ -117,8 +117,9 @@ else:
     content_hash = hashlib.sha256(combined_hashes.encode()).hexdigest()[:16]
 
 config_hash = profile.config_hash  # SHA-256(Metadata/project_settings.config)[:8]
+strength_suffix = "" if strength == "standard" else f"_{strength}"
 job_id = hashlib.sha256(
-    f"{content_hash}_{round(scale, 2)}_{orientation}_{config_hash}".encode()
+    f"{content_hash}_{round(scale, 2)}_{orientation}_{config_hash}{strength_suffix}".encode()
 ).hexdigest()[:12]
 ```
 
@@ -168,8 +169,8 @@ job_id = hashlib.sha256(
    * 後端直接以 UTF-8 `urllib.parse.parse_qsl` 解析 `application/x-www-form-urlencoded` 表單（避免 Starlette 預設 `latin-1` 誤解碼綠界未帶 charset 之中文 `RtnMsg` 導致 `CheckMacValue` 驗章失敗）。
    * 嚴格驗證 SHA256 `CheckMacValue`（`secrets.compare_digest`），並於正式環境 (`ecpay_test_mode=False`) 忽略 `SimulatePaid=1`。若回呼缺少 `CustomField1`，會以 `MerchantTradeNo`／`trade_attempts` 反查對應訂單。
    * 共用函式 `apply_verified_payment_result()` 會核對實付金額 `TradeAmt >= expected_total`（不足時回 `400 "0|Amount Mismatch"` 拒絕入隊）、保障已付款重覆回調之冪等性，並隔離**舊嘗試單號**（當顧客已呼叫 `/repay` 產生新 `merchant_trade_no` 時，舊單號遲到的失敗通知不會將訂單覆蓋為失敗）；最終付款成功（`RtnCode=1`）升級為 `queued` 並推播給前端 SSE，失敗則標記 `payment_failed`。
-5. **工坊管理後台 (`/admin`)、多印表機能力導向調度與全時攝影機**：
-   * 管理員透過 `ADMIN_TOKEN` 或 Cloudflare Zero Trust Access 進入 `/admin` (`AdminView.vue`)，設有四大分頁：**訂單與佇列調度**、**印表機群組管理 (`AdminPrintersTab.vue`)**、**3MF 設定檔與材質**、**計價・金流・系統設定**。
+5. **工坊管理後台 (`/admin`)、多印表機能力導向調度與即時多服務 Log**：
+   * 管理員透過 `ADMIN_TOKEN` 或 Cloudflare Zero Trust Access 進入 `/admin` (`AdminView.vue`)，設有五大分頁：**訂單與佇列調度**、**印表機群組管理 (`AdminPrintersTab.vue`)**、**3MF 設定檔與材質**、**計價・金流・系統設定**、**即時系統日誌 (`AdminLogsTab.vue`，跨容器／跨主機 SSE 匯流 `backend` + `orca` + `mailer` 日誌並自動遮罩機密)**。
    * **多機台群組管理 (`/api/v1/admin/printers/*`)**：管理員可直接於前端新增／編輯／停用／測試連線／移除多台列印機（支援 `moonraker` 自動化與 `manual` 手動履約驅動），綁定各自負責的 `.3mf` Profile，無須編輯 `.env` 或重啟容器；頂部控制列可即時切換目標機台並依該機台 `capabilities` 動態渲染控制按鈕。
    * **訂單機台指派與手動履約**：每筆訂單透過 `PrinterRegistry.resolve_for_order()` 正向解析對應機台。管理員可依機台篩選訂單、對尚未開印訂單改派機台 (`POST /api/v1/admin/orders/{id}/assign-printer`)；對於 `supports_manual_status=true` 之手動履約機台，後台提供 Bearer 驗證 `.3mf` 下載 (`GET /artifact-3mf`) 與「標記列印中／標記已完工」(`POST /mark-status`)，完工同樣觸發多品牌完工信與 Partner 狀態回呼。
    * **綠界主動對帳補單 (`POST /api/v1/admin/orders/{order_id}/sync-payment`)**：針對 `pending_payment`／`payment_failed` 之綠界訂單，由管理員按需觸發呼叫綠界 `QueryTradeInfo/V5`（含 `TimeStamp` 與 `CheckMacValue` 雙向驗章），查詢最近嘗試之 `trade_attempts` 並經 `apply_verified_payment_result()` 同步補單。
@@ -245,7 +246,7 @@ job_id = hashlib.sha256(
 ### 7.0 GitHub Actions 自動化測試與建置驗證 (`ci.yml`)
 
 透過 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)，每次 `push` 至 `main` / `master` / `develop` 或建立 `pull_request` 時，GitHub 雲端 Runner 會平行執行兩大檢查（不執行部署）：
-1. **Backend Smoke & Unit Tests (`Python 3.12`)**：執行 `pip install -r requirements.txt`、`python -m compileall -q app tests` 與 `python -m unittest discover -s tests -v`（以 `MOCK_SLICER=true`、`ENVIRONMENT=development` 驗證切片、`.3mf` 解析、G-code 掃描、排盤與金流邏輯）。
+1. **Backend Smoke & Unit Tests (`Python 3.12`)**：執行 `pip install -r requirements.txt`、`python -m compileall -q app orca mailer scripts tests` 與 `python -m unittest discover -s tests -v`（以 `MOCK_SLICER=true`、`ENVIRONMENT=development` 驗證切片、`.3mf` 解析、Orca 模組、即時日誌廣播、G-code 掃描、排盤與金流邏輯）。
 2. **Frontend Production Build (`Node 22`)**：執行 `npm ci` 與 `npm run build`，確保 Vue 3 元件與 Worker 程式碼零建置錯誤。
 
 ### 7.1 Cloudflare Workers 前端雙環境部署 (`deploy-frontend.yml`)

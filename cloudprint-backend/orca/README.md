@@ -10,7 +10,7 @@
 
 ### 🥇 首選推薦：Oracle Cloud Always Free `VM.Standard.A1.Flex`（ARM64 4核 24GB RAM，永久免費、零冷啟動）
 - **性能優勢**：分配 **4 OCPU (ARM64) + 24 GB RAM**，搭配 OrcaSlicer 官方原生 `aarch64` AppImage，24 小時常駐 **0 冷啟動**，支援多模型同時切片（`MAX_CONCURRENT_SLICES=2`）。
-- **配置熱更新**：透過 `docker-compose.yml` 將 `./profiles` 掛載進容器，更新 `.3mf` 參數檔完全不需重編 Docker 映像檔。
+- **配置熱更新**：透過 `docker-compose.yml` 掛載主後端的 `./data/profiles`（唯讀）與 `./orca/custom_profiles`（同步可寫備援），由 `/admin` 上傳或更新 `.3mf` 參數檔完全不需重編 Docker 映像檔。
 
 #### 部署至 Oracle Cloud A1 (Ubuntu 24.04 ARM64) 步驟：
 1. **在 OCI 建立 A1 實例**：
@@ -130,16 +130,19 @@ REMOTE_SLICER_URL=https://your-orca-service.onrender.com/slice
 
 ---
 
-## 📁 3MF 切片設定檔架構 (`profiles/`)
+## 📁 模組化架構與 3MF 設定檔管理
 
-本微服務已全面改用 **OrcaSlicer `.3mf` 專案設定檔**（讀取壓縮包內的 `Metadata/project_settings.config`），取代舊版 `datadir/` 下的 40+ 個分散 JSON 設定檔：
+本微服務採用 PEP 420 Namespace Package（無 `__init__.py`），拆分為以下模組並以 `uvicorn orca.main:app` 啟動：
+- `config.py`（環境設定與路徑）、`auth.py`（`ORCA_API_KEY` 驗證）、`threemf.py`（`.3mf` 幾何萃取與安全校驗）、`gcode.py`（G-code 32KB 尾端與多槽耗材解析）、`profiles.py`（`.3mf` 設定檔解析與唯讀目錄備援）、`slicer.py`（OrcaSlicer 子程序執行、強度覆寫與 `support_critical_regions_only`）、`log_stream.py`（即時脫敏日誌廣播）、`main.py`（FastAPI 路由）。
 
-- **`profiles/{profile_id}.3mf`**：存放由 OrcaSlicer 儲存的完整專案設定檔（內含攤平合併之 Machine、Process、Filament 參數，如 `ke.3mf`）。
-- **`profiles/active.json`**：明確指定預設啟用之設定檔 ID（例如 `{"active_profile_id": "ke"}`），亦可透過環境變數 `ORCA_ACTIVE_PROFILE` 指定。
+### 3MF 設定檔來源（全後台上傳管理，無內建基底）
+- **`ORCA_CUSTOM_PROFILES_DIR`**（預設 `/app/data/profiles`，由主後端共享掛載）與 **`ORCA_SYNCED_PROFILES_DIR`**（預設 `/app/synced_profiles`，當共享目錄為 `:ro` 唯讀時由 `POST /profiles` 自動寫入備援）。
 - **嚴格指定、拒絕盲猜**：
-  - `POST /slice` 僅接受受信任的 `profile_id`（未傳則讀取 `active profile`），**不接受呼叫端直接傳入任意設定檔 JSON**。
-  - 若未指定 `profile_id` 且未設定 `active_profile_id`（或指定的 `.3mf` 不存在），微服務將直接回傳 HTTP 422 錯誤，**絕不隨意挑選目錄下的 `.3mf` 檔案**。
-- **`GET /profiles`**：需管理員 `Authorization: Bearer <ORCA_API_KEY>` 才可查詢容器內目前已載入之所有 `.3mf` 設定檔清單與 `active_profile_id`。
+  - `POST /slice` 僅接受受信任的 `profile_id`（不接受呼叫端直接傳入任意設定檔 JSON），且嚴格拒絕內含 `post_process` 外部腳本的 `.3mf`。
+  - 若指定的 `.3mf` 不存在，微服務直接回傳 HTTP 422 錯誤，**絕不隨意挑選目錄下其他檔案**。
+- **管理與監測端點**（皆須 `Authorization: Bearer <ORCA_API_KEY>`）：
+  - `GET /profiles`、`POST /profiles`、`DELETE /profiles/{profile_id}`：同步與管理 `.3mf` 設定檔。
+  - `GET /internal/logs`、`GET /internal/logs/stream`：供主後端跨容器／跨主機即時匯流切片日誌至 `/admin`。
 
 ---
 

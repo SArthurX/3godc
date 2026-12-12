@@ -44,16 +44,16 @@
 
 | 層次 | 技術 | 說明 |
 |------|------|------|
-| **Frontend** | Vue 3 + Vite + Tailwind CSS v4 + Three.js | SPA，多模型同盤 3D 預覽器、切片路徑預覽（浮動擺放選單、持久化一次性引導 `useOnceHint` 與縮放控制）、待機確認頁、即時遙測看板、管理控制台 (`/admin`) |
-| **Backend API** | Python FastAPI + httpx (PEP 420 領域分層) | 非同步 API、OrcaSlicer 多模型自動排盤 (`--arrange 1`)、Moonraker 多機台控制、動態計價/設定 (`runtime_config`)、可插拔金流/物流、SSE 訂單推播 |
-| **Edge Layer** | Cloudflare Workers + R2 + D1 | 前端託管、API 代理、多檔切片快取、G-code 邊緣同步儲存、訂單 D1 同步與備援（`main`/`develop` 雙環境各自獨立 Worker/D1/R2，停用 `.workers.dev` 與 Preview URLs） |
-| **Slicer Engine** | Oracle Cloud A1 (ARM64) + OrcaSlicer CLI | 雲端容器化無頭切片微服務（支援原生 `aarch64` 與 `x86_64`、多檔 `--arrange 1` 與 `profile_id` 參數切換；`prod` 與 `dev` 共用此引擎） |
-| **3D Printer** | Moonraker REST API (Klipper) | Ender 3 V3 KE 控制、溫度/進度遙測、暫停 (`PAUSE`)/恢復 (`RESUME`)/終止 (`CANCEL_PRINT`)/急停 (`M112`)/韌體重啟 (`FIRMWARE_RESTART`) |
+| **Frontend** | Vue 3 + Vite + Tailwind CSS v4 + Three.js | SPA，多模型同盤 3D 預覽器、切片路徑預覽（強度檔位、擺放選單、縮放控制）、4 步互動教學彈窗 (`/guide`)、待機確認頁、即時遙測看板、管理控制台 (`/admin` 五大分頁含即時日誌) |
+| **Backend API** | Python 3.12 + FastAPI + httpx (PEP 420) | 非同步 API、OrcaSlicer 多模型自動排盤 (`--arrange 1`)、Moonraker 多機台控制、動態計價/設定 (`runtime_config`)、可插拔金流/物流、多服務即時日誌匯流、SSE 訂單推播 |
+| **Edge Layer** | Cloudflare Workers + R2 + D1 | 前端託管、SEO / AEO / GEO 邊緣增強 (`/robots.txt`、`/sitemap.xml`、`/llms.txt`、JSON-LD)、API 代理、多檔切片快取、G-code 與縮時 R2 邊緣直出、訂單 D1 備援（`main`/`develop` 雙環境隔離，停用 `.workers.dev`） |
+| **Slicer Engine** | Oracle Cloud A1 (ARM64) + OrcaSlicer CLI | 模組化無頭切片微服務 (`orca/` 8 模組，原生 `aarch64` / `x86_64`)，支援多檔 `--arrange 1`、強度覆寫、`support_critical_regions_only`、多色 `.3mf` 與 `/internal/logs` 串流；`prod` 與 `dev` 共用此引擎 |
+| **3D Printer** | Moonraker REST API (Klipper) | 多機台驅動抽象層 (`MoonrakerPrinterDriver` / `ManualArtifactDriver`)，支援溫度/進度遙測、暫停/續印/取消/急停/韌體重啟與 `moonraker-timelapse` |
 | **Video Stream** | WebSocket 二進位 JPEG Broadcaster + 快照代理 | 按需拉流、後台懸浮小窗全時監看、顧客 60 秒單次連線 Ticket 防窺探與 OOM 緩衝保護 |
 | **Payment** | 綠界 ECPay AioCheckOut V5（可插拔 Provider）| 線上刷卡 `Credit` 為主軸（支援 `/repay` 失敗重付、`QueryTradeInfo/V5` 後台對帳與 `ecpay`/`none` 動態切換）|
 | **Logistics** | 綠界 7-11 C2C 電子地圖選店（單一 7-11 店到店純取貨）| 統一由 7-11 店到店純取貨配送，線上選店彈窗與門市資訊回傳（自動開立託運單規劃中）|
 | **Admin Auth** | `ADMIN_TOKEN` + Cloudflare Zero Trust JWT | 雙軌管理員驗證（適用瀏覽器 `/admin` 單一登入與 CLI API 操作）|
-| **Email** | Resend API（規劃中）| 事件觸發式通知信 |
+| **Email & Timelapse** | `cloudprint-mailer` (Resend / OCI SMTP) + R2 | 獨立純 JSON 郵件微服務（訂單確認信＋完工縮時通知信），高畫質 `.mp4` 由主後端直傳 R2（30 天自動清理） |
 | **CI/CD** | GitHub Actions (`ci.yml` + `deploy-frontend.yml` + `deploy-oci.yml`) | 自動化測試建置驗證、Wrangler v4 Workers 部署與 OCI A1 Self-Hosted Runner 雙環境 (`main` / `develop`) 自動部署 |
 
 ### 網路拓撲與彈性部署模式
@@ -83,8 +83,8 @@ flowchart TD
     end
 
     subgraph Cloud ["Oracle Cloud A1 (Docker network: cloudprint-edge)"]
-        OCI_Orca["orca-slicer (:8000 / 127.0.0.1:8001)<br>共用原生 aarch64 切片微服務"]
-        OCI_Mailer["cloudprint-mailer (:8000 內網)<br>共用郵件與 ffmpeg 縮時壓縮微服務"]
+        OCI_Orca["orca-slicer (:8000 / 127.0.0.1:8001)<br>共用原生 aarch64 模組化切片微服務"]
+        OCI_Mailer["cloudprint-mailer (:8000 內網)<br>共用純 JSON 郵件通知微服務"]
         OCI_Backend["cloudprint-backend (:8000 / 127.0.0.1:8000)<br>正式機主後端"]
         OCI_DevBackend["dev-cloudprint-backend (:8000 / 127.0.0.1:18000)<br>測試機主後端"]
     end
@@ -140,8 +140,8 @@ flowchart TD
 
 > 本專案定位為任何人皆可 Clone 並直接部署的 3D 列印雲端服務開源專案。
 
-1. **無私有預設值 (No Private Presets)**：倉庫不預載任何硬編碼機台參數或私有路徑；切片設定統一由 `orca/profiles/` 目錄下的 `.3mf` 專案設定檔管理。
-2. **嚴格指定、拒絕盲猜 (Strict Profile Selection)**：當未透過請求指定 `profile_id` 且未於 `active.json`（或環境變數 `ORCA_ACTIVE_PROFILE`）明確設定啟用之 `.3mf` 時，系統立即報錯攔截（HTTP 422），絕不隨意挑選目錄下的 `.3mf` 切片。
+1. **無私有預設值 (No Private Presets)**：倉庫不預載任何硬編碼機台參數、內建 `.3mf` 基底或私有路徑；切片設定統一於啟動後由 `/admin` 上傳至持久化目錄 `data/profiles/`（`CUSTOM_PROFILES_DIR`）。
+2. **嚴格指定、拒絕盲猜 (Strict Profile Selection)**：當未透過請求指定 `profile_id` 且未於後台 `runtime_config.json` 明確啟用 `.3mf` 時，系統立即報錯攔截（HTTP 422），絕不隨意挑選目錄下的 `.3mf` 切片。
 3. **前後台職責分離**：前台訪客只讀取公開選項與啟用設定檔資訊；後台管理者擁有完整 `.3mf` 設定檔上傳、切換與刪除權限。
 
 ---
@@ -168,12 +168,11 @@ flowchart TD
 ```
 
 #### 4.1 切片設定檔管理 (3MF Slicer Profiles)
-- **單一 `.3mf` 專案設定檔架構**：取代過去維護數十個分散的 `machine` / `process` / `filament` JSON 與 `datadir` 目錄，直接讀取 OrcaSlicer 匯出的 `.3mf` 專案檔內建之 `Metadata/project_settings.config`（已將機台、工藝、線材完整攤平合併為單一 JSON）。
-- **多設定檔集中管理與線上熱切換 (`orca/profiles/`)**：
-  - 目錄下可存放多個 `.3mf` 設定檔（例如 `ke.3mf`、`petg_020.3mf`），由 `active.json`、`runtime_config.json` 或環境變數 `ORCA_ACTIVE_PROFILE` 指定當前預設 `active_profile_id`。
-  - 自動從 `.3mf` 解析機台名稱 (`printer_model`)、工藝名稱 (`print_settings_id`)、線材名稱、材質種類 (`filament_type`)、代表色票 (`filament_color`)、廠商 (`filament_vendor`)、標準層高 (`layer_height`)、填充密度 (`sparse_infill_density`)、噴嘴口徑 (`nozzle_diameter`)、噴嘴與熱床目標溫度 (`nozzle_temperature` / `hot_plate_temp`)、列印範圍 (`build_volume`) 以及 8 碼設定特徵雜湊 (`config_hash`)。
-  - 後台 `/admin` 可直接一鍵切換啟用的 `.3mf` 設定檔（`POST /api/v1/admin/slicer/profiles/{profile_id}/activate`），寫入 `runtime_config.json` 與 `active.json`，並透過 `/api/v1/site-config` 同步給 Worker 帶入切片 `profile_id`。
-- **嚴格指定機制（Fail-Fast）**：若請求未帶 `profile_id` 且系統未設定 `active_profile_id`，或指定的 `{profile_id}.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意抓檔案替補。
+- **單一 `.3mf` 專案設定檔架構**：取代過去維護數十個分散的 `machine` / `process` / `filament` JSON，直接讀取 OrcaSlicer 匯出的 `.3mf` 專案檔內建之 `Metadata/project_settings.config`（已將機台、工藝、線材完整攤平合併為單一 JSON）。
+- **全後台上傳管理與遠端自動同步 (`data/profiles/`)**：
+  - 專案不內建預設 `.3mf`，統一於 `/admin`「3MF 設定檔與材質」分頁上傳至持久化目錄 `data/profiles/`（`CUSTOM_PROFILES_DIR`），由 `runtime_config.json` 記錄當前啟用之 `active_profile_id`。
+  - 啟用或上傳時自動同步至共享 `orca-slicer` 微服務（若遠端掛載目錄唯讀則自動寫入 `ORCA_SYNCED_PROFILES_DIR`），並自動解析機台名稱、工藝名稱、線材種類／色票／廠商、層高、填充率、噴嘴口徑、目標溫度、列印範圍 (`build_volume`) 與 8 碼設定雜湊 (`config_hash`)，再透過 `/api/v1/site-config` 同步給前台與 Cloudflare Worker。
+- **嚴格指定機制（Fail-Fast）**：若請求未帶 `profile_id` 且後台尚未啟用任何 `.3mf`，或指定的 `{profile_id}.3mf` 不存在，立即拋出 `SlicerProfileError`（HTTP 422 `PROFILE_NOT_SPECIFIED` / `PROFILE_NOT_FOUND`），絕不任意抓檔案替補。
 
 #### 4.2 多印表機驅動抽象層與群組管理 (`PrinterDriver` / `PrinterRegistry` / `AdminPrintersTab.vue`)
 - **統一驅動抽象取代單機特例**：比照 `commerce` 金流外掛設計，`app/services/printer/` 定義 `PrinterDriver` 介面與 `PrinterCapabilities` 能力宣告（`supports_remote_dispatch`、`supports_telemetry`、`supports_camera`、`supports_timelapse`、`supports_pause_resume`、`supports_cancel`、`supports_emergency_stop`、`supports_firmware_restart`、`supports_manual_status`、`artifact_format`、`max_colors`）：
@@ -193,11 +192,14 @@ flowchart LR
     Reg -. "未來擴充" .-> D3["BambuLanPrinterDriver<br>FTPS + MQTT"]
 ```
 
-#### 4.3 計價、金流與營運規則熱更新 (`RuntimeConfigStore`)
+#### 4.3 計價、金流、即時日誌與營運規則熱更新 (`RuntimeConfigStore` + `log_stream`)
 - 後台 `/admin` 可直接修改並持久化至 `data/runtime_config.json`（透過 `GET /api/v1/site-config` 即時同步至前台與 Cloudflare Worker）：
-  - 每克單價 (`price_per_gram`)、最低起印費 (`min_print_fee`)、7-11 店到店超商運費 (`cvs_shipping_fee`) 與滿額免運門檻 (`free_shipping_threshold`)。
+  - **透明計價公式**：`印製費 = max(最低起印費, ⌈克重 × 每克單價 + 分鐘 × 每分鐘工時費⌉)` + `超商運費`（預設 `price_per_gram=3`、`price_per_hour=30` 即 `NT$ 0.5/分鐘`、`min_print_fee=80`、`cvs_shipping_fee=60`，支援滿額免運 `free_shipping_threshold`，無額外後處理／質檢費）。
   - 金流模式 (`none` / `ecpay`)、綠界測試/正式環境切換、物流模式 (`mock` / `ecpay`)。
   - 首頁頂部商店公告 (`announcement`)、客服信箱/電話/營業時間，以及單次上傳大小上限 (`max_upload_size_mb`) 與切片逾時秒數 (`slice_timeout_sec`)。
+- **跨服務即時系統日誌監測 (`/admin` 第五大分頁 `AdminLogsTab.vue`)**：
+  - `backend`、`orca` 與 `mailer` 三個服務皆內建記憶體環形日誌廣播器 (`log_stream.py`)，自動遮罩 Bearer Token、Password 與密鑰欄位。
+  - 主後端透過 HTTP/SSE 跨容器（亦支援跨主機）聚合三服務日誌，提供 `/admin` 依服務來源與等級即時篩選、串流與清空。
 
 #### 4.4 獨立輕量郵件通知微服務與 R2 高畫質縮時連結架構 (`cloudprint-backend/mailer/` + `r2_storage.py`)
 比照 `orca/` 切片微服務的獨立容器與金鑰隔離原則，交易郵件發送獨立拆為輕量 **`cloudprint-mailer`** 容器（無 `ffmpeg` 依賴、純 JSON 介面，隨 `docker compose --profile full` 或 `--profile mailer` 啟動，不對外暴露公網 Port，僅供 `cloudprint-edge` 內網以 `Authorization: Bearer <MAILER_API_KEY>` 呼叫）：
@@ -260,14 +262,15 @@ OrcaSlicer \
 
 若啟用遠端切片微服務（`REMOTE_SLICER_URL`），主後端僅轉發 `profile_id` 與 `orientation`（不允許呼叫端直接注入設定 JSON），確保所有切片皆使用容器與版本庫內建的受信任 `.3mf` 設定檔。
 
-### 後端服務領域分層架構 (`app/services/` PEP 420 Namespace Packages)
+### 後端服務領域分層架構 (`app/services/` & `orca/` PEP 420 Namespace Packages)
 
-為保持程式碼隨功能擴展依然整潔高內聚，後端 `app/services/` 依領域拆分為五大子資料夾：
-- `app/services/core/`：`admin_auth.py`（雙軌管理員驗證）、`runtime_config.py`（後台動態設定持久化）
+為保持程式碼隨功能擴展依然整潔高內聚，後端全專案採無 `__init__.py` 的 PEP 420 Namespace Package 設計：
+- `app/services/core/`：`admin_auth.py`（雙軌管理員驗證）、`runtime_config.py`（後台動態設定持久化）、`log_stream.py`（跨服務即時日誌聚合與遮罩）、`r2_storage.py`（純標準庫 AWS SigV4 R2 上傳）
 - `app/services/orders/`：`store.py`（訂單狀態機與 SSE 推播）、`coupons.py`（優惠碼核銷與動態清單）
-- `app/services/slicing/`：`slicer.py`（三層快取與 CLI/遠端調度）、`profiles.py`（`.3mf` 規格解析與切換）、`gcode_metadata.py`（G-code 解析與動態計價）、`gcode_utils.py`（G-code 安全掃描）、`stl_utils.py`、`threemf_utils.py`、`printables.py`
+- `app/services/slicing/`：`slicer.py`（三層快取、受控強度檔位 `standard`/`durable`/`strong` 與 CLI/遠端調度）、`profiles.py`（`.3mf` 規格解析與切換）、`gcode_metadata.py`（G-code 解析與含工時費之動態計價）、`gcode_utils.py`（G-code 安全掃描）、`stl_utils.py`、`threemf_utils.py`、`printables.py`
 - `app/services/printer/`：`base.py`（`PrinterDriver` / `PrinterCapabilities` / `PrinterConfig` 與 SSRF URL 驗證）、`drivers.py`（`MoonrakerPrinterDriver` 與 `ManualArtifactDriver`）、`registry.py`（`PrinterRegistry` 群組註冊、熱重載與 `resolve_for_order`）、`moonraker.py`（多實例 `MoonrakerClient` 與 `moonraker-timelapse`）、`camera.py`（多機台 WebSocket 影像廣播）、`camera_auth.py`（綁定 `printer_id` 之攝影機權限與一次性 ticket）、`dispatcher.py`（多機台派工鎖、能力導向調度與精準急停）
-- `app/services/notifications/`：`mailer.py`（冪等訂單確認信、完工縮時輪詢下載與呼叫獨立 `cloudprint-mailer` 微服務）
+- `app/services/notifications/`：`mailer.py`（冪等訂單確認信、完工縮時 R2 直傳與呼叫獨立 `cloudprint-mailer` 微服務）
+- `orca/`（獨立切片微服務模組化拆解）：`config.py`、`auth.py`、`threemf.py`、`gcode.py`、`profiles.py`、`slicer.py`、`log_stream.py`、`main.py`（統一由 `uvicorn orca.main:app` 啟動）
 
 ---
 
