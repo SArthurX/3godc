@@ -420,14 +420,24 @@ def _start_gateway_session(order_record: dict, gateway: PaymentGateway) -> dict:
     tracking_url = f"/order/{order_id}#token={access_token}"
     weight_g = float((order_record.get("pricing") or {}).get("weight_g") or 0)
 
-    backend_base = settings.public_backend_url.rstrip("/")
-    frontend_base = settings.public_frontend_url.rstrip("/")
+    backend_base = (settings.public_backend_url or "").strip().rstrip("/")
+    frontend_base = (settings.public_frontend_url or "").strip().rstrip("/")
+    if not backend_base.startswith(("https://", "http://")):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="尚未設定有效的 PUBLIC_BACKEND_URL，無法建立外部金流回呼網址。",
+        )
     return_url = f"{backend_base}/api/v1/commerce/webhook/{gateway.provider_name}"
 
     custom_tracking = str(order_record.get("tracking_url") or "").strip()
     if custom_tracking.startswith(("https://", "http://")):
         client_back_url = custom_tracking
     else:
+        if not frontend_base.startswith(("https://", "http://")):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="尚未設定有效的 PUBLIC_FRONTEND_URL，無法建立付款完成導回網址。",
+            )
         client_back_url = f"{frontend_base}{tracking_url}"
 
     custom_item_name = str(order_record.get("item_name") or "").strip()
@@ -682,7 +692,12 @@ async def create_logistics_map(req: LogisticsMapRequest):
     if not gateway:
         return {"provider": "mock", "action": "mock"}
 
-    backend_base = settings.public_backend_url.rstrip("/")
+    backend_base = (settings.public_backend_url or "").strip().rstrip("/")
+    if not backend_base.startswith(("https://", "http://")):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="尚未設定有效的 PUBLIC_BACKEND_URL，無法開啟超商電子地圖回呼。",
+        )
     reply_url = f"{backend_base}/api/v1/commerce/logistics/map/callback"
     try:
         res = gateway.build_map_Redirect(

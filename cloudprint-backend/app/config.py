@@ -25,17 +25,8 @@ class Settings(BaseSettings):
     environment: str = "production"   # "development" | "production"
     enable_docs: bool = False         # 生產環境預設關閉 /docs 與 OpenAPI 文件，避免架構外洩
 
-    # ── 安全與 CORS 白名單 ───────────────────────
-    # 允許跨站請求的來源（逗號分隔）
-    allowed_origins: str = (
-        "https://cloudprint.quantumiceball.com,"
-        "https://quantumiceball.com,"
-        "https://api.quantumiceball.com,"
-        "http://localhost:5173,"
-        "http://127.0.0.1:5173,"
-        "http://localhost:3000"
-    )
-    # 管理員金鑰（用於緊急停止與後續管理 API）
+    # ── 安全與 CORS 白名單（逗號分隔；留空則不允許跨站請求，需於 .env 明確設定）──
+    allowed_origins: str = ""
     admin_token: str = ""
 
     @property
@@ -43,20 +34,10 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
 
     # ── OrcaSlicer CLI ──────────────────────────
-    # 設為 True 時不呼叫真實 OrcaSlicer，回傳模擬數據（開發/測試用）
     mock_slicer: bool = False
-
-    # OrcaSlicer 可執行檔路徑
-    orca_slicer_path: str = "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
-
-    # 管理後台上傳之 3MF 專案設定檔持久化目錄（預設 ./data/profiles）
+    orca_slicer_path: str = ""
     custom_profiles_dir: str = "./data/profiles"
     orca_active_profile: str = ""
-
-    # 相容舊版：OrcaSlicer --datadir / --load-settings / --load-filaments（若未提供 3MF 時備用）
-    orca_slicer_datadir: str = ""
-    orca_settings_paths: str = ""
-    orca_filament_path: str = ""
 
     # 遠端切片伺服器 URL（若設定則優先轉發給雲端微服務切片，如 Render / HuggingFace，適合樹莓派）
     # 例: "https://your-orca-cloud.onrender.com/slice"
@@ -102,16 +83,16 @@ class Settings(BaseSettings):
     cf_access_aud: str = ""              # Zero Trust Application Audience (AUD) Tag
     cf_access_allowed_emails: str = ""   # 選填：允許的管理員 Email 白名單（逗號分隔）
 
-    # ── 金流與物流外掛切換 (預設 none / mock，不耦合任何特定廠商) ──
+    # ── 金流與物流外掛切換（網址不寫死預設值，啟用外部金流／物流時須於 .env 設定）──
     payment_provider: str = "none"
     logistics_provider: str = "mock"
-    public_frontend_url: str = "https://cloudprint.quantumiceball.com"
-    public_backend_url: str = "https://api.quantumiceball.com"
+    public_frontend_url: str = ""
+    public_backend_url: str = ""
 
     # ── Email 通知微服務與縮時攝影設定（未設定 MAILER_URL 時自動靜默略過）──
-    mailer_url: str = ""                 # 例: "http://mailer:8000" 或 "http://cloudprint-mailer:8000"
-    mailer_api_key: str = ""             # 需與 mailer 容器的 MAILER_API_KEY 一致
-    mailer_brand_name: str = "CloudPrint 3D"
+    mailer_url: str = ""
+    mailer_api_key: str = ""
+    mailer_brand_name: str = ""
     timelapse_enabled: bool = True       # 列印完工時是否自動向機台抓取縮時並上傳 R2 提供高畫質連結
     timelapse_wait_timeout_sec: int = 90 # 完工後等待 Moonraker 轉檔完成之最長秒數
     timelapse_poll_interval_sec: float = 5.0

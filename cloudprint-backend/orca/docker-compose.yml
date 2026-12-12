@@ -11,7 +11,6 @@ services:
       - PORT=8000
       - ORCA_API_KEY=${ORCA_API_KEY}
       - ORCA_CUSTOM_PROFILES_DIR=/app/data/profiles
-      - ORCA_ACTIVE_PROFILE=${ORCA_ACTIVE_PROFILE:-}
       - MAX_CONCURRENT_SLICES=${MAX_CONCURRENT_SLICES:-2}
     volumes:
       - ./custom_profiles:/app/data/profiles

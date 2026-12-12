@@ -364,6 +364,10 @@ class SlicerService:
         strength: str = "standard",
     ) -> SliceResult:
         """呼叫真實 OrcaSlicer CLI 執行切片（透過 Semaphore 限制並行上限以防止 CPU 耗盡）。"""
+        if not (settings.orca_slicer_path or "").strip():
+            raise SliceFailedError(
+                "尚未設定 ORCA_SLICER_PATH 或 REMOTE_SLICER_URL，無法執行切片。"
+            )
         stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
         effective_job_id = job_id or stl_paths[0].stem
         normalized_strength = normalize_strength(strength)
