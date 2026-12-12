@@ -40,7 +40,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Verify Python syntax & bytecode compilation
-        run: python -m compileall -q app tests
+        run: python -m compileall -q app orca mailer scripts tests
 
       - name: Run unittest smoke & integration suite
         env:

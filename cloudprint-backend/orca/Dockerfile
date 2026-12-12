@@ -36,7 +36,7 @@ RUN if [ "$TARGETARCH" = "arm64" ] || [ "$(uname -m)" = "aarch64" ]; then \
     && ./OrcaSlicer.AppImage --appimage-extract \
     && rm OrcaSlicer.AppImage \
     && chmod -R a+rX /opt/orcaslicer/squashfs-root \
-    && chmod a+x /opt/orcaslicer/squashfs-root/AppRun /opt/orcaslicer/squashfs-root/bin/* 2>/dev/null || true \
+    && { chmod a+x /opt/orcaslicer/squashfs-root/AppRun /opt/orcaslicer/squashfs-root/bin/* 2>/dev/null || true; } \
     && ln -s /opt/orcaslicer/squashfs-root/AppRun /usr/local/bin/orca-slicer
 
 # 3. 建立 Python 虛擬環境並安裝依賴

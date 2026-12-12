@@ -33,6 +33,9 @@ concurrency:
   group: oci-deploy
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     name: Sync & Reload Containers on OCI A1
@@ -141,19 +144,27 @@ jobs:
         run: |
           wait_healthy() {
             CONTAINER_NAME="$1"
-            if ! docker ps --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
+            STATE=$(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || true)
+            if [ -z "$STATE" ]; then
               return 0
             fi
             for i in $(seq 1 10); do
-              if docker exec "$CONTAINER_NAME" curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
+              STATE=$(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || true)
+              if [ "$STATE" = "exited" ] || [ "$STATE" = "dead" ]; then
+                echo "::error::Container ${CONTAINER_NAME} stopped unexpectedly (state=${STATE})"
+                docker logs --tail 40 "$CONTAINER_NAME" || true
+                return 1
+              fi
+              if [ "$STATE" = "running" ] && docker exec "$CONTAINER_NAME" curl -fsS http://localhost:8000/health >/dev/null 2>&1; then
                 docker exec "$CONTAINER_NAME" curl -fsS http://localhost:8000/health
                 echo ""
                 return 0
               fi
               sleep 2
             done
-            docker exec "$CONTAINER_NAME" curl -fsS http://localhost:8000/health
-            echo ""
+            echo "::error::Container ${CONTAINER_NAME} failed health check (state=${STATE})"
+            docker logs --tail 40 "$CONTAINER_NAME" || true
+            return 1
           }
 
           PREFIX="${{ steps.target.outputs.prefix }}"
