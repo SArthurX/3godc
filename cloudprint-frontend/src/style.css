@@ -37,19 +37,15 @@
   --font-body: 'Inter', 'Noto Sans JP', system-ui, sans-serif;
 }
 
-/* ── Auto & Toggleable Theme (預設跟隨瀏覽器，亦支援手動切換溫潤霧灰深色模式) ── */
+/* ── Theme Tokens Override (預設固定淺米白；僅在手動設 data-theme="dark" 時啟用深灰模式) ── */
 @layer base {
   :root {
-    color-scheme: light dark;
-  }
-
-  :root[data-theme="light"] {
     color-scheme: light;
   }
 
   :root[data-theme="dark"] {
     color-scheme: dark;
-    /* Background & Surface — Soft Warm Gray Atelier (溫潤霧灰清水模風) */
+    /* Background & Surface — Soft Warm Gray Atelier (保留待日後微調啟用) */
     --color-cream: #2F2E2C;
     --color-oatmeal: #383633;
     --color-linen: #403E3B;
@@ -70,28 +66,6 @@
     /* Status */
     --color-sage: #A4C4A0;
     --color-rose: #DE9A9A;
-  }
-
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      color-scheme: dark;
-      --color-cream: #2F2E2C;
-      --color-oatmeal: #383633;
-      --color-linen: #403E3B;
-
-      --color-clay: #55524D;
-      --color-stone: #706C65;
-
-      --color-charcoal: #F5F2EC;
-      --color-warm-gray: #CBC5BC;
-      --color-light-gray: #A39D94;
-
-      --color-terracotta: #DDA978;
-      --color-copper: #CB9564;
-
-      --color-sage: #A4C4A0;
-      --color-rose: #DE9A9A;
-    }
   }
 }
 

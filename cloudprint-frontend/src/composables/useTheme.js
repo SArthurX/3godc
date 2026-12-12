@@ -1,85 +1,62 @@
 import { ref } from 'vue'
 
+// 總開關：目前暫時關閉深色模式，日後改設為 true 即可恢復導覽列切換鈕（仍預設淺米白，不隨瀏覽器自動切換）
+export const DARK_MODE_ENABLED = false
+
 const STORAGE_KEY = 'cloudprint_theme'
 const LIGHT_BG = '#FDFBF7'
 const DARK_BG = '#2F2E2C'
 
-function readSystemDark() {
-  return (
-    typeof window !== 'undefined' &&
-    Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
-  )
-}
-
 function readStoredPreference() {
+  if (!DARK_MODE_ENABLED) return 'light'
   try {
     const val = localStorage.getItem(STORAGE_KEY)
-    return val === 'light' || val === 'dark' ? val : ''
+    return val === 'dark' ? 'dark' : 'light'
   } catch (_) {
-    return ''
+    return 'light'
   }
 }
 
-function resolveIsDark() {
-  const stored = readStoredPreference()
-  if (stored === 'dark') return true
-  if (stored === 'light') return false
-  return readSystemDark()
-}
-
-export const isDarkTheme = ref(resolveIsDark())
+export const isDarkTheme = ref(readStoredPreference() === 'dark')
 
 let initialized = false
 
-function syncDom(dark, explicitPreference = '') {
+function syncDom(dark) {
   if (typeof document === 'undefined') return
   const root = document.documentElement
-  if (explicitPreference === 'light' || explicitPreference === 'dark') {
-    root.dataset.theme = explicitPreference
+  if (DARK_MODE_ENABLED && dark) {
+    root.dataset.theme = 'dark'
   } else {
-    delete root.dataset.theme
+    root.dataset.theme = 'light'
   }
-  const meta = document.querySelector('meta[name="theme-color"]:not([media])')
+  const meta = document.querySelector('meta[name="theme-color"]')
   if (meta) {
-    meta.setAttribute('content', dark ? DARK_BG : LIGHT_BG)
+    meta.setAttribute('content', DARK_MODE_ENABLED && dark ? DARK_BG : LIGHT_BG)
   }
-  window.dispatchEvent(new CustomEvent('cloudprint-theme-change', { detail: { dark } }))
+  window.dispatchEvent(new CustomEvent('cloudprint-theme-change', { detail: { dark: Boolean(DARK_MODE_ENABLED && dark) } }))
 }
 
 export function initTheme() {
   if (initialized || typeof window === 'undefined') return
   initialized = true
-  const stored = readStoredPreference()
-  isDarkTheme.value = resolveIsDark()
-  syncDom(isDarkTheme.value, stored)
-
-  if (window.matchMedia) {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)')
-    mq.addEventListener?.('change', (e) => {
-      // 僅在未手動鎖定主題時自動跟隨瀏覽器變更
-      if (!readStoredPreference()) {
-        isDarkTheme.value = e.matches
-        syncDom(e.matches, '')
-      }
-    })
-  }
+  isDarkTheme.value = readStoredPreference() === 'dark'
+  syncDom(isDarkTheme.value)
 }
 
 export function toggleTheme() {
+  if (!DARK_MODE_ENABLED) return
   const nextDark = !isDarkTheme.value
-  const nextPref = nextDark ? 'dark' : 'light'
   isDarkTheme.value = nextDark
   try {
-    localStorage.setItem(STORAGE_KEY, nextPref)
+    localStorage.setItem(STORAGE_KEY, nextDark ? 'dark' : 'light')
   } catch (_) {}
-  syncDom(nextDark, nextPref)
+  syncDom(nextDark)
 }
 
 export function getEffectiveIsDark() {
+  if (!DARK_MODE_ENABLED) return false
   if (typeof document !== 'undefined') {
-    const explicit = document.documentElement.dataset.theme
-    if (explicit === 'dark') return true
-    if (explicit === 'light') return false
+    return document.documentElement.dataset.theme === 'dark'
   }
-  return readSystemDark()
+  return false
 }

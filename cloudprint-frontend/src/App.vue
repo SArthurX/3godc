@@ -3,7 +3,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { ref, computed, onMounted } from 'vue'
 import { pricingInfo, contactInfo, slicerConfig, loadSiteConfig, formatPricePerMinute } from './composables/useSiteConfig.js'
 import { useOnboardingGuide } from './composables/useOnboardingGuide.js'
-import { isDarkTheme, initTheme, toggleTheme } from './composables/useTheme.js'
+import { DARK_MODE_ENABLED, isDarkTheme, initTheme, toggleTheme } from './composables/useTheme.js'
 import BrandLogo from './components/BrandLogo.vue'
 import GuideModal from './components/GuideModal.vue'
 
@@ -225,8 +225,9 @@ function onPricingFocusOut(event) {
             訂單查詢
           </router-link>
 
-          <!-- 主題切換（預設跟隨瀏覽器，點擊手動切換米白／霧灰） -->
+          <!-- 主題切換（目前由 DARK_MODE_ENABLED 關閉，預設固定原版淺米白） -->
           <button
+            v-if="DARK_MODE_ENABLED"
             type="button"
             @click="toggleTheme"
             :aria-label="isDarkTheme ? '切換至淺米白主題' : '切換至深灰主題'"
