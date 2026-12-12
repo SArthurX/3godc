@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # 2. 下載官方 OrcaSlicer Linux AppImage 並解壓（自動依 TARGETARCH 選擇 x86_64 或 ARM64 aarch64 原生版本）
 ARG TARGETARCH
-ARG ORCA_VERSION=v2.5.2
+ARG ORCA_VERSION=v2.5.3
 
 WORKDIR /opt/orcaslicer
 RUN if [ "$TARGETARCH" = "arm64" ] || [ "$(uname -m)" = "aarch64" ]; then \
