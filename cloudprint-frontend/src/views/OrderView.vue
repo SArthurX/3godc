@@ -671,18 +671,6 @@ onUnmounted(() => {
             查詢訂單
           </button>
         </form>
-
-        <!-- Demo order shortcut for reviewers / MVP -->
-        <div class="mt-8 pt-6 border-t border-clay/60 flex flex-col sm:flex-row items-center justify-center gap-2 text-xs text-warm-gray">
-          <span>尚未送出訂單？</span>
-          <button
-            type="button"
-            @click="handleSearch('CP-20261017-0842')"
-            class="text-terracotta hover:text-copper underline underline-offset-4 tracking-wide font-medium cursor-pointer transition-colors"
-          >
-            直接載入示範訂單 (CP-20261017-0842)
-          </button>
-        </div>
       </div>
     </div>
 
