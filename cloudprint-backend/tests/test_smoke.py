@@ -171,6 +171,26 @@ class TestSlicerModulesSplit(unittest.TestCase):
                 slicer.slicer_service._find_gcode(out_dir, stl_a)
             self.assertIn("plate overflow", (ctx.exception.stderr or "").lower())
 
+    def test_strength_preset_overrides_whitelist(self) -> None:
+        raw_3mf = _make_sample_3mf_bytes({"wall_loops": "2", "sparse_infill_density": "10%"})
+        prof = slicer_profiles._parse_3mf_bytes(raw_3mf, "ender3_pla_test", Path("/tmp/ender3_pla_test.3mf"))
+
+        self.assertEqual(slicer.normalize_strength("durable"), "durable")
+        self.assertEqual(slicer.normalize_strength("STRONG"), "strong")
+        self.assertEqual(slicer.normalize_strength("invalid_hack"), "standard")
+
+        std_cfg = json.loads(slicer.apply_strength_overrides(prof.cli_settings_json, "standard").decode("utf-8"))
+        self.assertEqual(std_cfg["wall_loops"], "2")
+        self.assertEqual(std_cfg["sparse_infill_density"], "10%")
+
+        durable_cfg = json.loads(slicer.apply_strength_overrides(prof.cli_settings_json, "durable").decode("utf-8"))
+        self.assertEqual(durable_cfg["wall_loops"], "3")
+        self.assertEqual(durable_cfg["sparse_infill_density"], "25%")
+
+        strong_cfg = json.loads(slicer.apply_strength_overrides(prof.cli_settings_json, "strong").decode("utf-8"))
+        self.assertEqual(strong_cfg["wall_loops"], "4")
+        self.assertEqual(strong_cfg["sparse_infill_density"], "40%")
+
 
 class TestRuntimeConfigStore(unittest.TestCase):
     """驗證 RuntimeConfigStore 的持久化、欄位邊界保護與動態計價。"""

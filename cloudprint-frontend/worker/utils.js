@@ -28,6 +28,7 @@ export function buildSliceEstimatePayload({
   remoteJobId = null,
   filename,
   orientation,
+  strength = 'standard',
 }) {
   return {
     model_weight_g: weightG,
@@ -45,6 +46,7 @@ export function buildSliceEstimatePayload({
     stl_filename: filename,
     gcode_filename: `${jobId}.gcode`,
     orientation,
+    strength,
   }
 }
 

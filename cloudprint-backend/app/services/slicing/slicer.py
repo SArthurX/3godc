@@ -10,6 +10,7 @@ CloudPrint Backend — OrcaSlicer CLI / Cloud 切片執行服務
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 import secrets
@@ -42,6 +43,35 @@ from app.services.slicing.profiles import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 受控強度預設檔白名單（對應 OrcaSlicer wall_loops 與 sparse_infill_density）
+STRENGTH_PRESETS: dict[str, dict[str, str]] = {
+    "standard": {},  # 日常擺飾：沿用 3MF 設定檔預設值
+    "durable": {"wall_loops": "3", "sparse_infill_density": "25%"},  # 加強耐用
+    "strong": {"wall_loops": "4", "sparse_infill_density": "40%"},  # 高強度結構
+}
+
+_MOCK_STRENGTH_MULTIPLIER: dict[str, float] = {
+    "standard": 1.0,
+    "durable": 1.25,
+    "strong": 1.55,
+}
+
+
+def normalize_strength(strength: str | None) -> str:
+    """正規化強度檔位，不在白名單內一律退回 standard。"""
+    key = (strength or "standard").strip().lower()
+    return key if key in STRENGTH_PRESETS else "standard"
+
+
+def apply_strength_overrides(cli_settings_json: bytes, strength: str) -> bytes:
+    """將白名單強度預設檔覆寫至 OrcaSlicer profile_settings.json。"""
+    overrides = STRENGTH_PRESETS.get(normalize_strength(strength))
+    if not overrides:
+        return cli_settings_json
+    cfg = json.loads(cli_settings_json.decode("utf-8"))
+    cfg.update(overrides)
+    return json.dumps(cfg, ensure_ascii=False).encode("utf-8")
 
 
 class SliceTimeoutError(SlicerError):
@@ -112,6 +142,7 @@ class SlicerService:
         orientation: str = "original",
         profile_id: str | None = None,
         job_id: str | None = None,
+        strength: str = "standard",
     ) -> SliceResult:
         """執行切片並回傳結果（支援單一模型或同盤多模型自動排列切片）。
 
@@ -157,15 +188,29 @@ class SlicerService:
             except Exception as e:
                 logger.debug(f"R2 快取檢查略過: {e}")
 
+        normalized_strength = normalize_strength(strength)
         if settings.mock_slicer:
-            result = self._mock_result(job_id=effective_job_id, profile=profile, model_count=len(stl_paths))
+            result = self._mock_result(
+                job_id=effective_job_id,
+                profile=profile,
+                model_count=len(stl_paths),
+                strength=normalized_strength,
+            )
         elif settings.remote_slicer_url:
             result = await self._run_remote_slice(
-                stl_paths, profile=profile, orientation=orientation, job_id=effective_job_id
+                stl_paths,
+                profile=profile,
+                orientation=orientation,
+                job_id=effective_job_id,
+                strength=normalized_strength,
             )
         else:
             result = await self._run_real_slice(
-                stl_paths, profile=profile, orientation=orientation, job_id=effective_job_id
+                stl_paths,
+                profile=profile,
+                orientation=orientation,
+                job_id=effective_job_id,
+                strength=normalized_strength,
             )
 
         self._cache[effective_job_id] = result
@@ -176,12 +221,16 @@ class SlicerService:
         job_id: str | None = None,
         profile: ThreeMFProfile | None = None,
         model_count: int = 1,
+        strength: str = "standard",
     ) -> SliceResult:
         """Mock Mode — 回傳模擬切片結果，供開發測試。"""
         count = max(1, int(model_count))
-        weight_g = round(42.5 * count, 1)
-        print_time_sec = 7200 * count
-        logger.info(f"🔧 Mock Mode: 回傳模擬切片數據 (模型數量: {count}, 總重: {weight_g}g)")
+        mult = _MOCK_STRENGTH_MULTIPLIER.get(normalize_strength(strength), 1.0)
+        weight_g = round(42.5 * count * mult, 1)
+        print_time_sec = int(round(7200 * count * mult))
+        logger.info(
+            f"🔧 Mock Mode: 回傳模擬切片數據 (模型數量: {count}, 強度: {strength}, 總重: {weight_g}g)"
+        )
         filename = f"{job_id}.gcode" if job_id else "mock_model.gcode"
         mock_gcode = settings.gcode_path / filename
         nozzle_t = profile.nozzle_target if profile else None
@@ -214,16 +263,18 @@ class SlicerService:
         profile: ThreeMFProfile,
         orientation: str = "original",
         job_id: str | None = None,
+        strength: str = "standard",
     ) -> SliceResult:
         """呼叫遠端 OrcaSlicer 雲端微服務執行切片（透過 Semaphore 限制並行防刷）。
         僅傳遞 profile_id，由遠端服務載入容器內建的受信任 .3mf 設定檔。
         """
         stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
         effective_job_id = job_id or stl_paths[0].stem
+        normalized_strength = normalize_strength(strength)
         async with self._remote_slice_semaphore:
             logger.info(
                 f"🌐 呼叫遠端切片伺服器: {settings.remote_slicer_url} "
-                f"(設定檔: {profile.profile_id}, 擺放策略: {orientation}, 模型數: {len(stl_paths)})"
+                f"(設定檔: {profile.profile_id}, 擺放策略: {orientation}, 強度: {normalized_strength}, 模型數: {len(stl_paths)})"
             )
             auth_headers = {}
             if settings.orca_api_key:
@@ -243,6 +294,7 @@ class SlicerService:
                         ]
                     data = {
                         "orientation": orientation,
+                        "strength": normalized_strength,
                         "profile_id": profile.profile_id,
                     }
                     resp = await client.post(
@@ -309,10 +361,12 @@ class SlicerService:
         profile: ThreeMFProfile,
         orientation: str = "original",
         job_id: str | None = None,
+        strength: str = "standard",
     ) -> SliceResult:
         """呼叫真實 OrcaSlicer CLI 執行切片（透過 Semaphore 限制並行上限以防止 CPU 耗盡）。"""
         stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
         effective_job_id = job_id or stl_paths[0].stem
+        normalized_strength = normalize_strength(strength)
         async with self._real_slice_semaphore:
             settings.gcode_path.mkdir(parents=True, exist_ok=True)
 
@@ -320,8 +374,16 @@ class SlicerService:
             job_temp_dir = settings.gcode_path / f"tmp_{effective_job_id}_{secrets.token_hex(4)}"
             job_temp_dir.mkdir(parents=True, exist_ok=True)
 
-            cmd = self._build_command(stl_paths, job_temp_dir, profile=profile, orientation=orientation)
-            logger.info(f"🔧 執行 OrcaSlicer (profile={profile.profile_id}, count={len(stl_paths)}): {' '.join(cmd)}")
+            cmd = self._build_command(
+                stl_paths,
+                job_temp_dir,
+                profile=profile,
+                orientation=orientation,
+                strength=normalized_strength,
+            )
+            logger.info(
+                f"🔧 執行 OrcaSlicer (profile={profile.profile_id}, strength={normalized_strength}, count={len(stl_paths)}): {' '.join(cmd)}"
+            )
 
             timeout_sec = float(runtime_config.get_operations()["slice_timeout_sec"])
             try:
@@ -400,6 +462,7 @@ class SlicerService:
         output_dir: Path,
         profile: ThreeMFProfile,
         orientation: str = "original",
+        strength: str = "standard",
     ) -> list[str]:
         """組裝 OrcaSlicer CLI 指令（直接使用明確指定的 3MF 內嵌完整設定檔，並啟用 --arrange 1 自動排盤）。"""
         stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
@@ -424,7 +487,9 @@ class SlicerService:
         cmd.extend(["--arrange", "1"])
 
         extracted_cfg_path = output_dir / "profile_settings.json"
-        extracted_cfg_path.write_bytes(profile.cli_settings_json)
+        extracted_cfg_path.write_bytes(
+            apply_strength_overrides(profile.cli_settings_json, strength)
+        )
         cmd.extend(["--load-settings", str(extracted_cfg_path.resolve())])
         cmd.extend(["--outputdir", str(output_dir.resolve())])
         for p in stl_paths:
@@ -465,6 +530,7 @@ slicer_service = SlicerService()
 __all__ = [
     "GcodeParseError",
     "ProfileManager",
+    "STRENGTH_PRESETS",
     "SliceFailedError",
     "SliceResult",
     "SliceTimeoutError",
@@ -476,10 +542,12 @@ __all__ = [
     "WEIGHT_PATTERN",
     "_parse_3mf_bytes",
     "_parse_build_volume",
+    "apply_strength_overrides",
     "calculate_price",
     "compute_slicer_config_hash",
     "format_time_human",
     "load_3mf_profile",
+    "normalize_strength",
     "parse_gcode_metadata",
     "parse_time_string",
     "profile_manager",

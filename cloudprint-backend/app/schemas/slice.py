@@ -90,6 +90,10 @@ class SliceEstimateResponse(BaseModel):
         default="original",
         description="擺放策略 (original | ground_largest | algorithm_best)",
     )
+    strength: str | None = Field(
+        default="standard",
+        description="強度預設檔 (standard | durable | strong)",
+    )
 
 
 class SliceErrorResponse(BaseModel):

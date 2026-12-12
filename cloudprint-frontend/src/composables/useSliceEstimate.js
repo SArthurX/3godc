@@ -8,9 +8,9 @@ function normalizeFilesInput(fileOrFiles) {
 }
 
 /**
- * 快取鍵產生器：結合單檔或多檔指紋、縮放、擺放策略與目前啟用設定檔／費率雜湊
+ * 快取鍵產生器：結合單檔或多檔指紋、縮放、擺放策略、強度檔位與目前啟用設定檔／費率雜湊
  */
-export function getSliceCacheKey(fileOrFiles, scale = 100, orientation = 'original') {
+export function getSliceCacheKey(fileOrFiles, scale = 100, orientation = 'original', strength = 'standard') {
   const files = normalizeFilesInput(fileOrFiles)
   if (files.length === 0) return ''
   const fileTags = files
@@ -18,7 +18,7 @@ export function getSliceCacheKey(fileOrFiles, scale = 100, orientation = 'origin
     .sort()
     .join('|')
   const cfgTag = `${slicerConfig.activeProfileId || 'def'}_${slicerConfig.configHash || 'h'}_${pricingInfo.pricePerGram}_${pricingInfo.minPrintFee}_${pricingInfo.cvsShippingFee}_${pricingInfo.freeShippingThreshold}`
-  return `${fileTags}_${Math.round(scale)}_${orientation}_${cfgTag}`
+  return `${fileTags}_${Math.round(scale)}_${orientation}_${strength || 'standard'}_${cfgTag}`
 }
 
 // 模組級記憶體快取：同一 Session 內切換擺放或縮放時秒開 (0ms)
@@ -39,16 +39,16 @@ export function useSliceEstimate() {
   /**
    * 檢查當前組合是否已有本機快取
    */
-  const hasCache = (file, scale = 100, orientation = 'original') => {
-    const key = getSliceCacheKey(file, scale, orientation)
+  const hasCache = (file, scale = 100, orientation = 'original', strength = 'standard') => {
+    const key = getSliceCacheKey(file, scale, orientation, strength)
     return Boolean(key && estimateCache.has(key))
   }
 
   /**
    * 取得指定組合的快取結果
    */
-  const getCached = (file, scale = 100, orientation = 'original') => {
-    const key = getSliceCacheKey(file, scale, orientation)
+  const getCached = (file, scale = 100, orientation = 'original', strength = 'standard') => {
+    const key = getSliceCacheKey(file, scale, orientation, strength)
     return key ? estimateCache.get(key) || null : null
   }
 
@@ -76,16 +76,18 @@ export function useSliceEstimate() {
    * @param {File|File[]} fileOrFiles - STL/3MF file(s) to estimate
    * @param {number} [scale=100] - 等比例縮放百分比
    * @param {string} [orientation='original'] - 擺放策略: original | ground_largest | algorithm_best
+   * @param {string} [strength='standard'] - 強度預設檔: standard | durable | strong
    * @returns {Promise<Object|null>} Slice estimate result or null on failure
    */
-  const estimate = async (fileOrFiles, scale = 100, orientation = 'original') => {
+  const estimate = async (fileOrFiles, scale = 100, orientation = 'original', strength = 'standard') => {
     const files = normalizeFilesInput(fileOrFiles)
     if (files.length === 0) {
       error.value = '請選擇有效的 STL 或 3MF 檔案'
       return null
     }
 
-    const key = getSliceCacheKey(files, scale, orientation)
+    const effectiveStrength = strength || 'standard'
+    const key = getSliceCacheKey(files, scale, orientation, effectiveStrength)
 
     // 1. 命中快取：直接秒回，中止先前可能正在發送的請求
     if (key && estimateCache.has(key)) {
@@ -120,6 +122,7 @@ export function useSliceEstimate() {
       }
       formData.append('scale', String(scale))
       formData.append('orientation', orientation)
+      formData.append('strength', effectiveStrength)
 
       const response = await fetch('/api/v1/slice-estimate', {
         method: 'POST',

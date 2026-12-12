@@ -124,6 +124,13 @@ export async function handleSliceEstimate(request, env, ctx) {
       orientation = 'original'
     }
 
+    const VALID_STRENGTHS = ['standard', 'durable', 'strong']
+    let strength = String(formData.get('strength') || 'standard').trim().toLowerCase()
+    if (!VALID_STRENGTHS.includes(strength)) {
+      strength = 'standard'
+    }
+    const strengthSuffix = strength === 'standard' ? '' : `_${strength}`
+
     const rawScale = formData.get('scale')
     const parsedScale = rawScale === null || rawScale === '' ? 100.0 : Number(rawScale)
     if (!Number.isFinite(parsedScale) || parsedScale < 1.0 || parsedScale > 1000.0) {
@@ -168,7 +175,9 @@ export async function handleSliceEstimate(request, env, ctx) {
     let configHash = runtimeCtx.configHash
     let jobId = null
     if (configHash) {
-      const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${scale}_${orientation}_${configHash}`)
+      const jobKeyBuf = new TextEncoder().encode(
+        `${contentHash}_${scale}_${orientation}${strengthSuffix}_${configHash}`
+      )
       jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
     }
 
@@ -193,6 +202,7 @@ export async function handleSliceEstimate(request, env, ctx) {
               remoteJobId: row.remote_job_id,
               filename: row.stl_filename || filename,
               orientation: row.orientation,
+              strength,
             })
           )
         }
@@ -228,6 +238,7 @@ export async function handleSliceEstimate(request, env, ctx) {
             remoteJobId: meta.remoteJobId || null,
             filename,
             orientation,
+            strength,
           })
         )
       }
@@ -253,6 +264,7 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
     sliceFormData.append('scale', String(scale))
     sliceFormData.append('orientation', orientation)
+    sliceFormData.append('strength', strength)
     if (runtimeCtx.profileId) {
       sliceFormData.append('profile_id', runtimeCtx.profileId)
     }
@@ -286,7 +298,9 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
     if (!jobId) {
       const effectiveHash = configHash || sliceData.job_id || 'dynamic'
-      const jobKeyBuf = new TextEncoder().encode(`${contentHash}_${scale}_${orientation}_${effectiveHash}`)
+      const jobKeyBuf = new TextEncoder().encode(
+        `${contentHash}_${scale}_${orientation}${strengthSuffix}_${effectiveHash}`
+      )
       jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
     }
 
@@ -342,6 +356,7 @@ export async function handleSliceEstimate(request, env, ctx) {
               totalPrice: String(totalPrice),
               nozzleTarget: String(nozzleTarget),
               bedTarget: String(bedTarget),
+              strength,
               remoteJobId,
             },
           })
@@ -399,6 +414,7 @@ export async function handleSliceEstimate(request, env, ctx) {
         remoteJobId,
         filename,
         orientation,
+        strength,
       })
     )
   } catch (err) {

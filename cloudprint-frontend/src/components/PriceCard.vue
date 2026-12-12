@@ -15,6 +15,17 @@ const props = defineProps({
 
 const router = useRouter()
 
+const STRENGTH_LABELS = {
+  standard: '日常擺飾',
+  durable: '加強耐用',
+  strong: '高強度',
+}
+
+const formattedStrength = computed(() => {
+  const key = props.result?.strength || 'standard'
+  return STRENGTH_LABELS[key] || STRENGTH_LABELS.standard
+})
+
 const formattedWeight = computed(() => {
   if (!props.result?.model_weight_g && props.result?.model_weight_g !== 0) return '—'
   return `${Number(props.result.model_weight_g).toFixed(2)} g`
@@ -133,6 +144,13 @@ function handleCheckout() {
 
         <!-- Line items with Japanese editorial dotted leaders -->
         <div class="space-y-3.5 mb-6">
+          <!-- Print Strength -->
+          <div class="flex items-baseline justify-between text-sm">
+            <span class="text-xs tracking-[0.1em] text-warm-gray">列印強度</span>
+            <span class="flex-1 mx-3 border-b border-dotted border-clay/80"></span>
+            <span class="text-charcoal font-medium font-body">{{ formattedStrength }}</span>
+          </div>
+
           <!-- Weight -->
           <div class="flex items-baseline justify-between text-sm">
             <span class="text-xs tracking-[0.1em] text-warm-gray">模型重量</span>

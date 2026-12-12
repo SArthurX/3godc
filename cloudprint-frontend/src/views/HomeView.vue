@@ -104,6 +104,44 @@ const orientationIndex = ref(0)
 const orientation = computed(() => ORIENTATION_OPTIONS[orientationIndex.value]?.value || 'original')
 const currentOrientationOption = computed(() => ORIENTATION_OPTIONS[orientationIndex.value] || ORIENTATION_OPTIONS[0])
 
+// 強度預設檔（綁定安全驗證過的外牆層數與填充密度）
+const STRENGTH_OPTIONS = [
+  {
+    value: 'standard',
+    label: '日常擺飾',
+    sublabel: '預設輕量',
+    walls: 2,
+    infill: null, // 沿用啟用 3MF 設定檔預設
+    hint: '適合花瓶、公仔、桌面小物，輕量最省耗材',
+  },
+  {
+    value: 'durable',
+    label: '加強耐用',
+    sublabel: '支架／掛鉤',
+    walls: 3,
+    infill: '25%',
+    hint: '結構更紮實，適合手機架、收納盒與日常實用件',
+  },
+  {
+    value: 'strong',
+    label: '高強度',
+    sublabel: '機構／承壓',
+    walls: 4,
+    infill: '40%',
+    hint: '加厚外牆與高密度填充，抗折抗壓更耐用',
+  },
+]
+const strength = ref('standard')
+const currentStrengthOption = computed(
+  () => STRENGTH_OPTIONS.find((opt) => opt.value === strength.value) || STRENGTH_OPTIONS[0]
+)
+const activeStrengthSpecText = computed(() => {
+  const opt = currentStrengthOption.value
+  const infillText = opt.infill || slicerConfig.infillDensity || '10%'
+  const layerText = slicerConfig.layerHeight ? `${slicerConfig.layerHeight}mm 層高 · ` : ''
+  return `${layerText}${opt.walls} 層外牆 · ${infillText} 填充 · 自動樹狀支撐`
+})
+
 // 成型範圍 (mm)，同步後端當前啟用 3MF 設定檔內嵌成型尺寸（未啟用時為 null）
 const buildVolume = computed(() => slicerConfig.buildVolume || null)
 const SLICE_DEBOUNCE_MS = 600
@@ -131,9 +169,9 @@ function triggerSliceEstimate() {
   clearTimeout(sliceTimer)
   if (scaledOversize.value || expandedFiles.value.length === 0) return
 
-  // 1. 若前端已有此 (files, scale, orientation) 組合的快取，立即套用，不等待防抖
-  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value)) {
-    estimate(expandedFiles.value, scalePercent.value, orientation.value)
+  // 1. 若前端已有此 (files, scale, orientation, strength) 組合的快取，立即套用，不等待防抖
+  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value, strength.value)) {
+    estimate(expandedFiles.value, scalePercent.value, orientation.value, strength.value)
     if (gcodeReady.value && !userPickedTab.value) {
       previewTab.value = 'gcode'
     }
@@ -144,7 +182,7 @@ function triggerSliceEstimate() {
   resetPreview()
   reset()
   sliceTimer = setTimeout(() => {
-    estimate(expandedFiles.value, scalePercent.value, orientation.value)
+    estimate(expandedFiles.value, scalePercent.value, orientation.value, strength.value)
   }, SLICE_DEBOUNCE_MS)
 }
 
@@ -159,8 +197,8 @@ watch(jobId, (newId, oldId) => {
 function onScaleDrag() {
   clearTimeout(sliceTimer)
   if (scaledOversize.value || expandedFiles.value.length === 0) return
-  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value)) {
-    estimate(expandedFiles.value, scalePercent.value, orientation.value)
+  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value, strength.value)) {
+    estimate(expandedFiles.value, scalePercent.value, orientation.value, strength.value)
     return
   }
   if (previewTab.value === 'gcode') {
@@ -177,6 +215,12 @@ function selectOrientation(idx) {
   dismissOrientationTip()
   if (orientationIndex.value === idx) return
   orientationIndex.value = idx
+  triggerSliceEstimate()
+}
+
+function selectStrength(nextStrength) {
+  if (strength.value === nextStrength) return
+  strength.value = nextStrength
   triggerSliceEstimate()
 }
 
@@ -270,11 +314,12 @@ function onFilesSelected(files) {
   baseDims.value = null
   scalePercent.value = 100
   orientationIndex.value = 0 // 預設使用原始設計朝向
+  strength.value = 'standard'
   orientationMenuOpen.value = false
   showOrientationTip.value = false
   resetPreview()
   reset()
-  estimate(expandedFiles.value, 100, 'original')
+  estimate(expandedFiles.value, 100, 'original', 'standard')
 }
 
 function triggerAddMoreFiles() {
@@ -360,6 +405,7 @@ function onReset() {
   baseDims.value = null
   scalePercent.value = 100
   orientationIndex.value = 0
+  strength.value = 'standard'
   orientationMenuOpen.value = false
   showOrientationTip.value = false
   resetPreview()
@@ -781,13 +827,43 @@ function onReset() {
         <div class="lg:col-span-2 animate-fade-in" style="animation-delay: 150ms">
           <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-4">報價試算</p>
 
+          <!-- 列印強度 3 檔選擇（日常擺飾 / 加強耐用 / 高強度） -->
+          <div class="mb-4 rounded-lg border border-clay bg-cream/80 p-3.5">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] tracking-[0.14em] uppercase text-warm-gray font-medium">列印強度</span>
+              <span class="text-[11px] text-terracotta font-medium">{{ currentStrengthOption.label }}</span>
+            </div>
+            <div class="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="列印強度選擇">
+              <button
+                v-for="opt in STRENGTH_OPTIONS"
+                :key="opt.value"
+                type="button"
+                role="radio"
+                :aria-checked="strength === opt.value"
+                @click="selectStrength(opt.value)"
+                class="rounded-md border px-2 py-2 text-center transition-all duration-200 cursor-pointer"
+                :class="
+                  strength === opt.value
+                    ? 'border-terracotta bg-terracotta/10 text-charcoal shadow-2xs'
+                    : 'border-clay/80 bg-linen/50 text-warm-gray hover:border-stone hover:text-charcoal'
+                "
+              >
+                <span class="block text-xs font-medium leading-tight">{{ opt.label }}</span>
+                <span class="mt-0.5 block text-[10px] opacity-75 leading-tight">{{ opt.sublabel }}</span>
+              </button>
+            </div>
+            <p class="mt-2.5 text-[11px] text-light-gray leading-relaxed">
+              {{ activeStrengthSpecText }}
+            </p>
+          </div>
+
           <!-- Error -->
           <div v-if="error" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
             <p class="text-rose text-sm">{{ error }}</p>
             <button
               v-if="!scaledOversize"
               type="button"
-              @click="estimate(expandedFiles, scalePercent, orientation)"
+              @click="estimate(expandedFiles, scalePercent, orientation, strength)"
               class="mt-3 text-xs text-warm-gray hover:text-charcoal underline underline-offset-4 transition-colors cursor-pointer"
             >
               重新嘗試

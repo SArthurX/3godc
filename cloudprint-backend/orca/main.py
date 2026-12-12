@@ -52,6 +52,27 @@ _JOB_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 _slice_semaphore = asyncio.Semaphore(max(1, int(os.getenv("MAX_CONCURRENT_SLICES", "1"))))
 
+# 受控強度預設檔白名單（僅允許安全覆寫外牆層數與稀疏填充密度，絕不接受任意 JSON 注入）
+STRENGTH_PRESETS: dict[str, dict[str, str]] = {
+    "standard": {},  # 日常擺飾：沿用 3MF 設定檔預設值
+    "durable": {"wall_loops": "3", "sparse_infill_density": "25%"},  # 加強耐用
+    "strong": {"wall_loops": "4", "sparse_infill_density": "40%"},  # 高強度結構
+}
+
+
+def normalize_strength(strength: str | None) -> str:
+    key = (strength or "standard").strip().lower()
+    return key if key in STRENGTH_PRESETS else "standard"
+
+
+def apply_strength_overrides(cli_settings_json: bytes, strength: str) -> bytes:
+    overrides = STRENGTH_PRESETS.get(normalize_strength(strength))
+    if not overrides:
+        return cli_settings_json
+    cfg = json.loads(cli_settings_json.decode("utf-8"))
+    cfg.update(overrides)
+    return json.dumps(cfg, ensure_ascii=False).encode("utf-8")
+
 
 def verify_orca_auth(authorization: str | None = Header(None)):
     """強制要求設定並驗證 ORCA_API_KEY Bearer Token，防止未授權公網呼叫。"""
@@ -811,6 +832,7 @@ async def slice_model(
     files: list[UploadFile] | None = File(None, description="多模型同盤列印 STL 或 3MF 檔案清單（≤ 50MB）"),
     scale: float = Form(100.0, description="縮放百分比 (1.0 - 1000.0)"),
     orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
+    strength: str = Form("standard", description="強度預設檔: standard | durable | strong"),
     ground_largest_face: bool = Form(False, description="相容舊版: 是否以最大平整面貼床"),
     ensure_on_bed: bool = Form(True, description="確保模型底部貼齊熱床 Z=0"),
     enable_support: bool = Form(True, description="啟用自動支撐"),
@@ -921,10 +943,13 @@ async def slice_model(
             del raw_bytes
 
         # 組裝 OrcaSlicer 指令（直接由 3MF 內嵌設定生成獨立設定檔，免依賴外部 datadir）
+        effective_strength = normalize_strength(strength)
         isolated_datadir = work_dir / "datadir"
         isolated_datadir.mkdir(parents=True, exist_ok=True)
         extracted_cfg_path = work_dir / "profile_settings.json"
-        extracted_cfg_path.write_bytes(prof["cli_settings_json"])
+        extracted_cfg_path.write_bytes(
+            apply_strength_overrides(prof["cli_settings_json"], effective_strength)
+        )
 
         has_preserved_3mf = preserve_3mf and any(p.suffix.lower() == ".3mf" for p in input_paths)
 
@@ -969,7 +994,9 @@ async def slice_model(
         for p in input_paths:
             cmd.append(str(p.resolve()))
 
-        logger.info(f"[{job_id}] 執行切片 ({len(input_paths)} 件模型): {' '.join(cmd)}")
+        logger.info(
+            f"[{job_id}] 執行切片 ({len(input_paths)} 件模型, strength={effective_strength}): {' '.join(cmd)}"
+        )
 
         async with _slice_semaphore:
             proc = await asyncio.create_subprocess_exec(

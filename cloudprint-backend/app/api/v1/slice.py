@@ -29,6 +29,7 @@ from app.services.slicing.slicer import (
     slicer_service,
     profile_manager,
     load_3mf_profile,
+    normalize_strength,
     calculate_price,
     SlicerProfileError,
     SliceTimeoutError,
@@ -110,6 +111,7 @@ async def slice_estimate(
     files: list[UploadFile] | None = File(None, description="多模型同盤列印 STL/3MF 檔案清單（≤ 50MB）"),
     scale: float = Form(100, ge=1, le=1000, description="等比例縮放百分比"),
     orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
+    strength: str = Form("standard", description="強度預設檔: standard | durable | strong"),
 ):
     """上傳一或多個 STL/3MF 檔案，執行 OrcaSlicer 自動排盤切片試算。"""
     # ── 0. 檢查單 IP 切片速率限制與 Content-Length 標頭 ──
@@ -263,6 +265,7 @@ async def slice_estimate(
     # 結合原始幾何雜湊（多檔時依 part_hash 排序組合）、縮放比例、擺放策略與 3MF 設定指紋，產生命定性 job_id (12 碼十六進位)
     if orientation not in ("original", "ground_largest", "algorithm_best"):
         orientation = "original"
+    strength = normalize_strength(strength)
 
     if len(processed_models) == 1:
         content_hash = processed_models[0][0]
@@ -272,7 +275,10 @@ async def slice_estimate(
         content_hash = hashlib.sha256(combined_hashes.encode()).hexdigest()[:16]
 
     config_hash = profile.config_hash
-    job_id = hashlib.sha256(f"{content_hash}_{round(scale, 2)}_{orientation}_{config_hash}".encode()).hexdigest()[:12]
+    strength_suffix = "" if strength == "standard" else f"_{strength}"
+    job_id = hashlib.sha256(
+        f"{content_hash}_{round(scale, 2)}_{orientation}{strength_suffix}_{config_hash}".encode()
+    ).hexdigest()[:12]
 
     upload_dir = settings.upload_path
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -319,6 +325,7 @@ async def slice_estimate(
             orientation=orientation,
             profile_id=profile.profile_id,
             job_id=job_id,
+            strength=strength,
         )
     except SlicerProfileError as e:
         for p in stl_paths:
@@ -414,6 +421,7 @@ async def slice_estimate(
         stl_filename=display_filename,
         gcode_filename=gcode_filename,
         orientation=orientation,
+        strength=strength,
     )
 
 
