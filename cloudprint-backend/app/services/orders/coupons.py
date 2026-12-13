@@ -8,7 +8,7 @@ CloudPrint Backend — 優惠碼折扣服務
 from typing import Optional
 from pydantic import BaseModel
 
-from app.services.core.runtime_config import runtime_config
+from app.services.core import runtime_config as runtime_config_mod
 
 
 class CouponInfo(BaseModel):
@@ -21,7 +21,7 @@ class CouponInfo(BaseModel):
 def list_active_coupons() -> dict[str, CouponInfo]:
     """從執行期設定載入所有已啟用的優惠碼表。"""
     result: dict[str, CouponInfo] = {}
-    for item in runtime_config.get_coupons():
+    for item in runtime_config_mod.runtime_config.get_coupons():
         if not item.get("enabled", True):
             continue
         code = str(item.get("code") or "").strip().upper()
