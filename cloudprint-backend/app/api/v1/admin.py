@@ -58,6 +58,7 @@ from app.services.printer.dispatcher import (
     execute_dispatch_next,
     execute_emergency_stop,
     mark_active_printing_orders,
+    resolve_or_download_gcode,
     telemetry_to_dict,
 )
 from app.services.core.runtime_config import runtime_config
@@ -129,6 +130,12 @@ class AdminShipOrderRequest(BaseModel):
     tracking_number: str = Field(default="", max_length=64, description="7-ELEVEN 交貨便單號／物流追蹤編號（選填）")
     note: str = Field(default="", max_length=200, description="出貨備註（選填）")
     send_email: bool = Field(default=True, description="標記已出貨時是否自動寄送出貨通知信")
+
+
+class AdminReprintOrderRequest(BaseModel):
+    dispatch_immediately: bool = Field(default=False, description="是否重新排隊後立即下發開印（預設 false，確認清床後再手動開印）")
+    printer_id: str | None = Field(default=None, description="選填：改派至指定列印機重印")
+    reason: str = Field(default="", max_length=200, description="重印原因備註（選填）")
 
 
 class AdminTestEmailRequest(BaseModel):
@@ -324,6 +331,8 @@ async def admin_approve_order(
     now_iso = datetime.now(timezone.utc).isoformat()
     updates = {
         "status": "queued",
+        "progress": 0,
+        "seen_on_printer": False,
         "payment_status": "paid",
         "payment_error": "",
         "paid_at": order.get("paid_at") or now_iso,
@@ -706,6 +715,116 @@ async def admin_ship_order(
         schedule_partner_status_callback(updated, "order_shipped")
 
     return {"success": True, "order": _enrich_admin_order(updated or order)}
+
+
+@router.post("/orders/{order_id}/reprint", summary="管理員重新列印訂單（自動自本機或 R2 還原切片檔並重排佇列）")
+async def admin_reprint_order(
+    order_id: str,
+    req: AdminReprintOrderRequest | None = None,
+    identity: str = Depends(require_admin),
+):
+    order = order_store.get(order_id)
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到訂單: {order_id}")
+
+    cur_status = str(order.get("status") or "")
+    if cur_status not in ("completed", "failed", "stopped", "cancelled"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"訂單目前狀態為 '{cur_status}'，僅已完成、失敗、急停或已取消之訂單可執行重印。",
+        )
+
+    target_pid = (req.printer_id if req else None) or None
+    driver = printer_registry.get(target_pid) if target_pid else printer_registry.resolve_for_order(order)
+    if target_pid and not driver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到指定的列印機: {target_pid}")
+    if driver and not driver.config.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台「{driver.name}」目前已停用，無法指派重印。",
+        )
+
+    # 若為一般 G-code 訂單，先確認本機或 R2 仍找得到切片檔（避免重排後變成無檔可印的死單）
+    is_manual_3mf = bool(order.get("source_3mf_filename")) and (
+        not driver or not driver.capabilities.supports_remote_dispatch
+    )
+    gcode_name = str(order.get("gcode_filename") or order.get("filename") or "").strip()
+    if not is_manual_3mf:
+        if not gcode_name:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="此訂單沒有對應的 G-code 切片檔名，無法重印。",
+            )
+        restored = await resolve_or_download_gcode(Path(gcode_name).name)
+        if not restored or not restored.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"找不到切片檔 ({Path(gcode_name).name})，本機與 R2 皆無存檔，無法直接重印。",
+            )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    next_reprint_count = int(order.get("reprint_count") or 0) + 1
+    notifications = dict(order.get("notifications") or {})
+    # 清除舊的完工通知紀錄，讓重印完工後能重新上傳新縮時並寄出完工信（保留已付款確認信紀錄避免重複寄）
+    notifications.pop("order_completed", None)
+
+    updates: dict = {
+        "status": "queued",
+        "progress": 0,
+        "seen_on_printer": False,
+        "started_at": "",
+        "finished_at": "",
+        "timelapse_url": "",
+        "timelapse_key": "",
+        "error_message": "",
+        "reprint_count": next_reprint_count,
+        "last_reprint_at": now_iso,
+        "last_reprint_by": identity,
+        "updated_by": identity,
+        "notifications": notifications,
+    }
+    if driver:
+        updates["printer_id"] = driver.printer_id
+    reason = (req.reason if req else "").strip()
+    if reason:
+        updates["admin_note"] = reason
+
+    updated = order_store.update(order_id, updates)
+    logger.info(
+        f"🔄 管理員 ({identity}) 已將訂單 {order_id} 加入重印佇列 (第 {next_reprint_count} 次重印"
+        + (f", 原因: {reason}" if reason else "")
+        + ")"
+    )
+
+    dispatch_immediately = bool(req and req.dispatch_immediately)
+    if dispatch_immediately and driver and driver.capabilities.supports_remote_dispatch:
+        try:
+            dispatch_res = await execute_dispatch_next(target_order_id=order_id, printer_id=driver.printer_id)
+            latest = order_store.get(order_id) or updated or order
+            return {
+                "success": True,
+                "dispatched": bool(dispatch_res.get("dispatched")),
+                "reprint_count": next_reprint_count,
+                "order": _enrich_admin_order(latest),
+                "message": f"訂單 {order_id} 已啟動第 {next_reprint_count} 次重印並下發至「{driver.name}」！",
+            }
+        except HTTPException as exc:
+            latest = order_store.get(order_id) or updated or order
+            return {
+                "success": True,
+                "dispatched": False,
+                "reprint_count": next_reprint_count,
+                "order": _enrich_admin_order(latest),
+                "message": f"訂單 {order_id} 已重新排入佇列（第 {next_reprint_count} 次重印），但尚未立即開印：{exc.detail}",
+            }
+
+    return {
+        "success": True,
+        "dispatched": False,
+        "reprint_count": next_reprint_count,
+        "order": _enrich_admin_order(updated or order),
+        "message": f"訂單 {order_id} 已重新排入列印佇列（第 {next_reprint_count} 次重印），清理熱床後即可按「開印此筆」。",
+    }
 
 
 # ── 多印表機群組管理 API (/api/v1/admin/printers/*) ────────────────

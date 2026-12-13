@@ -579,6 +579,35 @@ async function markOrderShipped(order) {
   }
 }
 
+async function reprintOrder(order) {
+  const oid = order.id || order.orderId
+  const reason = window.prompt(
+    `確定要將訂單 ${order.external_order_id || oid} 加入「重新列印」佇列嗎？\n系統會從本機或 R2 還原切片檔並清除舊縮時，清完熱床後即可按「開印此筆」。\n（選填重印備註，例如：翹邊重印、炒麵重印）`,
+    ''
+  )
+  if (reason === null) return
+  actionBusyId.value = oid
+  try {
+    const resp = await fetch(`/api/v1/admin/orders/${encodeURIComponent(oid)}/reprint`, {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        dispatch_immediately: false,
+        reason: reason.trim(),
+      }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '加入重印佇列失敗', true)
+      return
+    }
+    showBanner(data.message || `訂單 ${oid} 已重新排入列印佇列`)
+    await fetchDashboard(true)
+  } finally {
+    actionBusyId.value = ''
+  }
+}
+
 async function postPrinterAction(endpoint, busyKey, body = null, confirmMsg = '', fallbackMsg = '操作已發送') {
   if (confirmMsg && !window.confirm(confirmMsg)) return
   actionBusyId.value = busyKey
@@ -1267,6 +1296,12 @@ onUnmounted(() => {
                 >
                   {{ getStatusMeta(o.status).label }} ({{ o.status }})
                 </span>
+                <span
+                  v-if="o.reprint_count > 0"
+                  class="px-2 py-0.5 rounded-full text-[10px] font-medium border border-amber-500/40 bg-amber-500/10 text-amber-900"
+                >
+                  🔄 重印 ×{{ o.reprint_count }}
+                </span>
                 <span class="text-[11px] text-warm-gray">{{ formatTime(o.created_at) }}</span>
                 <span
                   v-if="o.payment_provider && o.payment_provider !== 'none'"
@@ -1385,6 +1420,16 @@ onUnmounted(() => {
                 class="px-3 py-1.5 rounded bg-sage text-cream hover:opacity-90 text-xs cursor-pointer disabled:opacity-50"
               >
                 ✓ 標記已完工
+              </button>
+
+              <button
+                v-if="['completed', 'failed', 'stopped', 'cancelled'].includes(o.status) && (o.gcode_filename || o.filename || o.source_3mf_filename)"
+                @click="reprintOrder(o)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded border border-amber-600/50 bg-amber-500/10 text-amber-900 hover:bg-amber-500/20 text-xs cursor-pointer disabled:opacity-50"
+                title="從本機或 R2 還原切片檔、清除舊縮時並重新排入佇列"
+              >
+                🔄 重新列印
               </button>
 
               <button

@@ -443,6 +443,47 @@ class TestMultiPrinterFleetAPIAndPolymorphicDispatch(unittest.TestCase):
                         camera_auth.is_order_camera_window_open(store.get("ORD-CAM-DONE"), printer_id="voron_b")
                     )
 
+                # 11. 重新列印 (/reprint)：清除 seen_on_printer、舊縮時與 order_completed 通知，保留 order_confirmed
+                store.update(
+                    "ORD-CAM-DONE",
+                    {
+                        "gcode_filename": "abcdef123456.gcode",
+                        "seen_on_printer": True,
+                        "progress": 100,
+                        "timelapse_url": "https://assets.example.com/timelapses/old.mp4",
+                        "timelapse_key": "timelapses/old.mp4",
+                        "notifications": {
+                            "order_confirmed": {"sent": True},
+                            "order_completed": {"sent": True},
+                        },
+                    },
+                )
+                reprint_gcode = gcodes_dir / "abcdef123456.gcode"
+                reprint_gcode.write_text("; ok\nG28\n", encoding="utf-8")
+
+                reprint_resp = client.post(
+                    "/api/v1/admin/orders/ORD-CAM-DONE/reprint",
+                    headers=a_headers,
+                    json={"dispatch_immediately": False, "reason": "翹邊重印"},
+                )
+                self.assertEqual(reprint_resp.status_code, 200, reprint_resp.text)
+                reprinted = store.get("ORD-CAM-DONE")
+                self.assertEqual(reprinted["status"], "queued")
+                self.assertFalse(reprinted["seen_on_printer"])
+                self.assertEqual(reprinted["progress"], 0)
+                self.assertEqual(reprinted["timelapse_url"], "")
+                self.assertEqual(reprinted["reprint_count"], 1)
+                self.assertIn("order_confirmed", reprinted["notifications"])
+                self.assertNotIn("order_completed", reprinted["notifications"])
+
+                # 進行中訂單不可直接重印 (409)
+                reprint_busy = client.post(
+                    "/api/v1/admin/orders/ORD-CAM-NEXT/reprint",
+                    headers=a_headers,
+                    json={"dispatch_immediately": False},
+                )
+                self.assertEqual(reprint_busy.status_code, 409)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
