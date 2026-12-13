@@ -416,6 +416,7 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
         )
         from app.services.notifications.mailer import schedule_order_printing_email
         schedule_order_printing_email(order_id)
+        await printer_registry.get_camera_broadcaster(driver.printer_id).disconnect_other_orders(order_id)
 
     cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=order_id)
 
@@ -604,6 +605,7 @@ async def execute_dispatch_next(
         )
         from app.services.notifications.mailer import schedule_order_printing_email
         schedule_order_printing_email(actual_order_id)
+        await printer_registry.get_camera_broadcaster(driver.printer_id).disconnect_other_orders(actual_order_id)
         cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
 
         remaining_count = len(

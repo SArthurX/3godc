@@ -43,6 +43,7 @@ const props = defineProps({
 
 // 狀態：'connecting' (連線中) | 'live' (即時串流正常) | 'offline' (鏡頭離線/無訊號)
 const streamStatus = ref('connecting')
+const streamEnded = ref(false)
 const statusMessage = ref('正在連線機台即時影像…')
 const containerEl = ref(null)
 const imgEl = ref(null)
@@ -103,8 +104,11 @@ watch(
 watch(
   () => props.status,
   (newStatus) => {
+    if (newStatus === 'printing') {
+      streamEnded.value = false
+    }
     if (
-      (props.adminMode || newStatus === 'printing' || newStatus === 'completed') &&
+      (props.adminMode || newStatus === 'printing' || (newStatus === 'completed' && !streamEnded.value)) &&
       streamStatus.value !== 'live'
     ) {
       connectWebSocket()
@@ -115,6 +119,9 @@ watch(
 async function connectWebSocket() {
   if (isDestroyed) return
   cleanupWebSocket()
+  if (props.adminMode) {
+    streamEnded.value = false
+  }
 
   if (!props.adminMode && !props.token) {
     streamStatus.value = 'offline'
@@ -146,7 +153,12 @@ async function connectWebSocket() {
             ? '請先登入管理員驗證憑證再開啟即時監控'
             : `管理後台視訊授權失敗 (HTTP ${ticketResp.status})`
       } else {
-        statusMessage.value = ticketResp.status === 403 ? '訂單開印時將自動開啟即時監控畫面' : '攝影機連線失敗'
+        if (ticketResp.status === 403 && (props.status === 'completed' || props.status === 'shipped')) {
+          streamEnded.value = true
+          statusMessage.value = '列印已完工超過 1 分鐘，即時監控畫面已自動關閉'
+        } else {
+          statusMessage.value = ticketResp.status === 403 ? '訂單開印時將自動開啟即時監控畫面' : '攝影機連線失敗'
+        }
       }
       return
     }
@@ -198,10 +210,16 @@ async function connectWebSocket() {
         try {
           const payload = JSON.parse(event.data)
           if (payload.type === 'status') {
-            if (payload.connected === false) {
+            if (payload.ended === true) {
+              streamEnded.value = true
+              streamStatus.value = 'offline'
+              statusMessage.value = payload.message || '列印已完工超過 1 分鐘，即時監控畫面已自動關閉'
+              cleanupWebSocket()
+            } else if (payload.connected === false) {
               streamStatus.value = 'offline'
               statusMessage.value = payload.message || '攝影機未連線或關閉中'
             } else if (payload.connected === true) {
+              streamEnded.value = false
               streamStatus.value = 'connecting'
               statusMessage.value = '訊號接收中…'
             }
@@ -218,7 +236,7 @@ async function connectWebSocket() {
     }
 
     ws.onclose = () => {
-      if (isDestroyed) return
+      if (isDestroyed || streamEnded.value) return
       if (streamStatus.value !== 'offline') {
         streamStatus.value = 'offline'
         statusMessage.value = '視訊訊號中斷，正在自動重連…'
@@ -331,6 +349,10 @@ onUnmounted(() => {
           <span class="w-1.5 h-1.5 rounded-full bg-stone animate-pulse"></span>
           <span class="uppercase">訊號連接中...</span>
         </template>
+        <template v-else-if="streamEnded">
+          <span class="w-1.5 h-1.5 rounded-full bg-sage/80"></span>
+          <span class="uppercase text-cream/80">監控已結束</span>
+        </template>
         <template v-else>
           <span class="w-1.5 h-1.5 rounded-full bg-rose/80"></span>
           <span class="uppercase text-rose/90">離線重試中</span>
@@ -374,7 +396,7 @@ onUnmounted(() => {
 
         <!-- 標題與說明文字 -->
         <h3 class="text-sm font-medium text-cream tracking-wide mb-1">
-          {{ streamStatus === 'offline' ? '攝影機未連線' : '正在連接機台影像' }}
+          {{ streamEnded ? '即時監控已關閉' : streamStatus === 'offline' ? '攝影機未連線' : '正在連接機台影像' }}
         </h3>
         <p class="text-xs text-cream/50 font-light tracking-wide leading-relaxed">
           {{ statusMessage }}

@@ -46,6 +46,8 @@ class CameraBroadcaster:
     ):
         # 每位觀眾的專屬有界佇列：WebSocket -> asyncio.Queue
         self.subscribers: Dict[WebSocket, asyncio.Queue] = {}
+        # 顧客連線所綁定的 order_id（管理員為 None，不會被自動踢斷）
+        self.subscriber_orders: Dict[WebSocket, Optional[str]] = {}
         self.latest_frame: Optional[bytes] = None
         self.is_camera_online: bool = False
         self.status_message: str = "攝影機未連線"
@@ -75,7 +77,50 @@ class CameraBroadcaster:
                 except RuntimeError:
                     pass
 
-    async def handle_client(self, websocket: WebSocket):
+    async def disconnect_other_orders(self, active_order_id: str) -> int:
+        """當同台機台開印新訂單時，立即切斷其他顧客尚未關閉的舊攝影機連線（不影響管理員）。"""
+        stale: list[WebSocket] = []
+        async with self._lock:
+            for ws, bound_oid in list(self.subscriber_orders.items()):
+                if bound_oid and bound_oid != active_order_id:
+                    stale.append(ws)
+        closed = 0
+        for ws in stale:
+            try:
+                await ws.send_text(
+                    json.dumps(
+                        {
+                            "type": "status",
+                            "connected": False,
+                            "ended": True,
+                            "message": "機台已開始下一筆製作，本訂單即時監控已自動關閉",
+                        }
+                    )
+                )
+            except Exception:
+                pass
+            try:
+                await ws.close(code=1000, reason="Next order started")
+                closed += 1
+            except Exception:
+                pass
+            async with self._lock:
+                q = self.subscribers.get(ws)
+                if q is not None:
+                    if q.full():
+                        try:
+                            q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                    try:
+                        q.put_nowait(None)
+                    except asyncio.QueueFull:
+                        pass
+        if closed:
+            logger.info(f"🔒 [{self._label}] 已主動切斷 {closed} 條舊訂單攝影機連線（新訂單: {active_order_id}）")
+        return closed
+
+    async def handle_client(self, websocket: WebSocket, *, order_id: Optional[str] = None):
         """處理單一客戶端的 WebSocket 生命週期與流暢發送迴圈。"""
         if len(self.subscribers) >= MAX_TOTAL_SUBSCRIBERS:
             await websocket.close(code=1008, reason="超過攝影機最大觀看人數上限 (10 人)")
@@ -88,6 +133,7 @@ class CameraBroadcaster:
 
         async with self._lock:
             self.subscribers[websocket] = client_queue
+            self.subscriber_orders[websocket] = order_id
             active_count = len(self.subscribers)
             logger.info(f"📹 攝影機觀看者連入 (當前線上: {active_count})")
 
@@ -111,13 +157,20 @@ class CameraBroadcaster:
             if self._reader_task is None or self._reader_task.done():
                 self._reader_task = asyncio.create_task(self._upstream_reader_loop())
 
-        # 建立客戶端心跳維持子任務
+        # 建立客戶端心跳維持子任務，以及顧客連線的完工 1 分鐘自動斷線監控
         keepalive_task = asyncio.create_task(self._client_keepalive(websocket))
+        guard_task = (
+            asyncio.create_task(self._order_access_guard(websocket, order_id))
+            if order_id
+            else None
+        )
 
         try:
             # 流暢連續發送迴圈：幀幀平滑播放
             while True:
                 frame_data = await client_queue.get()
+                if frame_data is None:
+                    break
                 await websocket.send_bytes(frame_data)
                 client_queue.task_done()
 
@@ -127,8 +180,11 @@ class CameraBroadcaster:
             logger.debug(f"觀看者連線中斷: {e}")
         finally:
             keepalive_task.cancel()
+            if guard_task:
+                guard_task.cancel()
             async with self._lock:
                 self.subscribers.pop(websocket, None)
+                self.subscriber_orders.pop(websocket, None)
                 remaining = len(self.subscribers)
                 logger.info(f"📹 攝影機觀看者離開 (剩餘線上: {remaining})")
 
@@ -138,6 +194,50 @@ class CameraBroadcaster:
                     self._reader_task = None
                     self.latest_frame = None
                     logger.info("💤 所有觀眾離線，攝影機拉流服務休眠")
+
+    async def _order_access_guard(self, websocket: WebSocket, order_id: str):
+        """定期檢查顧客訂單觀看窗口：完工超過 1 分鐘或非觀看狀態時主動推送通知並關閉連線。"""
+        from app.services.orders.store import order_store
+        from app.services.printer.camera_auth import is_order_camera_window_open
+
+        try:
+            while True:
+                await asyncio.sleep(5)
+                order = order_store.get(order_id)
+                if not is_order_camera_window_open(order, printer_id=self._label):
+                    logger.info(f"⏱️ 訂單 {order_id} 攝影機觀看期限已結束，主動關閉即時串流")
+                    try:
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "status",
+                                    "connected": False,
+                                    "ended": True,
+                                    "message": "列印已完工超過 1 分鐘，即時監控畫面已自動關閉",
+                                }
+                            )
+                        )
+                    except Exception:
+                        pass
+                    try:
+                        await websocket.close(code=1000, reason="Camera viewing window ended")
+                    except Exception:
+                        pass
+                    async with self._lock:
+                        q = self.subscribers.get(websocket)
+                        if q is not None:
+                            if q.full():
+                                try:
+                                    q.get_nowait()
+                                except asyncio.QueueEmpty:
+                                    pass
+                            try:
+                                q.put_nowait(None)
+                            except asyncio.QueueFull:
+                                pass
+                    return
+        except asyncio.CancelledError:
+            pass
 
     async def _client_keepalive(self, websocket: WebSocket):
         """維持與客戶端的心跳避免中間代理斷線。"""

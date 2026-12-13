@@ -25,10 +25,11 @@ from fastapi.responses import StreamingResponse
 
 from app.services.printer.camera_auth import (
     CAMERA_TICKET_TTL_SEC,
-    consume_camera_ticket_with_printer,
+    consume_camera_ticket_details,
     is_order_on_printer,
     issue_camera_ticket,
     resolve_camera_access,
+    resolve_camera_access_with_order,
     verify_admin_auth,
 )
 from app.services.printer.moonraker import PrinterTelemetry
@@ -151,7 +152,7 @@ async def create_camera_ticket(
     cf_access_jwt: str | None = Header(None, alias="Cf-Access-Jwt-Assertion"),
 ):
     """以 X-Order-Token 或管理員憑證換取 60 秒單次有效的 WebSocket ticket，避免 token 出現在網址中。"""
-    allowed, resolved_pid = await resolve_camera_access(
+    allowed, resolved_pid, resolved_order_id = await resolve_camera_access_with_order(
         x_order_token,
         authorization,
         cf_access_jwt,
@@ -163,7 +164,7 @@ async def create_camera_ticket(
             detail="目前無權限觀看機台攝影機畫面。",
         )
     return {
-        "ticket": issue_camera_ticket(resolved_pid),
+        "ticket": issue_camera_ticket(resolved_pid, order_id=resolved_order_id),
         "printer_id": resolved_pid,
         "expires_in": int(CAMERA_TICKET_TTL_SEC),
     }
@@ -250,15 +251,16 @@ async def websocket_camera(
     auth_header = websocket.headers.get("authorization")
     cf_jwt = websocket.headers.get("cf-access-jwt-assertion")
     client_ticket = ticket or websocket.query_params.get("ticket")
-    ticket_ok, ticket_pid = consume_camera_ticket_with_printer(client_ticket)
+    ticket_ok, ticket_pid, ticket_order_id = consume_camera_ticket_details(client_ticket)
     is_admin = verify_admin_auth(auth_header, cf_jwt)
     if not (ticket_ok or is_admin):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized camera access")
         return
 
     resolved_pid = ticket_pid if ticket_ok else (printer_id or websocket.query_params.get("printer_id"))
+    bound_order_id = None if is_admin else ticket_order_id
     cam_bc = printer_registry.get_camera_broadcaster(resolved_pid)
-    await cam_bc.handle_client(websocket)
+    await cam_bc.handle_client(websocket, order_id=bound_order_id)
 
 
 # ── 本地直印與佇列調度 API ────────────────────────────

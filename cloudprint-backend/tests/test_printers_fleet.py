@@ -12,6 +12,7 @@ CloudPrint Backend — 多印表機抽象層 (PrinterDriver / PrinterRegistry) �
 from __future__ import annotations
 
 from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import tempfile
@@ -407,6 +408,40 @@ class TestMultiPrinterFleetAPIAndPolymorphicDispatch(unittest.TestCase):
                 del_default = client.delete("/api/v1/admin/printers/ender3_a", headers=a_headers)
                 self.assertEqual(del_default.status_code, 200)
                 self.assertEqual(del_default.json()["default_printer_id"], "voron_b")
+
+                # 10. 完工後 1 分鐘攝影機觀看窗口與同機台開印新單立即截斷驗證
+                now_utc = datetime.now(timezone.utc)
+                store.create(
+                    {
+                        "id": "ORD-CAM-DONE",
+                        "orderId": "ORD-CAM-DONE",
+                        "status": "completed",
+                        "printer_id": "voron_b",
+                        "finished_at": (now_utc - timedelta(seconds=20)).isoformat(),
+                    }
+                )
+                with mock.patch.object(camera_auth, "order_store", store):
+                    self.assertTrue(
+                        camera_auth.is_order_camera_window_open(store.get("ORD-CAM-DONE"), printer_id="voron_b")
+                    )
+                    # 超過 1 分鐘即自動關閉
+                    store.update("ORD-CAM-DONE", {"finished_at": (now_utc - timedelta(seconds=75)).isoformat()})
+                    self.assertFalse(
+                        camera_auth.is_order_camera_window_open(store.get("ORD-CAM-DONE"), printer_id="voron_b")
+                    )
+                    # 即使在 1 分鐘內，若同台機台開印新單也立刻關閉舊單觀看權限
+                    store.update("ORD-CAM-DONE", {"finished_at": (now_utc - timedelta(seconds=10)).isoformat()})
+                    store.create(
+                        {
+                            "id": "ORD-CAM-NEXT",
+                            "orderId": "ORD-CAM-NEXT",
+                            "status": "printing",
+                            "printer_id": "voron_b",
+                        }
+                    )
+                    self.assertFalse(
+                        camera_auth.is_order_camera_window_open(store.get("ORD-CAM-DONE"), printer_id="voron_b")
+                    )
 
 
 if __name__ == "__main__":

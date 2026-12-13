@@ -650,6 +650,8 @@ async def admin_mark_manual_order_status(
 
     if req.status == "printing":
         schedule_order_printing_email(order_id)
+        if driver:
+            await printer_registry.get_camera_broadcaster(driver.printer_id).disconnect_other_orders(order_id)
     elif req.status == "completed" and req.send_completion_email:
         schedule_order_completed_email(order_id)
     if updated:
