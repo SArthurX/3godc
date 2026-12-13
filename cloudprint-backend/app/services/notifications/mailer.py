@@ -152,6 +152,8 @@ def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
         "expire_date": str(payment_info.get("expire_date") or "").strip(),
         "printer_name": printer_name,
         "estimated_print_time_human": estimated_time,
+        "tracking_number": str(order.get("tracking_number") or "").strip(),
+        "shipped_at": str(order.get("shipped_at") or "").strip(),
         "finished_at": str(order.get("finished_at") or ""),
     }
 
@@ -571,6 +573,67 @@ async def send_order_completed_email(order_id: str, *, force: bool = False) -> d
         _inflight.discard(key)
 
 
+async def send_order_shipped_email(order_id: str, *, force: bool = False) -> dict[str, Any]:
+    """呼叫 mailer 微服務寄送「作品已出貨」通知信（含物流單號與專屬訂單連結）。"""
+    base_url = _mailer_base_url()
+    if not base_url:
+        return {"skipped": True, "reason": "MAILER_URL not configured"}
+
+    order = order_store.get(order_id)
+    if not order:
+        return {"skipped": True, "reason": "order_not_found"}
+
+    existing_notif = (order.get("notifications") or {}).get("order_shipped") or {}
+    if not force and existing_notif.get("sent"):
+        return {"skipped": True, "reason": "already_sent"}
+
+    to_email = _extract_customer_email(order)
+    if not to_email:
+        return {"skipped": True, "reason": "missing_customer_email"}
+
+    key = (order_id, "order_shipped")
+    if key in _inflight:
+        return {"skipped": True, "reason": "in_flight"}
+
+    _inflight.add(key)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        payload = _build_order_payload(order)
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{base_url}/send/order-shipped",
+                headers=_mailer_headers(),
+                json=payload,
+            )
+        if resp.status_code >= 400:
+            err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            _record_notification_state(order_id, "order_shipped", {"sent": False, "last_attempt_at": now_iso, "error": err})
+            logger.warning(f"⚠️ 訂單 {order_id} 出貨通知信寄送失敗: {err}")
+            return {"success": False, "error": err}
+
+        data = resp.json()
+        _record_notification_state(
+            order_id,
+            "order_shipped",
+            {
+                "sent": True,
+                "sent_at": now_iso,
+                "provider": data.get("provider", ""),
+                "message_id": data.get("message_id", ""),
+                "tracking_number": str(order.get("tracking_number") or "").strip(),
+            },
+        )
+        logger.info(f"📧 已寄出出貨通知信: {order_id} (provider={data.get('provider')})")
+        return {"success": True, **data}
+    except Exception as e:
+        err = str(e)[:200]
+        _record_notification_state(order_id, "order_shipped", {"sent": False, "last_attempt_at": now_iso, "error": err})
+        logger.warning(f"⚠️ 訂單 {order_id} 出貨通知信連線異常: {e}")
+        return {"success": False, "error": err}
+    finally:
+        _inflight.discard(key)
+
+
 async def send_test_email(to_email: str) -> dict[str, Any]:
     """供管理後台發送測試信，驗證 mailer 微服務連線與發信驅動設定。"""
     base_url = _mailer_base_url()
@@ -633,3 +696,10 @@ def schedule_order_completed_email(order_id: str) -> asyncio.Task[Any] | None:
     if not _mailer_base_url() or not order_id:
         return None
     return _schedule_coro(send_order_completed_email(order_id))
+
+
+def schedule_order_shipped_email(order_id: str) -> asyncio.Task[Any] | None:
+    """於背景排程寄送已出貨通知信（含物流單號與訂單連結）。"""
+    if not _mailer_base_url() or not order_id:
+        return None
+    return _schedule_coro(send_order_shipped_email(order_id))

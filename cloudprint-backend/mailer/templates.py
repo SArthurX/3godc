@@ -370,6 +370,71 @@ def render_order_completed_email(payload: OrderEmailPayload, cfg: MailerConfig) 
     return subject, html_body, "\n".join(text_lines)
 
 
+def render_order_shipped_email(payload: OrderEmailPayload, cfg: MailerConfig) -> tuple[str, str, str]:
+    brand, oid, customer_name, tracking_url, contact, store_display = _common_context(payload, cfg)
+    tracking_no = payload.tracking_number.strip()
+    cvs_query_url = "https://eservice.7-11.com.tw/e-tracking/search.aspx"
+
+    rows = [_info_row("訂單編號", oid), _info_row("配送狀態", "已出貨，交由 7-ELEVEN 店到店配送中")]
+    if store_display:
+        rows.append(_info_row("取件門市", store_display))
+    if payload.store_address.strip():
+        rows.append(_info_row("門市地址", payload.store_address.strip()))
+    if payload.total_price is not None:
+        rows.append(_info_row("訂單金額", f"NT$ {payload.total_price:,}"))
+
+    shipping_box_html = ""
+    if tracking_no:
+        shipping_box_html = (
+            '<div style="margin-bottom:16px;padding:16px 18px;background:#F3EDE2;border-left:3px solid #C4714A;border-radius:6px;">'
+            '<div style="font-size:14px;font-weight:700;color:#2C2623;margin-bottom:8px;">📦 7-ELEVEN 交貨便物流追蹤</div>'
+            '<table role="presentation" width="100%" cellspacing="0" cellpadding="0">'
+            + _info_row("交貨便單號", tracking_no, mono_highlight=True)
+            + "</table>"
+            '<div style="margin-top:12px;">'
+            f'<a href="{cvs_query_url}" target="_blank" rel="noopener noreferrer" '
+            'style="display:inline-block;background:#2C2623;color:#FAF7F2;text-decoration:none;padding:9px 18px;border-radius:5px;font-size:13px;font-weight:600;letter-spacing:0.04em;">'
+            "查詢 7-ELEVEN 貨態 ↗</a>"
+            "</div>"
+            '<p style="margin:10px 0 0 0;font-size:12px;line-height:1.65;color:#524943;">'
+            "包裹通常於寄出後 2–3 個工作天送達指定門市，到店時超商亦會發送簡訊通知，請攜帶證件前往純取貨。"
+            "</p>"
+            "</div>"
+        )
+
+    subject = sanitize_header_text(f"【{brand}】您的 3D 列印作品已出貨！— #{oid}")
+    html_body = _render_shell(
+        brand_name=brand,
+        eyebrow="ORDER SHIPPED",
+        title=f"{customer_name} 您好，您的 3D 作品已寄出！",
+        intro="我們已將您的 3D 列印成品妥善包裝並交付 7-ELEVEN 店到店寄出，預計 2–3 天內抵達您指定的取件門市。",
+        body_html=shipping_box_html + _info_card(rows),
+        cta_url=tracking_url,
+        cta_label="查看訂單詳情",
+        contact_email=contact,
+    )
+
+    text_lines = [
+        f"【{brand}】您的 3D 列印作品已出貨！",
+        "",
+        f"{customer_name} 您好，訂單 #{oid} 已妥善包裝並交由 7-ELEVEN 門市物流寄出：",
+        f"- 訂單編號：{oid}",
+        "- 配送狀態：已出貨（預計 2–3 天抵達取件門市）",
+    ]
+    if tracking_no:
+        text_lines.append(f"- 交貨便單號：{tracking_no}")
+        text_lines.append(f"- 7-ELEVEN 貨態查詢：{cvs_query_url}")
+    if store_display:
+        text_lines.append(f"- 取件門市：{store_display}")
+    if payload.store_address.strip():
+        text_lines.append(f"- 門市地址：{payload.store_address.strip()}")
+    if tracking_url:
+        text_lines.extend(["", f"專屬訂單連結：{tracking_url}"])
+    if contact:
+        text_lines.extend(["", f"客服信箱：{contact}"])
+    return subject, html_body, "\n".join(text_lines)
+
+
 def render_test_email(brand_name: str, cfg: MailerConfig) -> tuple[str, str, str]:
     brand = sanitize_header_text(brand_name or cfg.from_name or "CloudPrint 3D", 80)
     subject = sanitize_header_text(f"【{brand}】Email 微服務測試通知")

@@ -36,9 +36,11 @@ from app.services.notifications.mailer import (
     schedule_order_completed_email,
     schedule_order_confirmed_email,
     schedule_order_printing_email,
+    schedule_order_shipped_email,
     send_order_completed_email,
     send_order_confirmed_email,
     send_order_printing_email,
+    send_order_shipped_email,
     send_payment_info_email,
     send_test_email,
 )
@@ -118,9 +120,15 @@ class AdminPrinterPayload(BaseModel):
 class AdminResendEmailRequest(BaseModel):
     event: str = Field(
         ...,
-        pattern=r"^(payment_info_issued|order_confirmed|order_printing|order_completed)$",
-        description="重寄事件：payment_info_issued、order_confirmed、order_printing 或 order_completed",
+        pattern=r"^(payment_info_issued|order_confirmed|order_printing|order_completed|order_shipped)$",
+        description="重寄事件：payment_info_issued、order_confirmed、order_printing、order_completed 或 order_shipped",
     )
+
+
+class AdminShipOrderRequest(BaseModel):
+    tracking_number: str = Field(default="", max_length=64, description="7-ELEVEN 交貨便單號／物流追蹤編號（選填）")
+    note: str = Field(default="", max_length=200, description="出貨備註（選填）")
+    send_email: bool = Field(default=True, description="標記已出貨時是否自動寄送出貨通知信")
 
 
 class AdminTestEmailRequest(BaseModel):
@@ -262,6 +270,7 @@ async def admin_list_orders(
         "queued": 0,
         "printing": 0,
         "completed": 0,
+        "shipped": 0,
         "payment_failed": 0,
         "cancelled": 0,
         "failed": 0,
@@ -350,6 +359,8 @@ async def admin_resend_order_email(
         res = await send_order_confirmed_email(order_id, force=True)
     elif req.event == "order_printing":
         res = await send_order_printing_email(order_id, force=True)
+    elif req.event == "order_shipped":
+        res = await send_order_shipped_email(order_id, force=True)
     else:
         res = await send_order_completed_email(order_id, force=True)
 
@@ -642,6 +653,54 @@ async def admin_mark_manual_order_status(
         schedule_order_completed_email(order_id)
     if updated:
         schedule_partner_status_callback(updated, f"order_{req.status}")
+
+    return {"success": True, "order": _enrich_admin_order(updated or order)}
+
+
+@router.post("/orders/{order_id}/ship", summary="管理員標記訂單為已出貨並寄送出貨通知信")
+async def admin_ship_order(
+    order_id: str,
+    req: AdminShipOrderRequest | None = None,
+    identity: str = Depends(require_admin),
+):
+    order = order_store.get(order_id)
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到訂單: {order_id}")
+
+    cur_status = str(order.get("status") or "")
+    if cur_status not in ("completed", "shipped"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"訂單目前狀態為 '{cur_status}'，僅已完成列印的訂單可標記為已出貨。",
+        )
+
+    clean_tracking = (req.tracking_number if req else "").strip()
+    clean_note = (req.note if req else "").strip()
+    should_send_email = True if req is None else bool(req.send_email)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updates: dict = {
+        "status": "shipped",
+        "progress": 100,
+        "shipped_at": order.get("shipped_at") or now_iso,
+        "shipped_by": identity,
+        "updated_by": identity,
+    }
+    if clean_tracking or cur_status == "completed":
+        updates["tracking_number"] = clean_tracking or str(order.get("tracking_number") or "")
+    if clean_note:
+        updates["admin_note"] = clean_note
+
+    updated = order_store.update(order_id, updates)
+    logger.info(
+        f"📦 管理員 ({identity}) 已標記訂單 {order_id} 為已出貨"
+        + (f" (物流單號: {updates.get('tracking_number')})" if updates.get("tracking_number") else "")
+    )
+
+    if should_send_email:
+        schedule_order_shipped_email(order_id)
+    if updated and cur_status != "shipped":
+        schedule_partner_status_callback(updated, "order_shipped")
 
     return {"success": True, "order": _enrich_admin_order(updated or order)}
 

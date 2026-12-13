@@ -46,19 +46,19 @@ const steps = computed(() => [
   {
     key: 'printing',
     label: '正在列印',
-    sublabel: '0.16mm 精細層高，逐層溫潤積層中',
+    sublabel: '0.2mm 精細層高，逐層溫潤積層中',
     icon: 'printer',
   },
   {
     key: 'completed',
     label: '列印完成',
-    sublabel: '作品冷卻脫模，外觀確認並準備防撞包裝出貨',
+    sublabel: '作品冷卻脫模，外觀確認並準備包裝出貨',
     icon: 'check',
   },
   {
     key: 'shipped',
     label: '已出貨',
-    sublabel: '已以防撞包材妥善包裝，交由 7-ELEVEN 物流寄出',
+    sublabel: '已妥善包裝，交由 7-ELEVEN 物流寄出',
     icon: 'truck',
   },
 ])

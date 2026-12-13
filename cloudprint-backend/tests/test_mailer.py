@@ -184,6 +184,27 @@ class TestMailerMicroservice(unittest.TestCase):
             self.assertNotIn("<script>", prt_html)
             self.assertIn(track_url, prt_text)
 
+            shipped_payload = dict(
+                payload,
+                tracking_url=track_url,
+                tracking_number="N12345678901",
+            )
+            self.assertEqual(client.post("/send/order-shipped", json=shipped_payload).status_code, 401)
+            ok_ship = client.post("/send/order-shipped", headers=headers, json=shipped_payload)
+            self.assertEqual(ok_ship.status_code, 200, ok_ship.text)
+            self.assertEqual(ok_ship.json()["event"], "order_shipped")
+
+            ship_subj, ship_html, ship_text = mailer_templates.render_order_shipped_email(
+                mailer_schemas.OrderEmailPayload.model_validate(shipped_payload),
+                cfg,
+            )
+            self.assertIn("已出貨", ship_subj)
+            self.assertIn("N12345678901", ship_html)
+            self.assertIn(track_url, ship_html)
+            self.assertNotIn("<script>", ship_html)
+            self.assertIn("N12345678901", ship_text)
+            self.assertIn(track_url, ship_text)
+
     def test_resend_provider_with_retry_and_timelapse_link(self) -> None:
         env_patch = {
             "MAILER_API_KEY": "secret-mailer-key",
@@ -410,6 +431,8 @@ class TestR2TimelapseStorageAndBackendIntegration(unittest.TestCase):
                     resp.json.return_value = {"success": True, "provider": "mock", "message_id": "m-conf-1"}
                 elif url.endswith("/send/order-printing"):
                     resp.json.return_value = {"success": True, "provider": "mock", "message_id": "m-prt-1"}
+                elif url.endswith("/send/order-shipped"):
+                    resp.json.return_value = {"success": True, "provider": "mock", "message_id": "m-ship-1"}
                 else:
                     tl = (json or {}).get("timelapse_url") or ""
                     resp.json.return_value = {
@@ -580,7 +603,7 @@ class TestR2TimelapseStorageAndBackendIntegration(unittest.TestCase):
                 self.assertTrue(resend.json()["success"])
                 fake_r2_upload.assert_awaited_once()
 
-                for extra_event in ("payment_info_issued", "order_confirmed", "order_printing"):
+                for extra_event in ("payment_info_issued", "order_confirmed", "order_printing", "order_shipped"):
                     r_extra = api_client.post(
                         f"/api/v1/admin/orders/{order_id}/resend-email",
                         headers={"Authorization": "Bearer test-admin-secret-token"},
@@ -588,6 +611,28 @@ class TestR2TimelapseStorageAndBackendIntegration(unittest.TestCase):
                     )
                     self.assertEqual(r_extra.status_code, 200, r_extra.text)
                     self.assertTrue(r_extra.json()["success"])
+
+                # 4. 管理員標記已出貨：未完成不可標記 (409) → 轉 completed 後標記 shipped 並儲存交貨便單號
+                ship_early = api_client.post(
+                    f"/api/v1/admin/orders/{order_id}/ship",
+                    headers={"Authorization": "Bearer test-admin-secret-token"},
+                    json={"tracking_number": "N88887777666", "send_email": False},
+                )
+                self.assertEqual(ship_early.status_code, 409)
+
+                store.update(order_id, {"status": "completed"})
+                ship_ok = api_client.post(
+                    f"/api/v1/admin/orders/{order_id}/ship",
+                    headers={"Authorization": "Bearer test-admin-secret-token"},
+                    json={"tracking_number": "N88887777666", "send_email": True},
+                )
+                self.assertEqual(ship_ok.status_code, 200, ship_ok.text)
+                self.assertEqual(ship_ok.json()["order"]["status"], "shipped")
+                self.assertEqual(ship_ok.json()["order"]["tracking_number"], "N88887777666")
+
+                pub_shipped = sanitize_order_for_public(store.get(order_id))
+                self.assertEqual(pub_shipped["tracking_number"], "N88887777666")
+                self.assertNotIn("shipped_by", pub_shipped)
 
 
 if __name__ == "__main__":

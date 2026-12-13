@@ -68,6 +68,7 @@ const FILTER_TABS = [
   { key: 'queued', label: '排隊中' },
   { key: 'printing', label: '列印中' },
   { key: 'completed', label: '已完成' },
+  { key: 'shipped', label: '已出貨' },
   { key: 'payment_failed', label: '付款失敗' },
   { key: 'cancelled', label: '已取消' },
 ]
@@ -542,6 +543,42 @@ async function markManualOrderStatus(order, targetStatus) {
   }
 }
 
+async function markOrderShipped(order) {
+  const oid = order.id || order.orderId
+  const isUpdate = order.status === 'shipped'
+  const input = window.prompt(
+    isUpdate
+      ? `更新訂單 ${order.external_order_id || oid} 的 7-ELEVEN 交貨便單號（留空保持不變）：`
+      : `標記訂單 ${order.external_order_id || oid} 為「已出貨」並自動寄出出貨通知信。\n請輸入 7-ELEVEN 交貨便單號（選填，可直接按確定）：`,
+    order.tracking_number || ''
+  )
+  if (input === null) return
+  actionBusyId.value = oid
+  try {
+    const resp = await fetch(`/api/v1/admin/orders/${encodeURIComponent(oid)}/ship`, {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        tracking_number: input.trim(),
+        send_email: !isUpdate,
+      }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '標記出貨失敗', true)
+      return
+    }
+    showBanner(
+      isUpdate
+        ? `已更新訂單 ${oid} 物流單號`
+        : `已標記訂單 ${oid} 為已出貨，並排程寄出出貨通知信`
+    )
+    await fetchDashboard(true)
+  } finally {
+    actionBusyId.value = ''
+  }
+}
+
 async function postPrinterAction(endpoint, busyKey, body = null, confirmMsg = '', fallbackMsg = '操作已發送') {
   if (confirmMsg && !window.confirm(confirmMsg)) return
   actionBusyId.value = busyKey
@@ -817,7 +854,7 @@ onUnmounted(() => {
       <p class="text-[11px] tracking-[0.2em] uppercase text-warm-gray mb-1">Admin Console</p>
       <h1 class="font-heading text-2xl text-charcoal font-medium mb-2">工坊管理後台登入</h1>
       <p class="text-xs text-warm-gray leading-relaxed mb-6">
-        支援 <code class="px-1 py-0.5 bg-cream rounded">ADMIN_TOKEN</code> 驗證；若已設定 Cloudflare Zero Trust Access JWT，重新整理即可免密碼進入。
+        支援 <code class="px-1 py-0.5 bg-cream rounded">ADMIN_TOKEN</code> 驗證: 請輸入管理員密碼。
       </p>
 
       <form @submit.prevent="submitLogin" class="space-y-4">
@@ -1270,7 +1307,8 @@ onUnmounted(() => {
                 <span v-if="o.product_metadata.print_mode" class="font-mono">{{ o.product_metadata.print_mode }}</span>
               </div>
 
-              <div v-if="o.merchant_trade_no || o.trade_no || o.payment_error" class="text-[11px] flex flex-wrap gap-4">
+              <div v-if="o.merchant_trade_no || o.trade_no || o.tracking_number || o.payment_error" class="text-[11px] flex flex-wrap gap-4">
+                <span v-if="o.tracking_number" class="text-sage font-mono font-medium">📦 物流單號：{{ o.tracking_number }}</span>
                 <span v-if="o.merchant_trade_no" class="text-warm-gray font-mono">商店單號：{{ o.merchant_trade_no }}</span>
                 <span v-if="o.trade_no" class="text-warm-gray font-mono">綠界交易號：{{ o.trade_no }}</span>
                 <span v-if="o.payment_error" class="text-rose">備註 / 錯誤：{{ o.payment_error }}</span>
@@ -1347,6 +1385,26 @@ onUnmounted(() => {
                 class="px-3 py-1.5 rounded bg-sage text-cream hover:opacity-90 text-xs cursor-pointer disabled:opacity-50"
               >
                 ✓ 標記已完工
+              </button>
+
+              <button
+                v-if="o.status === 'completed'"
+                @click="markOrderShipped(o)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded bg-charcoal text-cream hover:bg-black text-xs cursor-pointer disabled:opacity-50"
+                title="標記為已出貨、填入交貨便單號並寄出出貨通知信"
+              >
+                📦 標記已出貨
+              </button>
+
+              <button
+                v-if="o.status === 'shipped'"
+                @click="markOrderShipped(o)"
+                :disabled="actionBusyId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded border border-sage/50 text-sage hover:bg-sage/10 text-xs cursor-pointer disabled:opacity-50"
+                title="補填或修改 7-ELEVEN 交貨便單號"
+              >
+                📦 {{ o.tracking_number ? '修改單號' : '補填物流單號' }}
               </button>
 
               <button

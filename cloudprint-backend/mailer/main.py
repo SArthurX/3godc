@@ -43,6 +43,7 @@ from .templates import (
     render_order_completed_email,
     render_order_confirmed_email,
     render_order_printing_email,
+    render_order_shipped_email,
     render_payment_info_email,
     render_test_email,
 )
@@ -182,6 +183,16 @@ async def send_order_completed(payload: OrderEmailPayload):
             "has_timelapse": bool(safe_tl_url),
             "timelapse_url": safe_tl_url,
         },
+    )
+
+
+@app.post("/send/order-shipped", dependencies=[Depends(verify_mailer_auth)])
+async def send_order_shipped(payload: OrderEmailPayload):
+    return await _send_order_event(
+        payload,
+        event="order_shipped",
+        label="出貨通知信",
+        renderer=render_order_shipped_email,
     )
 
 

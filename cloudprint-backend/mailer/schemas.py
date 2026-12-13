@@ -34,6 +34,8 @@ class OrderEmailPayload(BaseModel):
     expire_date: str = Field(default="", max_length=64)
     printer_name: str = Field(default="", max_length=80)
     estimated_print_time_human: str = Field(default="", max_length=64)
+    tracking_number: str = Field(default="", max_length=64)
+    shipped_at: str = Field(default="", max_length=64)
     finished_at: str = Field(default="", max_length=64)
 
 

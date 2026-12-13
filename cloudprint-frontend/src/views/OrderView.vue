@@ -20,6 +20,7 @@ const orderData = ref(null)
 const orderQueuePos = ref(0)
 const copied = ref(false)
 const copiedPayCode = ref(false)
+const copiedTrackingNo = ref(false)
 const refreshingStatus = ref(false)
 const repaying = ref(false)
 const repayError = ref('')
@@ -120,6 +121,18 @@ const displayStoreAddress = computed(() => {
   const s = orderData.value?.shipping || {}
   return s.storeAddress || s.store_address || ''
 })
+const displayTrackingNumber = computed(() => String(orderData.value?.tracking_number || '').trim())
+
+async function copyTrackingNumber() {
+  if (!displayTrackingNumber.value) return
+  try {
+    await navigator.clipboard.writeText(displayTrackingNumber.value)
+    copiedTrackingNo.value = true
+    setTimeout(() => {
+      copiedTrackingNo.value = false
+    }, 2000)
+  } catch (_) {}
+}
 
 const displayWeight = computed(() => {
   if (orderData.value?.item?.weight) return orderData.value.item.weight
@@ -951,6 +964,42 @@ onUnmounted(() => {
             :payment-error="paymentError"
           />
 
+          <!-- Shipped Tracking Card -->
+          <div
+            v-if="orderStatus === 'shipped'"
+            class="mt-4 p-4 rounded-lg border border-sage/45 bg-cream space-y-2.5 text-xs shadow-2xs"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] tracking-[0.14em] uppercase text-sage font-medium">
+                📦 已出貨 · 7-ELEVEN 物流配送中
+              </span>
+              <a
+                href="https://eservice.7-11.com.tw/e-tracking/search.aspx"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-[11px] text-terracotta hover:text-copper underline underline-offset-2"
+              >
+                7-ELEVEN 查件 ↗
+              </a>
+            </div>
+            <div v-if="displayTrackingNumber" class="flex items-center justify-between gap-2 pt-1 border-t border-clay/50">
+              <span class="text-warm-gray">交貨便單號</span>
+              <div class="flex items-center gap-2">
+                <span class="font-mono text-sm font-semibold text-charcoal tracking-wider">{{ displayTrackingNumber }}</span>
+                <button
+                  type="button"
+                  @click="copyTrackingNumber"
+                  class="px-2 py-0.5 rounded border border-clay bg-linen hover:border-terracotta text-[11px] text-charcoal cursor-pointer transition-colors"
+                >
+                  {{ copiedTrackingNo ? '已複製 ✓' : '複製' }}
+                </button>
+              </div>
+            </div>
+            <p class="text-[11px] text-warm-gray leading-relaxed">
+              包裹預計 2–3 個工作天抵達指定取件門市，到店時超商亦會發送簡訊通知。
+            </p>
+          </div>
+
           <!-- Atelier Assurance Note -->
           <div class="mt-4 p-4 rounded-lg border border-clay/60 bg-oatmeal/60 flex items-start gap-3">
             <div class="w-5 h-5 rounded-full bg-cream border border-clay flex items-center justify-center shrink-0 mt-0.5 text-terracotta">
@@ -959,7 +1008,7 @@ onUnmounted(() => {
               </svg>
             </div>
             <p class="text-xs text-warm-gray leading-relaxed font-light">
-              作品冷卻脫模後，為避免運送途中碰傷懸空或細小結構，成品將保留原列印支撐並以防撞包材妥善包裝出貨，收到後可依需求自行輕鬆拆下。
+              作品冷卻脫模後，為避免運送途中碰傷懸空或細小結構，成品將保留列印支撐並妥善包裝出貨，收到後可依需求自行輕鬆拆除。
             </p>
           </div>
         </div>
@@ -1003,6 +1052,10 @@ onUnmounted(() => {
                 <p v-if="displayStoreAddress" class="text-warm-gray text-[11px] mt-0.5 leading-normal">
                   {{ displayStoreAddress }}
                 </p>
+              </div>
+              <div v-if="displayTrackingNumber" class="pt-2 border-t border-clay/40">
+                <span class="text-light-gray tracking-wide">交貨便單號：</span>
+                <span class="font-mono font-medium ml-1 text-sage">{{ displayTrackingNumber }}</span>
               </div>
             </div>
           </div>
