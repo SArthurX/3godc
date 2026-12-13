@@ -211,7 +211,7 @@ function buildFaqItems(summary) {
     },
     {
       question: '如何付款與取貨？可以看到列印過程嗎？',
-      answer: `支援綠界 ECPay 線上刷卡付款，並統一提供台灣 7-11 超商純取貨（運費 NT$ ${summary.cvsShippingFee}${freeShippingNote}）。訂單進入排程後，顧客可於訂單進度頁即時查看機台溫度、列印進度、即時影像監控畫面，完成後亦提供縮時攝影紀錄。`,
+      answer: `支援綠界 ECPay 線上刷卡付款，並統一提供台灣 7-11 超商取貨（運費 NT$ ${summary.cvsShippingFee}${freeShippingNote}）。訂單進入排程後，顧客可於訂單進度頁即時查看機台溫度、列印進度、即時影像監控畫面，完成後亦提供縮時攝影紀錄。`,
     },
     {
       question: '委託代印的檔案版權與客製化退換貨規定為何？',
@@ -334,12 +334,12 @@ function buildJsonLd(seo, origin) {
     ...(summary.phone ? { telephone: summary.phone } : {}),
     ...(summary.location
       ? {
-          address: {
-            '@type': 'PostalAddress',
-            addressCountry: 'TW',
-            addressLocality: summary.location,
-          },
-        }
+        address: {
+          '@type': 'PostalAddress',
+          addressCountry: 'TW',
+          addressLocality: summary.location,
+        },
+      }
       : {}),
   }
 
@@ -363,7 +363,7 @@ function buildJsonLd(seo, origin) {
       name: 'Taiwan',
     },
     url: `${origin}/`,
-    description: `上傳 STL/3MF 模型或貼上 Printables 網址，系統透過 OrcaSlicer 自動切片估價，目前材質為 ${summary.materialLabel}，成型範圍 ${summary.buildVolumeText}，完成後以 7-11 店到店純取貨配送。`,
+    description: `上傳 STL/3MF 模型或貼上 Printables 網址，系統透過 OrcaSlicer 自動切片估價，目前材質為 ${summary.materialLabel}，成型範圍 ${summary.buildVolumeText}，完成後以 7-11 店到店取貨配送。`,
     offers: {
       '@type': 'Offer',
       url: `${origin}/`,
@@ -540,7 +540,7 @@ function buildSemanticFallbackHtml(seo, origin) {
     <p style="font-size:12px;letter-spacing:0.2em;text-transform:uppercase;color:#7A7267;margin:0 0 0.75rem">3D Printing Service · ${SITE_NAME}</p>
     <h1 style="font-size:2.25rem;font-weight:500;margin:0 0 0.75rem">${SITE_TAGLINE}</h1>
     <p style="color:#7A7267;max-width:42rem;margin:0">
-      上傳您的 STL / 3MF 3D 模型或貼上 Printables 網址，透過 OrcaSlicer 自動切片即時報價。支援多件同盤自動排盤、3D 切片路徑預覽、列印即時影像監控與台灣 7-11 超商純取貨。
+      上傳您的 STL / 3MF 3D 模型或貼上 Printables 網址，透過 OrcaSlicer 自動切片即時報價。支援多件同盤自動排盤、3D 切片路徑預覽、列印即時影像監控與台灣 7-11 超商取貨。
     </p>
   </header>
   <section style="margin-bottom:2rem">
@@ -549,7 +549,7 @@ function buildSemanticFallbackHtml(seo, origin) {
       <li>目前線材：${escapeHtml(summary.materialLabel)}</li>
       <li>成型範圍：${escapeHtml(summary.buildVolumeText)}</li>
       <li>耗材單價：NT$ ${summary.pricePerGram} / g${summary.pricePerHour > 0 ? `；機台工時費：NT$ ${summary.pricePerMinuteText} / 分鐘` : ''}（最低起印費 NT$ ${summary.minPrintFee} / 件）</li>
-      <li>配送方式：7-11 超商純取貨 NT$ ${summary.cvsShippingFee}${escapeHtml(freeNote)}</li>
+      <li>配送方式：7-11 超商取貨 NT$ ${summary.cvsShippingFee}${escapeHtml(freeNote)}</li>
       <li>計費公式：印製費 = max(NT$ ${summary.minPrintFee}, ⌈克重 × NT$ ${summary.pricePerGram}${summary.pricePerHour > 0 ? ` + 分鐘 × NT$ ${summary.pricePerMinuteText}` : ''}⌉)，總價 = 印製費 + 運費</li>
     </ul>
   </section>
@@ -557,11 +557,11 @@ function buildSemanticFallbackHtml(seo, origin) {
     <h2 style="font-size:1.25rem;font-weight:500;margin:0 0 0.75rem">常見問題 FAQ</h2>
     <dl style="margin:0;font-size:0.9rem">
       ${faqs
-        .map(
-          (f) =>
-            `<dt style="font-weight:500;color:#2C2825;margin-top:0.75rem">${escapeHtml(f.question)}</dt><dd style="margin:0.25rem 0 0;color:#7A7267">${escapeHtml(f.answer)}</dd>`
-        )
-        .join('')}
+      .map(
+        (f) =>
+          `<dt style="font-weight:500;color:#2C2825;margin-top:0.75rem">${escapeHtml(f.question)}</dt><dd style="margin:0.25rem 0 0;color:#7A7267">${escapeHtml(f.answer)}</dd>`
+      )
+      .join('')}
     </dl>
   </section>
   <nav style="font-size:0.9rem">
@@ -730,7 +730,7 @@ export async function handleLlmsTxt(url, env, { full = false } = {}) {
   const lines = [
     `# ${SITE_NAME}`,
     '',
-    `> ${SITE_NAME} 是台灣的自助式線上 3D 列印代印服務（「${SITE_TAGLINE}」），主打日系溫潤選物工藝美學。無需加 LINE 或等待人工回覆報價，使用者上傳 .stl / .3mf 檔案或貼上 Printables 網址，系統即透過 OrcaSlicer 雲端切片引擎自動計算實際耗材克重並即時報價，支援 3D 切片路徑預覽、綠界 ECPay 線上刷卡、列印即時影像監控與台灣 7-11 超商純取貨。`,
+    `> ${SITE_NAME} 是台灣的自助式線上 3D 列印代印服務（「${SITE_TAGLINE}」），主打日系溫潤選物工藝美學。無需加 LINE 或等待人工回覆報價，使用者上傳 .stl / .3mf 檔案或貼上 Printables 網址，系統即透過 OrcaSlicer 雲端切片引擎自動計算實際耗材克重並即時報價，支援 3D 切片路徑預覽、綠界 ECPay 線上刷卡、列印即時影像監控與台灣 7-11 超商取貨。`,
     '',
     '## 核心差異化特色',
     '- 全自助即時報價：上傳模型秒速以真實 OrcaSlicer 引擎切片計算克重（含必要支撐），免人工溝通。',
@@ -743,7 +743,7 @@ export async function handleLlmsTxt(url, env, { full = false } = {}) {
     `- 耗材單價：NT$ ${s.pricePerGram} / g`,
     ...(s.pricePerHour > 0 ? [`- 機台工時費：NT$ ${s.pricePerMinuteText} / 分鐘`] : []),
     `- 最低起印費：NT$ ${s.minPrintFee} / 件`,
-    `- 7-11 超商純取貨運費：NT$ ${s.cvsShippingFee}`,
+    `- 7-11 超商取貨運費：NT$ ${s.cvsShippingFee}`,
     freeShippingLine,
     `- 計費公式：印製費 = max(NT$ ${s.minPrintFee}, ceil(實際耗材克重 × NT$ ${s.pricePerGram}${s.pricePerHour > 0 ? ` + 預估分鐘 × NT$ ${s.pricePerMinuteText}` : ''}))；總價 = 印製費 + 運費`,
     '',

@@ -95,7 +95,7 @@ const ORIENTATION_OPTIONS = [
   },
   {
     value: 'algorithm_best',
-    name: '演算法最佳 (--orient)',
+    name: '演算法最佳',
     shortLabel: '演算法最佳',
     hint: 'OrcaSlicer 計算最少支撐與懸垂角度',
   },

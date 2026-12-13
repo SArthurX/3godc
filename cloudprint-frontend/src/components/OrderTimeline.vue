@@ -367,7 +367,7 @@ const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.va
               ></div>
             </div>
             <div class="flex items-center justify-between mt-1 text-[11px] text-light-gray">
-              <span>0.16mm Layer Height</span>
+              <span>0.2mm Layer Height</span>
               <span>高精度恆溫積層</span>
             </div>
           </div>

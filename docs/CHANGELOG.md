@@ -402,13 +402,13 @@ cloudprint-frontend/src/
 
 ## 十一、綠界 Credit 信用卡流程加固與單一 7-11 店到店簡化（2026-11-16）
 
-### 1. 物流統一為單一「7-11 店到店純取貨」（移除賣貨便雙軌）
-- 移除前後端賣貨便 (`myship`) 切換 Tab、專屬賣場連結、訂單編號驗證、包裝處理費 (`myship_craft_fee`) 與運費欄位 (`myship_shipping_fee`)，統一走 7-11 店到店純取貨 (`cvs`)，專心整合自動化金／物流流程（保留管理後台對歷史舊訂單顯示的向下相容）。
+### 1. 物流統一為單一「7-11 店到店取貨」（移除賣貨便雙軌）
+- 移除前後端賣貨便 (`myship`) 切換 Tab、專屬賣場連結、訂單編號驗證、包裝處理費 (`myship_craft_fee`) 與運費欄位 (`myship_shipping_fee`)，統一走 7-11 店到店取貨 (`cvs`)，專心整合自動化金／物流流程（保留管理後台對歷史舊訂單顯示的向下相容）。
 - 涉及檔案：[`CheckoutForm.vue`](../cloudprint-frontend/src/components/CheckoutForm.vue)、[`CheckoutView.vue`](../cloudprint-frontend/src/views/CheckoutView.vue)、[`useSiteConfig.js`](../cloudprint-frontend/src/composables/useSiteConfig.js)、[`AdminSettingsTab.vue`](../cloudprint-frontend/src/components/admin/AdminSettingsTab.vue)、[`runtime_config.py`](../cloudprint-backend/app/services/core/runtime_config.py)、[`router.py`](../cloudprint-backend/app/commerce/router.py) 與 [`admin.py`](../cloudprint-backend/app/api/v1/admin.py)。
 
 ### 2. 綠界 ECPay `Credit` 信用卡完整可靠性機制
 - **同頁跳轉與共⽤表單模組 ([`paymentForm.js`](../cloudprint-frontend/src/utils/paymentForm.js))**：將綠界 AioCheckOut V5 收銀台送出方式從 `_blank` 新分頁改為 `_self` 同頁跳轉，避免瀏覽器彈跳視窗攔截，並透過 `rememberOrderToken()` 先行保存 `order_token_{orderId}` 至 `sessionStorage`。
-- **結帳按鈕與審查必要須知彈窗 ([`CheckoutForm.vue`](../cloudprint-frontend/src/components/CheckoutForm.vue))**：依 `commerceConfig.paymentProvider` 動態顯示按鈕文字（「前往綠界信用卡付款」／「確認送出訂單」），並新增《服務條款與退換貨須知》可點擊檢視彈窗（涵蓋客製化製作七天鑑賞期排除、開印前取消全額刷退、瑕疵補印、7-11 純取貨證件規範與隱私聲明）。
+- **結帳按鈕與審查必要須知彈窗 ([`CheckoutForm.vue`](../cloudprint-frontend/src/components/CheckoutForm.vue))**：依 `commerceConfig.paymentProvider` 動態顯示按鈕文字（「前往綠界信用卡付款」／「確認送出訂單」），並新增《服務條款與退換貨須知》可點擊檢視彈窗（涵蓋客製化製作七天鑑賞期排除、開印前取消全額刷退、瑕疵補印、7-11 取貨證件規範與隱私聲明）。
 - **顧客端失敗／未完成重付 (`POST /api/v1/commerce/orders/{order_id}/repay`)**：
   - 後端透過 `_start_gateway_session()` 持久化 `merchant_trade_no` 與重試歷程 `trade_attempts`；`/repay` 嚴格檢查 `X-Order-Token`（或 `ADMIN_TOKEN`）與尚未入帳（已入帳回 `409 Conflict`），重新產生不重複的 `MerchantTradeNo`。
   - [`OrderView.vue`](../cloudprint-frontend/src/views/OrderView.vue) 於 `pending_payment` 與 `payment_failed` 畫面提供「前往／重新前往綠界信用卡付款」操作。

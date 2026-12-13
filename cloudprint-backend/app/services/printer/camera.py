@@ -213,7 +213,7 @@ class CameraBroadcaster:
                                     "type": "status",
                                     "connected": False,
                                     "ended": True,
-                                    "message": "列印已完工超過 1 分鐘，即時監控畫面已自動關閉",
+                                    "message": "列印已完工，即時監控畫面關閉",
                                 }
                             )
                         )

@@ -219,7 +219,7 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
         <div class="flex items-center justify-between text-[10px] text-warm-gray">
           <span class="inline-flex items-center gap-1">
             <span class="w-1.5 h-1.5 rounded-full bg-sage"></span>
-            7-11 店到店純取貨
+            7-11 店到店取貨
           </span>
           <span class="text-terracotta font-medium">完成附縮時攝影 ✦</span>
         </div>

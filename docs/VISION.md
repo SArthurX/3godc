@@ -51,7 +51,7 @@
 | **3D Printer** | Moonraker REST API (Klipper) | 多機台驅動抽象層 (`MoonrakerPrinterDriver` / `ManualArtifactDriver`)，支援溫度/進度遙測、暫停/續印/取消/急停/韌體重啟與 `moonraker-timelapse` |
 | **Video Stream** | WebSocket 二進位 JPEG Broadcaster + 快照代理 | 按需拉流、後台懸浮小窗全時監看、顧客 60 秒單次連線 Ticket 防窺探與 OOM 緩衝保護 |
 | **Payment** | 綠界 ECPay AioCheckOut V5（可插拔 Provider）| 線上刷卡 `Credit` 為主軸（支援 `/repay` 失敗重付、`QueryTradeInfo/V5` 後台對帳與 `ecpay`/`none` 動態切換）|
-| **Logistics** | 綠界 7-11 C2C 電子地圖選店（單一 7-11 店到店純取貨）| 統一由 7-11 店到店純取貨配送，線上選店彈窗與門市資訊回傳（自動開立託運單規劃中）|
+| **Logistics** | 綠界 7-11 C2C 電子地圖選店（單一 7-11 店到店取貨）| 統一由 7-11 店到店取貨配送，線上選店彈窗與門市資訊回傳（自動開立託運單規劃中）|
 | **Admin Auth** | `ADMIN_TOKEN` + Cloudflare Zero Trust JWT | 雙軌管理員驗證（適用瀏覽器 `/admin` 單一登入與 CLI API 操作）|
 | **Email & Timelapse** | `cloudprint-mailer` (Resend / OCI SMTP) + R2 | 獨立純 JSON 郵件微服務（訂單確認信＋完工縮時通知信），高畫質 `.mp4` 由主後端直傳 R2（30 天自動清理） |
 | **CI/CD** | GitHub Actions (`ci.yml` + `deploy-frontend.yml` + `deploy-oci.yml`) | 自動化測試建置驗證、Wrangler v4 Workers 部署與 OCI A1 Self-Hosted Runner 雙環境 (`main` / `develop`) 自動部署 |
@@ -594,7 +594,7 @@ Cloudflare Worker 在公網邊緣直接封鎖 `/api/v1/internal/*` 回傳 `404`�
 ### Phase 4：綠界金流與物流串接
 - [x] 綠界 AioCheckOut V5 `Credit` 刷卡結帳、同頁跳轉、`CheckMacValue` + 金額驗章與 UTF-8 Webhook 解析
 - [x] 顧客端失敗重付 (`/repay` + `trade_attempts`)、管理後台 `QueryTradeInfo/V5` 主動對帳 (`/sync-payment`) 與結帳條款/退換貨須知揭露
-- [x] 7-11 C2C 物流電子地圖彈窗選店回傳整合（單一純取貨物流）
+- [x] 7-11 C2C 物流電子地圖彈窗選店回傳整合（單一取貨物流）
 - [x] 未付款訂單待機確認畫面（`OrderView.vue`）與訂單狀態即時 SSE 串流 / D1 背景狀態同步
 - [ ] 綠界自動建立 7-11 C2C 物流託運單／寄件代碼 API
 - [ ] 擴充非即時付款方式（ATM 虛擬帳號 / 超商代碼等 `ALL` 選項與 3~7 天未繳逾期追蹤）

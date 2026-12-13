@@ -338,7 +338,6 @@ def render_order_completed_email(payload: OrderEmailPayload, cfg: MailerConfig) 
             'style="display:inline-block;background:#2C2623;color:#FAF7F2;text-decoration:none;padding:10px 20px;border-radius:5px;font-size:13px;font-weight:600;letter-spacing:0.04em;">'
             "▶ 觀看／下載縮時影片 (.mp4)</a>"
             "</div>"
-            f'<div style="margin-top:8px;font-size:11px;color:#7A6F67;word-break:break-all;">{safe_tl_url}</div>'
             "</div>"
         )
 
@@ -397,7 +396,7 @@ def render_order_shipped_email(payload: OrderEmailPayload, cfg: MailerConfig) ->
             "查詢 7-ELEVEN 貨態 ↗</a>"
             "</div>"
             '<p style="margin:10px 0 0 0;font-size:12px;line-height:1.65;color:#524943;">'
-            "包裹通常於寄出後 2–3 個工作天送達指定門市，到店時超商亦會發送簡訊通知，請攜帶證件前往純取貨。"
+            "包裹通常於寄出後 2–3 個工作天送達指定門市，到店時超商亦會發送簡訊通知，請攜帶證件前往取貨。"
             "</p>"
             "</div>"
         )

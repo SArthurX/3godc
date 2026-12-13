@@ -152,10 +152,10 @@ job_id = hashlib.sha256(
 
 ### 5.2 結帳、金流確認與開印完整步驟
 
-1. **單一 7-11 店到店純取貨與電子地圖選店 (`CheckoutForm.vue` + `StoreSelector.vue` + `/api/v1/commerce/logistics/map*`)**：
-   * 系統統一採用 **7-11 店到店純取貨**（已移除賣貨便雙軌與包裝處理費），表單驗證收件人真實姓名、09 開頭 10 碼手機與 Email，並保留選填「訂單備註 (`combineNotes`)」。
+1. **單一 7-11 店到店取貨與電子地圖選店 (`CheckoutForm.vue` + `StoreSelector.vue` + `/api/v1/commerce/logistics/map*`)**：
+   * 系統統一採用 **7-11 店到店取貨**（已移除賣貨便雙軌與包裝處理費），表單驗證收件人真實姓名、09 開頭 10 碼手機與 Email，並保留選填「訂單備註 (`combineNotes`)」。
    * 使用者在結帳頁點選門市時，優先呼叫 `POST /api/v1/commerce/logistics/map` 開啟綠界 7-11 C2C 電子地圖彈出視窗；選好門市後綠界 POST 至 `POST /api/v1/commerce/logistics/map/callback`，回傳頁面透過 `window.opener.postMessage` 安全傳回門市店號與地址（若 `LOGISTICS_PROVIDER=mock` 則自動降級內建門市選擇器）。
-   * 送出按鈕文字依 `commerce.payment_provider` 動態切換（啟用綠界時顯示「前往綠界信用卡付款」），並於按鈕下方提供可點擊開啟的 **《服務條款與退換貨須知》彈窗**（揭露客製化商品七天鑑賞期排除規定、開印前退款規範、瑕疵補印、純取貨證件須知與客服信箱）。
+   * 送出按鈕文字依 `commerce.payment_provider` 動態切換（啟用綠界時顯示「前往綠界信用卡付款」），並於按鈕下方提供可點擊開啟的 **《服務條款與退換貨須知》彈窗**（揭露客製化商品七天鑑賞期排除規定、開印前退款規範、瑕疵補印、取貨證件須知與客服信箱）。
 2. **統一結帳與同頁跳轉 (`CheckoutView.vue` + `utils/paymentForm.js` → `POST /api/v1/commerce/checkout`)**：
    * 後端依 `gcode_filename` 下載/驗證 G-code 並執行 `scan_gcode_safety`，由伺服器端權威計算材料費、7-11 店到店運費（滿額自動免運）與優惠碼折抵，並寫入當前 `.3mf` 的 `profile_id` 與 `config_hash`。
    * **免金流模式 (`PAYMENT_PROVIDER=none`)**：直接建立 `status="queued"` 訂單並導向 `/order/{id}#token={access_token}`。

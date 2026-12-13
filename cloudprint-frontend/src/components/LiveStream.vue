@@ -155,7 +155,7 @@ async function connectWebSocket() {
       } else {
         if (ticketResp.status === 403 && (props.status === 'completed' || props.status === 'shipped')) {
           streamEnded.value = true
-          statusMessage.value = '列印已完工超過 1 分鐘，即時監控畫面已自動關閉'
+          statusMessage.value = '列印已完工，即時監控畫面關閉'
         } else {
           statusMessage.value = ticketResp.status === 403 ? '訂單開印時將自動開啟即時監控畫面' : '攝影機連線失敗'
         }
@@ -213,7 +213,7 @@ async function connectWebSocket() {
             if (payload.ended === true) {
               streamEnded.value = true
               streamStatus.value = 'offline'
-              statusMessage.value = payload.message || '列印已完工超過 1 分鐘，即時監控畫面已自動關閉'
+              statusMessage.value = payload.message || '列印已完工，即時監控畫面關閉'
               cleanupWebSocket()
             } else if (payload.connected === false) {
               streamStatus.value = 'offline'

@@ -131,15 +131,15 @@ function handleSubmit() {
     <div class="p-3.5 rounded border border-clay/80 bg-cream/80 flex items-center justify-between gap-3">
       <div>
         <div class="flex items-center gap-2">
-          <span class="text-xs font-medium text-charcoal">7-11 店到店純取貨</span>
+          <span class="text-xs font-medium text-charcoal">7-11 店到店取貨</span>
           <span class="text-[10px] px-1.5 py-0.5 rounded bg-terracotta/10 text-terracotta font-mono">
             {{ isEcpay ? ecpayMethodLabel : '線上下單' }}
           </span>
         </div>
         <p class="text-[11px] text-warm-gray font-light mt-1 leading-relaxed">
           {{ isEcpay
-            ? '付款完成後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市純取貨（請攜帶證件領取）。'
-            : '送出訂單後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市純取貨。' }}
+            ? '付款完成後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市取貨（請攜帶證件領取）。'
+            : '送出訂單後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市取貨。' }}
         </p>
       </div>
       <div class="text-right shrink-0">
@@ -314,9 +314,9 @@ function handleSubmit() {
             </p>
           </div>
           <div>
-            <h4 class="font-medium text-charcoal mb-1">4. 7-11 店到店純取貨須知</h4>
+            <h4 class="font-medium text-charcoal mb-1">4. 7-11 店到店取貨須知</h4>
             <p>
-              請務必填寫與身分證件相符之真實姓名及 09 開頭手機門號，貨到門市後需攜帶證件純取貨（不需於門市再付款）。逾期未領遭退回之再次寄送運費需由買方自行負擔。
+              請務必填寫與身分證件相符之真實姓名及 09 開頭手機門號，貨到門市後需攜帶證件取貨（不需於門市再付款）。逾期未領遭退回之再次寄送運費需由買方自行負擔。
             </p>
           </div>
           <div>

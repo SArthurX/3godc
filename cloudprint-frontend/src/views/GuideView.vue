@@ -67,7 +67,7 @@ onMounted(() => {
         </div>
 
         <div class="rounded-xl border border-clay/80 bg-cream/80 px-4 py-3">
-          <dt class="text-[10px] tracking-[0.16em] uppercase text-light-gray mb-1">7-11 純取貨</dt>
+          <dt class="text-[10px] tracking-[0.16em] uppercase text-light-gray mb-1">7-11 取貨</dt>
           <dd class="text-sm font-medium text-charcoal tabular-nums">
             運費 NT$ {{ pricingInfo.cvsShippingFee }}
             <span v-if="pricingInfo.freeShippingThreshold > 0" class="block text-[11px] font-normal text-sage mt-0.5">

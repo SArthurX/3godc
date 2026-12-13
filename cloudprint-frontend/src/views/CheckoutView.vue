@@ -541,7 +541,7 @@ onMounted(() => {
                   寄送方式與收件資料
                 </h2>
                 <p class="text-xs text-warm-gray font-light mt-1">
-                  統一採用 7-ELEVEN 店到店純取貨寄送，請填寫與證件相符之取件人資訊
+                  統一採用 7-ELEVEN 店到店取貨寄送，請填寫與證件相符之取件人資訊
                 </p>
               </div>
               <span class="text-[10px] tracking-[0.2em] uppercase text-warm-gray font-light">
