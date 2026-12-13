@@ -49,7 +49,8 @@ export async function handleTimelapseStream(request, url, env) {
   if (!TIMELAPSE_NAME_RE.test(filename) || !env.R2_STORAGE) {
     return null
   }
-  const rangeHeader = request.headers.get('range')
+  const forceDownload = url.searchParams.get('download') === '1'
+  const rangeHeader = forceDownload ? null : request.headers.get('range')
   const object = await env.R2_STORAGE.get(
     `timelapses/${filename}`,
     rangeHeader ? { range: request.headers } : undefined
@@ -64,6 +65,12 @@ export async function handleTimelapseStream(request, url, env) {
   headers.set('Content-Type', 'video/mp4')
   headers.set('Accept-Ranges', 'bytes')
   headers.set('Cache-Control', 'public, max-age=2592000, immutable')
+
+  if (forceDownload) {
+    const orderPrefix = filename.replace(/_[0-9a-f]{24}\.mp4$/, '')
+    const downloadName = orderPrefix ? `${orderPrefix}_timelapse.mp4` : filename
+    headers.set('Content-Disposition', `attachment; filename="${downloadName}"`)
+  }
 
   if (rangeHeader && object.range) {
     const offset = object.range.offset ?? 0

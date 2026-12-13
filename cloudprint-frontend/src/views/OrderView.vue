@@ -123,6 +123,24 @@ const displayStoreAddress = computed(() => {
 })
 const displayTrackingNumber = computed(() => String(orderData.value?.tracking_number || '').trim())
 
+const timelapseDownloadMeta = computed(() => {
+  const rawUrl = String(orderData.value?.timelapse_url || '').trim()
+  if (!rawUrl) return { href: '', sameOrigin: false, filename: 'timelapse.mp4' }
+  try {
+    const parsed = new URL(rawUrl, typeof window !== 'undefined' ? window.location.origin : 'https://localhost')
+    const baseName = parsed.pathname.split('/').pop() || ''
+    if (/^[A-Za-z0-9_-]+_[0-9a-f]{24}\.mp4$/.test(baseName)) {
+      const orderPrefix = baseName.replace(/_[0-9a-f]{24}\.mp4$/, '')
+      return {
+        href: `/api/v1/timelapses/${encodeURIComponent(baseName)}?download=1`,
+        sameOrigin: true,
+        filename: orderPrefix ? `${orderPrefix}_timelapse.mp4` : baseName,
+      }
+    }
+  } catch (_) {}
+  return { href: rawUrl, sameOrigin: false, filename: 'timelapse.mp4' }
+})
+
 async function copyTrackingNumber() {
   if (!displayTrackingNumber.value) return
   try {
@@ -915,10 +933,10 @@ onUnmounted(() => {
                   <h3 class="font-heading text-base text-charcoal font-medium">專屬列印縮時影片</h3>
                 </div>
                 <a
-                  :href="orderData.timelapse_url"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  download
+                  :href="timelapseDownloadMeta.href"
+                  :download="timelapseDownloadMeta.filename"
+                  :target="timelapseDownloadMeta.sameOrigin ? undefined : '_blank'"
+                  :rel="timelapseDownloadMeta.sameOrigin ? undefined : 'noopener noreferrer'"
                   class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs tracking-wide transition-colors"
                 >
                   ⬇ 下載 MP4
