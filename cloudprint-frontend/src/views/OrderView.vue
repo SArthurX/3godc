@@ -121,6 +121,14 @@ const displayStoreAddress = computed(() => {
   const s = orderData.value?.shipping || {}
   return s.storeAddress || s.store_address || ''
 })
+const displayCombineNotes = computed(() =>
+  String(
+    orderData.value?.shipping?.combineNotes ||
+      orderData.value?.shipping?.combine_notes ||
+      orderData.value?.combine_notes ||
+      ''
+  ).trim()
+)
 const displayTrackingNumber = computed(() => String(orderData.value?.tracking_number || '').trim())
 
 const timelapseDownloadMeta = computed(() => {
@@ -1072,6 +1080,10 @@ onUnmounted(() => {
                 <p v-if="displayStoreAddress" class="text-warm-gray text-[11px] mt-0.5 leading-normal">
                   {{ displayStoreAddress }}
                 </p>
+              </div>
+              <div v-if="displayCombineNotes" class="pt-2 border-t border-clay/40">
+                <span class="text-light-gray tracking-wide">訂單備註：</span>
+                <p class="mt-0.5 text-charcoal leading-relaxed break-words">{{ displayCombineNotes }}</p>
               </div>
               <div v-if="displayTrackingNumber" class="pt-2 border-t border-clay/40">
                 <span class="text-light-gray tracking-wide">交貨便單號：</span>

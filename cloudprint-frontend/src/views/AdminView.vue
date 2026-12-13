@@ -781,6 +781,15 @@ async function saveRuntimeConfig(payload) {
   }
 }
 
+function getOrderNote(order) {
+  return String(
+    order?.shipping?.combineNotes ||
+      order?.shipping?.combine_notes ||
+      order?.combine_notes ||
+      ''
+  ).trim()
+}
+
 const filteredOrders = computed(() => {
   const q = searchText.value.trim().toLowerCase()
   return orders.value.filter((o) => {
@@ -795,6 +804,7 @@ const filteredOrders = computed(() => {
     const phone = String(o.customer?.phone || '').toLowerCase()
     const email = String(o.customer?.email || o.customer_email || '').toLowerCase()
     const trade = String(o.trade_no || '').toLowerCase()
+    const note = getOrderNote(o).toLowerCase()
     return (
       oid.includes(q) ||
       extId.includes(q) ||
@@ -803,7 +813,8 @@ const filteredOrders = computed(() => {
       name.includes(q) ||
       phone.includes(q) ||
       email.includes(q) ||
-      trade.includes(q)
+      trade.includes(q) ||
+      note.includes(q)
     )
   })
 })
@@ -1341,6 +1352,14 @@ onUnmounted(() => {
                   取件：{{ o.shipping.storeName }} ({{ o.shipping.storeId || '' }})
                 </span>
                 <span class="font-mono text-[11px]">{{ o.gcode_filename || o.filename }}</span>
+              </div>
+
+              <div
+                v-if="getOrderNote(o)"
+                class="text-xs text-charcoal bg-amber-500/10 border border-amber-600/35 rounded-md px-3 py-1.5 flex items-start gap-2"
+              >
+                <span class="shrink-0 font-medium text-amber-900">📝 顧客備註：</span>
+                <span class="break-words">{{ getOrderNote(o) }}</span>
               </div>
 
               <div
