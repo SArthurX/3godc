@@ -793,7 +793,7 @@ const filteredOrders = computed(() => {
     const printerLabel = String(o.printer_name || o.resolved_printer_id || o.printer_tag || '').toLowerCase()
     const name = String(o.customer?.name || '').toLowerCase()
     const phone = String(o.customer?.phone || '').toLowerCase()
-    const email = String(o.customer?.email || '').toLowerCase()
+    const email = String(o.customer?.email || o.customer_email || '').toLowerCase()
     const trade = String(o.trade_no || '').toLowerCase()
     return (
       oid.includes(q) ||
@@ -1253,7 +1253,7 @@ onUnmounted(() => {
             <input
               v-model="searchText"
               type="search"
-              placeholder="搜尋單號、機台、姓名、電話、交易號..."
+              placeholder="搜尋單號、機台、姓名、電話、Email、交易號..."
               class="w-full sm:w-64 border border-clay rounded-lg px-3.5 py-1.5 bg-cream text-xs text-charcoal focus:outline-none focus:border-terracotta"
             />
           </div>
@@ -1325,6 +1325,17 @@ onUnmounted(() => {
 
               <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-warm-gray">
                 <span>顧客：<strong class="text-charcoal font-medium">{{ o.customer?.name || '訪客' }}</strong>（{{ o.customer?.phone || '無電話' }}）</span>
+                <span>
+                  信箱：
+                  <a
+                    v-if="o.customer?.email || o.customer_email"
+                    :href="`mailto:${o.customer?.email || o.customer_email}`"
+                    class="font-mono text-charcoal hover:text-terracotta underline decoration-clay underline-offset-2"
+                  >
+                    {{ o.customer?.email || o.customer_email }}
+                  </a>
+                  <span v-else class="text-warm-gray/70">未填</span>
+                </span>
                 <span>金額：<strong class="text-charcoal font-medium">NT$ {{ o.pricing?.total_price ?? o.pricing?.total ?? 0 }}</strong>（{{ o.pricing?.weight_g ?? '?' }}g）</span>
                 <span v-if="o.shipping?.storeName">
                   取件：{{ o.shipping.storeName }} ({{ o.shipping.storeId || '' }})
