@@ -20,6 +20,7 @@ const previewTimeMin = ref(90)
 const newCoupon = reactive({
   code: '',
   discount: 20,
+  max_uses: 0,
   description: '',
   enabled: true,
 })
@@ -62,7 +63,11 @@ function syncDraftFromConfig(cfg) {
   if (cfg.pricing) Object.assign(draft.pricing, cfg.pricing)
   if (cfg.commerce) Object.assign(draft.commerce, cfg.commerce)
   if (Array.isArray(cfg.coupons)) {
-    draft.coupons = cfg.coupons.map((c) => ({ ...c }))
+    draft.coupons = cfg.coupons.map((c) => ({
+      ...c,
+      max_uses: Number(c.max_uses || 0),
+      used_count: Number(c.used_count || 0),
+    }))
   }
   if (cfg.site) Object.assign(draft.site, cfg.site)
   if (cfg.operations) Object.assign(draft.operations, cfg.operations)
@@ -110,14 +115,18 @@ function addCoupon() {
     return
   }
   const discount = Math.max(1, Math.min(10000, Math.round(Number(newCoupon.discount) || 0)))
+  const maxUses = Math.max(0, Math.min(100000, Math.round(Number(newCoupon.max_uses) || 0)))
   draft.coupons.push({
     code,
     discount,
+    max_uses: maxUses,
+    used_count: 0,
     description: newCoupon.description.trim() || `折抵 NT$ ${discount}`,
     enabled: true,
   })
   newCoupon.code = ''
   newCoupon.discount = 20
+  newCoupon.max_uses = 0
   newCoupon.description = ''
 }
 
@@ -132,6 +141,7 @@ function handleSubmit() {
     coupons: draft.coupons.map((c) => ({
       code: String(c.code || '').trim().toUpperCase(),
       discount: Number(c.discount || 0),
+      max_uses: Math.max(0, Math.round(Number(c.max_uses || 0))),
       description: String(c.description || '').trim(),
       enabled: Boolean(c.enabled),
     })),
@@ -355,7 +365,7 @@ function handleSubmit() {
       <div class="border-b border-clay/60 pb-3">
         <h4 class="font-heading text-base text-charcoal font-medium">優惠折扣碼管理 (Coupons)</h4>
         <p class="text-[11px] text-warm-gray mt-0.5">
-          結帳頁會即時向後端驗證這些啟用中的優惠碼，同支手機門號限兌換同一組優惠碼一次
+          同支手機門號限兌換同一組優惠碼一次；可為各優惠碼設定總使用次數上限（0 = 不限）
         </p>
       </div>
 
@@ -365,9 +375,15 @@ function handleSubmit() {
           :key="c.code"
           class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center bg-cream/80 border border-clay/70 rounded-lg p-3 text-xs"
         >
-          <div class="md:col-span-3 font-mono font-semibold text-charcoal">{{ c.code }}</div>
+          <div class="md:col-span-2 space-y-0.5">
+            <div class="font-mono font-semibold text-charcoal">{{ c.code }}</div>
+            <div class="text-[11px]" :class="c.max_uses > 0 && c.used_count >= c.max_uses ? 'text-rose font-medium' : 'text-warm-gray'">
+              已用 {{ c.used_count ?? 0 }}{{ c.max_uses > 0 ? ` / ${c.max_uses}` : '（不限）' }}
+              <span v-if="c.max_uses > 0 && c.used_count >= c.max_uses">· 已額滿</span>
+            </div>
+          </div>
           <div class="md:col-span-2 flex items-center gap-1.5">
-            <span class="text-warm-gray">-NT$</span>
+            <span class="text-warm-gray shrink-0">-NT$</span>
             <input
               v-model.number="c.discount"
               type="number"
@@ -376,7 +392,18 @@ function handleSubmit() {
               class="w-full border border-clay rounded px-2 py-1 bg-linen font-mono text-charcoal"
             />
           </div>
-          <div class="md:col-span-5">
+          <div class="md:col-span-2 flex items-center gap-1.5">
+            <span class="text-warm-gray shrink-0">上限</span>
+            <input
+              v-model.number="c.max_uses"
+              type="number"
+              min="0"
+              max="100000"
+              title="總使用次數上限（0 表示不限）"
+              class="w-full border border-clay rounded px-2 py-1 bg-linen font-mono text-charcoal"
+            />
+          </div>
+          <div class="md:col-span-4">
             <input
               v-model="c.description"
               type="text"
@@ -405,7 +432,7 @@ function handleSubmit() {
 
       <!-- Add New Coupon -->
       <div class="pt-3 border-t border-clay/60 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center text-xs">
-        <div class="md:col-span-3">
+        <div class="md:col-span-2">
           <input
             v-model="newCoupon.code"
             type="text"
@@ -423,7 +450,18 @@ function handleSubmit() {
             class="w-full border border-clay rounded px-3 py-2 bg-cream font-mono text-charcoal"
           />
         </div>
-        <div class="md:col-span-5">
+        <div class="md:col-span-2">
+          <input
+            v-model.number="newCoupon.max_uses"
+            type="number"
+            min="0"
+            max="100000"
+            placeholder="總上限 (0=不限)"
+            title="總使用次數上限（0 表示不限）"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream font-mono text-charcoal"
+          />
+        </div>
+        <div class="md:col-span-4">
           <input
             v-model="newCoupon.description"
             type="text"

@@ -825,6 +825,38 @@ class TestECPayCreditFlow(unittest.TestCase):
                 )
                 self.assertEqual(stacked.status_code, 400)
 
+                # 9a. 優惠碼總次數上限 (max_uses=1)：不同門號亦不可超額兌換；取消原訂單後自動釋放名額
+                cfg_store.update(
+                    {
+                        "coupons": [
+                            {"code": "WELCOME20", "discount": 20, "description": "限量首單", "enabled": True, "max_uses": 1},
+                        ]
+                    }
+                )
+                capped_validate = client.post(
+                    "/api/v1/commerce/coupons/validate",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={"code": "WELCOME20"},
+                )
+                self.assertEqual(capped_validate.status_code, 200)
+                self.assertFalse(capped_validate.json()["valid"])
+
+                capped_checkout = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={**coupon_body, "customer_phone": "0911222555"},
+                )
+                self.assertEqual(capped_checkout.status_code, 400)
+
+                orders_store.update(first.json()["order_id"], {"status": "cancelled"})
+                released_validate = client.post(
+                    "/api/v1/commerce/coupons/validate",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={"code": "WELCOME20"},
+                )
+                self.assertEqual(released_validate.status_code, 200)
+                self.assertTrue(released_validate.json()["valid"])
+
                 # 9b. 缺少 7-11 門市店號應回 400
                 no_store = client.post(
                     "/api/v1/commerce/checkout",

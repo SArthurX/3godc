@@ -234,6 +234,14 @@ async def check_coupon(req: ValidateCouponRequest):
             "description": "",
             "detail": f"無效、未啟用或已過期的優惠碼: {req.code.strip().upper()}",
         }
+    if info.max_uses > 0 and order_store.count_coupon_usage(info.code) >= info.max_uses:
+        return {
+            "valid": False,
+            "code": info.code,
+            "discount": 0,
+            "description": "",
+            "detail": f"優惠碼 '{info.code}' 已達總兌換上限，已全數兌換完畢。",
+        }
     return {
         "valid": True,
         "code": info.code,
@@ -310,6 +318,11 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"無效或已過期的優惠碼: '{req.coupon_code}'",
+            )
+        if coupon.max_uses > 0 and order_store.count_coupon_usage(coupon.code) >= coupon.max_uses:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"優惠碼 '{coupon.code}' 已達總兌換上限，已全數兌換完畢。",
             )
         if order_store.has_coupon_usage(norm_phone, coupon.code):
             raise HTTPException(

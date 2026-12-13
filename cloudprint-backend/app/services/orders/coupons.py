@@ -15,6 +15,7 @@ class CouponInfo(BaseModel):
     code: str
     discount: int  # 折扣金額（新台幣）
     description: str
+    max_uses: int = 0  # 總兌換次數上限（0 表示不限）
 
 
 def list_active_coupons() -> dict[str, CouponInfo]:
@@ -30,6 +31,7 @@ def list_active_coupons() -> dict[str, CouponInfo]:
             code=code,
             discount=int(item.get("discount") or 0),
             description=str(item.get("description") or ""),
+            max_uses=max(0, int(item.get("max_uses") or 0)),
         )
     return result
 

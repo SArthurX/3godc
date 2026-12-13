@@ -242,6 +242,11 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"無效或已過期的優惠碼: '{req.coupon_code}'",
             )
+        if coupon.max_uses > 0 and order_store.count_coupon_usage(coupon.code) >= coupon.max_uses:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"優惠碼 '{coupon.code}' 已達總兌換上限，已全數兌換完畢。",
+            )
         norm_phone = re.sub(r"\D", "", req.customer_phone or "")
         if norm_phone:
             for existing_order in all_existing:

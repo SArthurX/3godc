@@ -160,6 +160,7 @@ class CouponItemPayload(BaseModel):
     discount: int = Field(ge=1, le=10000)
     description: str = Field(default="", max_length=120)
     enabled: bool = True
+    max_uses: int = Field(default=0, ge=0, le=100000)
 
 
 class SiteConfigPatch(BaseModel):
@@ -1207,7 +1208,13 @@ def _build_admin_config_response(identity: str) -> dict:
         "active_profile": active_profile,
         "pricing": all_cfg["pricing"],
         "commerce": all_cfg["commerce"],
-        "coupons": all_cfg["coupons"],
+        "coupons": [
+            {
+                **c,
+                "used_count": order_store.count_coupon_usage(str(c.get("code") or "")),
+            }
+            for c in all_cfg["coupons"]
+        ],
         "site": all_cfg["site"],
         "operations": all_cfg["operations"],
         "printers": all_cfg.get("printers") or [],

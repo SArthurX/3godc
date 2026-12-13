@@ -42,18 +42,21 @@ DEFAULT_COUPONS: list[dict[str, Any]] = [
         "discount": 20,
         "description": "新人專屬首單折抵 NT$ 20",
         "enabled": True,
+        "max_uses": 0,
     },
     {
         "code": "PRINT30",
         "discount": 30,
         "description": "春季手作體驗折抵 NT$ 30",
         "enabled": True,
+        "max_uses": 0,
     },
     {
         "code": "CRAFT50",
         "discount": 50,
         "description": "工藝職人回饋折抵 NT$ 50",
         "enabled": True,
+        "max_uses": 0,
     },
 ]
 
@@ -76,11 +79,13 @@ def _normalize_coupon(raw: dict[str, Any]) -> dict[str, Any] | None:
     discount = _clamp_int(raw.get("discount"), 0, 1, 10000)
     description = str(raw.get("description") or "").strip()[:120] or f"折抵 NT$ {discount}"
     enabled = bool(raw.get("enabled", True))
+    max_uses = _clamp_int(raw.get("max_uses"), 0, 0, 100000)
     return {
         "code": code,
         "discount": discount,
         "description": description,
         "enabled": enabled,
+        "max_uses": max_uses,
     }
 
 

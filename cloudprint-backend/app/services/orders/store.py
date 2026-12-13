@@ -290,6 +290,20 @@ class LocalOrderStore:
                 return record
         return None
 
+    def count_coupon_usage(self, coupon_code: str) -> int:
+        """統計此優惠碼目前已被未終止（含 pending_payment）訂單使用的總次數。"""
+        target = str(coupon_code or "").strip().upper()
+        if not target:
+            return 0
+        count = 0
+        for record in self._orders.values():
+            if record.get("status") in ("failed", "cancelled", "stopped", "payment_failed"):
+                continue
+            used_code = str((record.get("pricing") or {}).get("coupon_code") or "").strip().upper()
+            if used_code == target:
+                count += 1
+        return count
+
     def has_coupon_usage(self, phone: str, coupon_code: str) -> bool:
         """該手機是否已有未終止（含 pending_payment）的訂單使用過此優惠碼。"""
         for record in self._orders.values():
