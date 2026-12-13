@@ -272,21 +272,27 @@ async def _wait_and_download_timelapse(
     return None, ""
 
 
+def _log_skip(order_id: str, label: str, reason: str) -> dict[str, Any]:
+    if reason not in ("already_sent", "in_flight"):
+        logger.info(f"ℹ️ 略過寄送{label} ({order_id}): {reason}")
+    return {"skipped": True, "reason": reason}
+
+
 async def send_payment_info_email(order_id: str, *, force: bool = False) -> dict[str, Any]:
     """呼叫 mailer 微服務寄送「ATM 虛擬帳號／超商代碼取號成功」繳費通知信（附訂單連結）。"""
     base_url = _mailer_base_url()
     if not base_url:
-        return {"skipped": True, "reason": "MAILER_URL not configured"}
+        return _log_skip(order_id, "繳費取號通知信", "MAILER_URL not configured")
 
     order = order_store.get(order_id)
     if not order:
-        return {"skipped": True, "reason": "order_not_found"}
+        return _log_skip(order_id, "繳費取號通知信", "order_not_found")
 
     payment_info = order.get("payment_info") if isinstance(order.get("payment_info"), dict) else {}
     cur_v_account = str(payment_info.get("v_account") or "").strip()
     cur_payment_no = str(payment_info.get("payment_no") or "").strip()
     if not cur_v_account and not cur_payment_no:
-        return {"skipped": True, "reason": "missing_payment_info"}
+        return _log_skip(order_id, "繳費取號通知信", "missing_payment_info")
 
     cur_mtn = str(payment_info.get("merchant_trade_no") or order.get("merchant_trade_no") or "").strip()
     cur_sig = f"{cur_mtn}:{cur_v_account or cur_payment_no}"
@@ -295,15 +301,15 @@ async def send_payment_info_email(order_id: str, *, force: bool = False) -> dict
     if not force and existing_notif.get("sent"):
         prev_sig = str(existing_notif.get("payment_sig") or "")
         if prev_sig == cur_sig or not cur_sig:
-            return {"skipped": True, "reason": "already_sent"}
+            return _log_skip(order_id, "繳費取號通知信", "already_sent")
 
     to_email = _extract_customer_email(order)
     if not to_email:
-        return {"skipped": True, "reason": "missing_customer_email"}
+        return _log_skip(order_id, "繳費取號通知信", "missing_customer_email")
 
     key = (order_id, "payment_info_issued")
     if key in _inflight:
-        return {"skipped": True, "reason": "in_flight"}
+        return _log_skip(order_id, "繳費取號通知信", "in_flight")
 
     _inflight.add(key)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -356,23 +362,23 @@ async def send_order_confirmed_email(order_id: str, *, force: bool = False) -> d
     """呼叫 mailer 微服務寄送「訂單已確認排入佇列」通知信。"""
     base_url = _mailer_base_url()
     if not base_url:
-        return {"skipped": True, "reason": "MAILER_URL not configured"}
+        return _log_skip(order_id, "訂單確認信", "MAILER_URL not configured")
 
     order = order_store.get(order_id)
     if not order:
-        return {"skipped": True, "reason": "order_not_found"}
+        return _log_skip(order_id, "訂單確認信", "order_not_found")
 
     existing_notif = (order.get("notifications") or {}).get("order_confirmed") or {}
     if not force and existing_notif.get("sent"):
-        return {"skipped": True, "reason": "already_sent"}
+        return _log_skip(order_id, "訂單確認信", "already_sent")
 
     to_email = _extract_customer_email(order)
     if not to_email:
-        return {"skipped": True, "reason": "missing_customer_email"}
+        return _log_skip(order_id, "訂單確認信", "missing_customer_email")
 
     key = (order_id, "order_confirmed")
     if key in _inflight:
-        return {"skipped": True, "reason": "in_flight"}
+        return _log_skip(order_id, "訂單確認信", "in_flight")
 
     _inflight.add(key)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -416,23 +422,23 @@ async def send_order_printing_email(order_id: str, *, force: bool = False) -> di
     """呼叫 mailer 微服務寄送「已開始列印」通知信（附即時監控訂單連結）。"""
     base_url = _mailer_base_url()
     if not base_url:
-        return {"skipped": True, "reason": "MAILER_URL not configured"}
+        return _log_skip(order_id, "開印通知信", "MAILER_URL not configured")
 
     order = order_store.get(order_id)
     if not order:
-        return {"skipped": True, "reason": "order_not_found"}
+        return _log_skip(order_id, "開印通知信", "order_not_found")
 
     existing_notif = (order.get("notifications") or {}).get("order_printing") or {}
     if not force and existing_notif.get("sent"):
-        return {"skipped": True, "reason": "already_sent"}
+        return _log_skip(order_id, "開印通知信", "already_sent")
 
     to_email = _extract_customer_email(order)
     if not to_email:
-        return {"skipped": True, "reason": "missing_customer_email"}
+        return _log_skip(order_id, "開印通知信", "missing_customer_email")
 
     key = (order_id, "order_printing")
     if key in _inflight:
-        return {"skipped": True, "reason": "in_flight"}
+        return _log_skip(order_id, "開印通知信", "in_flight")
 
     _inflight.add(key)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -476,23 +482,23 @@ async def send_order_completed_email(order_id: str, *, force: bool = False) -> d
     """向支援縮時之機台抓取 .mp4、上傳至 Cloudflare R2 並以純 JSON 呼叫 mailer 微服務寄出含觀看連結的完工信。"""
     base_url = _mailer_base_url()
     if not base_url:
-        return {"skipped": True, "reason": "MAILER_URL not configured"}
+        return _log_skip(order_id, "完工通知信", "MAILER_URL not configured")
 
     order = order_store.get(order_id)
     if not order:
-        return {"skipped": True, "reason": "order_not_found"}
+        return _log_skip(order_id, "完工通知信", "order_not_found")
 
     existing_notif = (order.get("notifications") or {}).get("order_completed") or {}
     if not force and existing_notif.get("sent"):
-        return {"skipped": True, "reason": "already_sent"}
+        return _log_skip(order_id, "完工通知信", "already_sent")
 
     to_email = _extract_customer_email(order)
     if not to_email:
-        return {"skipped": True, "reason": "missing_customer_email"}
+        return _log_skip(order_id, "完工通知信", "missing_customer_email")
 
     key = (order_id, "order_completed")
     if key in _inflight:
-        return {"skipped": True, "reason": "in_flight"}
+        return _log_skip(order_id, "完工通知信", "in_flight")
 
     _inflight.add(key)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -524,6 +530,11 @@ async def send_order_completed_email(order_id: str, *, force: bool = False) -> d
                 logger.info(
                     f"ℹ️ 訂單 {order_id} 尚未設定 R2 上傳憑證 (R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET_NAME)，略過縮時上傳。"
                 )
+        elif not timelapse_url:
+            if not settings.timelapse_enabled:
+                logger.info(f"ℹ️ 訂單 {order_id} 全域 TIMELAPSE_ENABLED=false，略過縮時抓取。")
+            elif not driver or not driver.capabilities.supports_timelapse:
+                logger.info(f"ℹ️ 訂單 {order_id} 對應機台未啟用或不支援縮時攝影，略過縮時抓取。")
 
         payload = _build_order_payload(order)
         if timelapse_url:
@@ -577,23 +588,23 @@ async def send_order_shipped_email(order_id: str, *, force: bool = False) -> dic
     """呼叫 mailer 微服務寄送「作品已出貨」通知信（含物流單號與專屬訂單連結）。"""
     base_url = _mailer_base_url()
     if not base_url:
-        return {"skipped": True, "reason": "MAILER_URL not configured"}
+        return _log_skip(order_id, "出貨通知信", "MAILER_URL not configured")
 
     order = order_store.get(order_id)
     if not order:
-        return {"skipped": True, "reason": "order_not_found"}
+        return _log_skip(order_id, "出貨通知信", "order_not_found")
 
     existing_notif = (order.get("notifications") or {}).get("order_shipped") or {}
     if not force and existing_notif.get("sent"):
-        return {"skipped": True, "reason": "already_sent"}
+        return _log_skip(order_id, "出貨通知信", "already_sent")
 
     to_email = _extract_customer_email(order)
     if not to_email:
-        return {"skipped": True, "reason": "missing_customer_email"}
+        return _log_skip(order_id, "出貨通知信", "missing_customer_email")
 
     key = (order_id, "order_shipped")
     if key in _inflight:
-        return {"skipped": True, "reason": "in_flight"}
+        return _log_skip(order_id, "出貨通知信", "in_flight")
 
     _inflight.add(key)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -670,36 +681,35 @@ def _schedule_coro(coro: Any) -> asyncio.Task[Any] | None:
     return task
 
 
+def _schedule_email(order_id: str, label: str, coro_fn: Any) -> asyncio.Task[Any] | None:
+    if not order_id:
+        return None
+    if not _mailer_base_url():
+        logger.info(f"ℹ️ 未設定 MAILER_URL，略過排程{label} ({order_id})")
+        return None
+    return _schedule_coro(coro_fn(order_id))
+
+
 def schedule_payment_info_email(order_id: str) -> asyncio.Task[Any] | None:
     """於背景排程寄送 ATM 虛擬帳號／超商代碼取號通知信（不阻塞綠界回呼回應）。"""
-    if not _mailer_base_url() or not order_id:
-        return None
-    return _schedule_coro(send_payment_info_email(order_id))
+    return _schedule_email(order_id, "繳費取號通知信", send_payment_info_email)
 
 
 def schedule_order_confirmed_email(order_id: str) -> asyncio.Task[Any] | None:
     """於背景排程寄送訂單確認信（不阻塞 API 或 Webhook 回應）。"""
-    if not _mailer_base_url() or not order_id:
-        return None
-    return _schedule_coro(send_order_confirmed_email(order_id))
+    return _schedule_email(order_id, "訂單確認信", send_order_confirmed_email)
 
 
 def schedule_order_printing_email(order_id: str) -> asyncio.Task[Any] | None:
     """於背景排程寄送開印通知信（不阻塞派工或手動標記回應）。"""
-    if not _mailer_base_url() or not order_id:
-        return None
-    return _schedule_coro(send_order_printing_email(order_id))
+    return _schedule_email(order_id, "開印通知信", send_order_printing_email)
 
 
 def schedule_order_completed_email(order_id: str) -> asyncio.Task[Any] | None:
     """於背景排程抓取縮時影片並寄送完工通知信（不阻塞 5 秒遙測排程或訂單查詢）。"""
-    if not _mailer_base_url() or not order_id:
-        return None
-    return _schedule_coro(send_order_completed_email(order_id))
+    return _schedule_email(order_id, "完工通知信", send_order_completed_email)
 
 
 def schedule_order_shipped_email(order_id: str) -> asyncio.Task[Any] | None:
     """於背景排程寄送已出貨通知信（含物流單號與訂單連結）。"""
-    if not _mailer_base_url() or not order_id:
-        return None
-    return _schedule_coro(send_order_shipped_email(order_id))
+    return _schedule_email(order_id, "出貨通知信", send_order_shipped_email)
