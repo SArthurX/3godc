@@ -904,37 +904,39 @@ onUnmounted(() => {
       <div class="grid grid-cols-1 lg:grid-cols-5 gap-8 lg:gap-10">
         <!-- Left (col-span-3, wider): Timelapse Video (when completed) / LiveStream + PrinterStatus -->
         <div class="lg:col-span-3 space-y-6">
-          <div
-            v-if="orderData?.timelapse_url"
-            class="bg-linen border border-clay rounded-lg overflow-hidden shadow-xs"
-          >
-            <div class="px-5 py-3.5 border-b border-clay/60 flex items-center justify-between gap-3">
-              <div>
-                <span class="text-[10px] tracking-[0.2em] uppercase text-terracotta block">TIMELAPSE VIDEO</span>
-                <h3 class="font-heading text-base text-charcoal font-medium">專屬列印縮時影片</h3>
-              </div>
-              <a
-                :href="orderData.timelapse_url"
-                target="_blank"
-                rel="noopener noreferrer"
-                download
-                class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs tracking-wide transition-colors"
-              >
-                ⬇ 下載 MP4
-              </a>
+          <div v-if="orderData?.timelapse_url">
+            <div class="flex items-center justify-between mb-3 px-1">
+              <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">機台監控視角 · 縮時回放</span>
             </div>
-            <div class="bg-charcoal">
-              <video
-                :src="orderData.timelapse_url"
-                controls
-                playsinline
-                preload="metadata"
-                class="w-full max-h-[420px] object-contain mx-auto"
-              />
+            <div class="bg-linen border border-clay rounded-lg overflow-hidden shadow-xs">
+              <div class="px-5 py-3.5 border-b border-clay/60 flex items-center justify-between gap-3">
+                <div>
+                  <span class="text-[10px] tracking-[0.2em] uppercase text-terracotta block">TIMELAPSE VIDEO</span>
+                  <h3 class="font-heading text-base text-charcoal font-medium">專屬列印縮時影片</h3>
+                </div>
+                <a
+                  :href="orderData.timelapse_url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download
+                  class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs tracking-wide transition-colors"
+                >
+                  ⬇ 下載 MP4
+                </a>
+              </div>
+              <div class="bg-charcoal">
+                <video
+                  :src="orderData.timelapse_url"
+                  controls
+                  playsinline
+                  preload="metadata"
+                  class="w-full max-h-[420px] object-contain mx-auto"
+                />
+              </div>
             </div>
           </div>
 
-          <div>
+          <div v-else>
             <div class="flex items-center justify-between mb-3 px-1">
               <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">機台監控視角</span>
             </div>
