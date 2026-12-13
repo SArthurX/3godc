@@ -72,7 +72,9 @@ class PrintablesModel:
 
     @property
     def url(self) -> str:
-        return f"https://www.printables.com/model/{self.model_id}-{self.slug}"
+        if self.slug:
+            return f"https://www.printables.com/model/{self.model_id}-{self.slug}"
+        return f"https://www.printables.com/model/{self.model_id}"
 
 
 def parse_model_id(url: str) -> str:
@@ -174,6 +176,7 @@ async def download_stl(model_id: str, file_id: str) -> tuple[str, bytes, Printab
 
     link = target.download_url
     if not link:
+        logger.warning(f"Printables 無法推導下載連結: model={model_id}, file={file_id}, name={target.name}")
         raise PrintablesError("DOWNLOAD_DENIED", "Printables 未提供此檔案的下載連結", 502)
 
     parsed = urlparse(link)
@@ -195,8 +198,11 @@ async def download_stl(model_id: str, file_id: str) -> tuple[str, bytes, Printab
                     buf.extend(chunk)
                     if len(buf) > settings.max_upload_bytes:
                         raise PrintablesError("FILE_TOO_LARGE", f"檔案超過上限 {settings.max_upload_size_mb}MB", 413)
+    except httpx.HTTPStatusError as e:
+        logger.error(f"下載 STL 失敗 [{e.response.status_code}]: {link}")
+        raise PrintablesError("DOWNLOAD_FAILED", "STL 檔案下載失敗，請稍後再試", 502)
     except httpx.HTTPError as e:
-        logger.error(f"下載 STL 失敗: {e}")
+        logger.error(f"下載 STL 連線異常: {e} ({link})")
         raise PrintablesError("DOWNLOAD_FAILED", "STL 檔案下載失敗，請稍後再試", 502)
 
     data_bytes = bytes(buf)

@@ -7,33 +7,42 @@ import { ref } from 'vue'
 export function usePrintables() {
   const status = ref('idle') // idle | resolving | choosing | downloading
   const error = ref('')
+  const errorCode = ref('')
   const model = ref(null) // { model_id, name, author, license, url, files }
 
   const reset = () => {
     status.value = 'idle'
     error.value = ''
+    errorCode.value = ''
     model.value = null
   }
 
   async function readError(resp, fallback) {
+    const fallbackCode = `HTTP_${resp.status}`
     try {
       const body = await resp.json()
       const d = body?.detail
-      if (d && typeof d === 'object' && d.detail) return d.detail
-      if (typeof d === 'string') return d
+      if (d && typeof d === 'object' && d.detail) {
+        return { code: d.error || fallbackCode, message: d.detail }
+      }
+      if (typeof d === 'string') {
+        return { code: fallbackCode, message: d }
+      }
     } catch {
-      // 非 JSON 回應
+      // 非 JSON 回應（例如 Cloudflare 502 HTML 頁）
     }
-    return fallback
+    return { code: fallbackCode, message: fallback }
   }
 
   /** 解析網址，成功後 model 有值；回傳 model 或 null */
   async function resolve(url) {
     error.value = ''
+    errorCode.value = ''
     model.value = null
     const trimmed = (url || '').trim()
     if (!trimmed) {
       error.value = '請貼上 Printables 模型網址'
+      errorCode.value = 'INVALID_URL'
       return null
     }
     status.value = 'resolving'
@@ -47,7 +56,9 @@ export function usePrintables() {
         body: JSON.stringify({ url: trimmed }),
       })
       if (!resp.ok) {
-        error.value = await readError(resp, '無法解析此網址，請稍後再試')
+        const err = await readError(resp, '無法解析此網址，請稍後再試')
+        error.value = err.message
+        errorCode.value = err.code
         status.value = 'idle'
         return null
       }
@@ -56,6 +67,7 @@ export function usePrintables() {
       return model.value
     } catch {
       error.value = '伺服器連線錯誤，請稍後再試'
+      errorCode.value = 'NETWORK_ERROR'
       status.value = 'idle'
       return null
     }
@@ -65,6 +77,7 @@ export function usePrintables() {
   async function download(file) {
     if (!model.value) return null
     error.value = ''
+    errorCode.value = ''
     status.value = 'downloading'
     try {
       const resp = await fetch('/api/v1/printables/stl', {
@@ -76,7 +89,9 @@ export function usePrintables() {
         body: JSON.stringify({ model_id: model.value.model_id, file_id: file.id }),
       })
       if (!resp.ok) {
-        error.value = await readError(resp, 'STL 下載失敗，請稍後再試')
+        const err = await readError(resp, 'STL 下載失敗，請稍後再試')
+        error.value = err.message
+        errorCode.value = err.code
         status.value = 'choosing'
         return null
       }
@@ -86,10 +101,11 @@ export function usePrintables() {
       return new File([blob], stlName, { type: 'model/stl' })
     } catch {
       error.value = '伺服器連線錯誤，請稍後再試'
+      errorCode.value = 'NETWORK_ERROR'
       status.value = 'choosing'
       return null
     }
   }
 
-  return { status, error, model, resolve, download, reset }
+  return { status, error, errorCode, model, resolve, download, reset }
 }

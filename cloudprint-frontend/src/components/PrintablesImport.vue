@@ -1,11 +1,105 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { usePrintables } from '../composables/usePrintables.js'
 
 const emit = defineEmits(['imported'])
 
 const url = ref('')
-const { status, error, model, resolve, download, reset } = usePrintables()
+const { status, error, errorCode, model, resolve, download, reset } = usePrintables()
+
+// 這些錯誤代表檔案超限或短暫限流，手動去 Printables 下載也沒幫助，維持原地提示即可
+const NO_REDIRECT_CODES = new Set(['FILE_TOO_LARGE', 'RATE_LIMIT_EXCEEDED', 'SERVER_BUSY'])
+const REDIRECT_SECONDS = 3
+
+const redirectModal = ref(null) // { url, fileName, reason, countdown }
+let redirectTimer = null
+
+function clearRedirectTimer() {
+  if (redirectTimer) {
+    clearInterval(redirectTimer)
+    redirectTimer = null
+  }
+}
+
+function buildPrintablesFilesUrl(rawUrl) {
+  if (!rawUrl) return ''
+  try {
+    const parsed = new URL(rawUrl.trim())
+    const host = parsed.hostname.toLowerCase()
+    if (parsed.protocol !== 'https:' || (host !== 'printables.com' && !host.endsWith('.printables.com'))) {
+      return ''
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '')
+    const modelMatch = cleanPath.match(/^(\/(?:[a-z]{2}\/)?model\/\d+(?:-[^/]*)?)/i)
+    const basePath = modelMatch ? modelMatch[1] : cleanPath.replace(/\/files$/i, '')
+    return `${parsed.origin}${basePath}/files`
+  } catch {
+    return ''
+  }
+}
+
+function openRedirectPrompt(file) {
+  const targetUrl = buildPrintablesFilesUrl(model.value?.url || url.value)
+  if (!targetUrl) return
+  clearRedirectTimer()
+  redirectModal.value = {
+    url: targetUrl,
+    fileName: file?.name || '',
+    reason: error.value || '目前無法自動下載此模型檔案',
+    countdown: REDIRECT_SECONDS,
+  }
+  redirectTimer = setInterval(() => {
+    if (!redirectModal.value) {
+      clearRedirectTimer()
+      return
+    }
+    if (redirectModal.value.countdown <= 1) {
+      const dest = redirectModal.value.url
+      clearRedirectTimer()
+      window.location.assign(dest)
+      return
+    }
+    redirectModal.value.countdown -= 1
+  }, 1000)
+}
+
+function goNow() {
+  if (!redirectModal.value) return
+  const dest = redirectModal.value.url
+  clearRedirectTimer()
+  window.location.assign(dest)
+}
+
+function cancelRedirect() {
+  clearRedirectTimer()
+  redirectModal.value = null
+}
+
+function handleKeydown(event) {
+  if (event.key === 'Escape' && redirectModal.value) {
+    cancelRedirect()
+  }
+}
+
+watch(
+  () => Boolean(redirectModal.value),
+  (open) => {
+    if (typeof document === 'undefined') return
+    document.body.style.overflow = open ? 'hidden' : ''
+  }
+)
+
+onMounted(() => {
+  window.addEventListener('keydown', handleKeydown)
+})
+
+onUnmounted(() => {
+  clearRedirectTimer()
+  window.removeEventListener('keydown', handleKeydown)
+  if (typeof document !== 'undefined') {
+    document.body.style.overflow = ''
+  }
+})
 
 function formatSize(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
@@ -13,7 +107,12 @@ function formatSize(bytes) {
 
 async function pick(file) {
   const stl = await download(file)
-  if (!stl) return
+  if (!stl) {
+    if (!NO_REDIRECT_CODES.has(errorCode.value)) {
+      openRedirectPrompt(file)
+    }
+    return
+  }
   emit('imported', stl, {
     source: 'printables',
     name: model.value.name,
@@ -35,6 +134,7 @@ async function submit() {
 }
 
 function cancel() {
+  cancelRedirect()
   reset()
 }
 </script>
@@ -192,5 +292,64 @@ function cancel() {
       下載模型中…
     </p>
     <p v-if="error" class="mt-3 text-xs text-rose" role="alert">{{ error }}</p>
+
+    <!-- 無法自動下載時的提示與自動跳轉彈窗 -->
+    <Teleport to="body">
+      <div
+        v-if="redirectModal"
+        class="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-charcoal/45 backdrop-blur-xs"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="printables-redirect-title"
+        @click.self="cancelRedirect"
+      >
+        <div class="w-full max-w-md rounded-2xl border border-clay bg-cream p-6 shadow-2xl">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 shrink-0 rounded-full border border-terracotta/30 bg-terracotta/10 text-terracotta flex items-center justify-center">
+              <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 0 0 3 8.25v10.5A2.25 2.25 0 0 0 5.25 21h10.5A2.25 2.25 0 0 0 18 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+              </svg>
+            </div>
+            <div class="min-w-0 flex-1">
+              <h3 id="printables-redirect-title" class="font-heading text-lg text-charcoal font-medium">
+                無法自動下載此檔案
+              </h3>
+              <p v-if="redirectModal.fileName" class="mt-1 text-xs text-warm-gray truncate" :title="redirectModal.fileName">
+                {{ redirectModal.fileName }}
+              </p>
+            </div>
+          </div>
+
+          <p class="mt-4 text-sm text-charcoal/90 leading-relaxed">
+            {{ redirectModal.reason }}
+          </p>
+          <p class="mt-2 text-xs text-warm-gray leading-relaxed">
+            將為您自動轉跳至 Printables 模型檔案頁面，請手動下載 STL / 3MF 後再回到本頁上傳報價。
+          </p>
+
+          <div class="mt-4 rounded-lg border border-clay/80 bg-linen/70 px-3.5 py-2.5 flex items-center justify-between text-xs">
+            <span class="text-warm-gray">即將自動前往 Printables</span>
+            <span class="font-mono font-semibold text-terracotta tabular-nums">{{ redirectModal.countdown }} 秒</span>
+          </div>
+
+          <div class="mt-5 flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              class="px-4 py-2 rounded-lg border border-clay text-xs text-warm-gray hover:text-charcoal hover:border-stone transition-colors cursor-pointer"
+              @click="cancelRedirect"
+            >
+              取消跳轉
+            </button>
+            <button
+              type="button"
+              class="px-4 py-2 rounded-lg bg-terracotta text-cream text-xs font-medium hover:bg-copper transition-colors cursor-pointer"
+              @click="goNow"
+            >
+              立即前往頁面
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
