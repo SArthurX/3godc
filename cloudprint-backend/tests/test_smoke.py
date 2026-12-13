@@ -834,7 +834,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                     }
                 )
                 capped_validate = client.post(
-                    "/api/v1/commerce/coupons/validate",
+                    "/api/v1/commerce/validate-coupon",
                     headers={"X-CloudPrint-Client": "1"},
                     json={"code": "WELCOME20"},
                 )
@@ -850,7 +850,7 @@ class TestECPayCreditFlow(unittest.TestCase):
 
                 orders_store.update(first.json()["order_id"], {"status": "cancelled"})
                 released_validate = client.post(
-                    "/api/v1/commerce/coupons/validate",
+                    "/api/v1/commerce/validate-coupon",
                     headers={"X-CloudPrint-Client": "1"},
                     json={"code": "WELCOME20"},
                 )
