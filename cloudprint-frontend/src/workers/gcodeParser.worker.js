@@ -17,10 +17,39 @@
 
 const INITIAL_CAPACITY = 1 << 18
 
+function extractEmbeddedThumbnail(text) {
+  // 僅掃描前 512KB，尋找 OrcaSlicer / PrusaSlicer 內嵌的 PNG/JPG 縮圖（挑最大張）
+  const head = text.length > 524288 ? text.slice(0, 524288) : text
+  const re = /;\s*thumbnail(?:_(JPG|PNG))?\s+begin\s+(\d+)x(\d+)\s+\d+\r?\n([\s\S]*?);\s*thumbnail(?:_(?:JPG|PNG))?\s+end/gi
+  let bestArea = 0
+  let bestUrl = ''
+  let match
+  while ((match = re.exec(head)) !== null) {
+    const kind = (match[1] || 'PNG').toUpperCase()
+    const w = parseInt(match[2], 10) || 0
+    const h = parseInt(match[3], 10) || 0
+    const area = w * h
+    if (area <= bestArea) continue
+    const b64 = match[4].replace(/^;\s*/gm, '').replace(/\s+/g, '')
+    if (b64.length < 64) continue
+    const mime = kind === 'JPG' ? 'image/jpeg' : 'image/png'
+    bestArea = area
+    bestUrl = `data:${mime};base64,${b64}`
+  }
+  return bestUrl
+}
+
 self.onmessage = async (event) => {
   try {
-    const { file, url, bedCenter } = event.data
+    const { file, url, bedCenter, preferEmbeddedThumbnail } = event.data
     const text = url ? await fetchText(url) : await file.text()
+    if (preferEmbeddedThumbnail) {
+      const embedded = extractEmbeddedThumbnail(text)
+      if (embedded) {
+        self.postMessage({ ok: true, thumbnailDataUrl: embedded })
+        return
+      }
+    }
     const result = parseGcode(text, bedCenter)
     self.postMessage({ ok: true, ...result }, [
       result.positions.buffer,

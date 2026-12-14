@@ -4,9 +4,12 @@ import { useRoute, useRouter } from 'vue-router'
 import OrderTimeline from '../components/OrderTimeline.vue'
 import PrinterStatus from '../components/PrinterStatus.vue'
 import LiveStream from '../components/LiveStream.vue'
+import OrderModelThumb from '../components/OrderModelThumb.vue'
+import OrderGcodeModal from '../components/OrderGcodeModal.vue'
 import { usePrinterTelemetry } from '../composables/usePrinterTelemetry.js'
 import { loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
 import { rememberOrderToken, submitGatewayPostForm } from '../utils/paymentForm.js'
+import { extractJobIdFromOrder } from '../utils/gcodeThumbnail.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -25,6 +28,7 @@ const refreshingStatus = ref(false)
 const repaying = ref(false)
 const repayError = ref('')
 const verifiedPhone = ref('')
+const gcodeModalOpen = ref(false)
 let copyTimeout = null
 let orderStreamController = null
 let pendingPollTimer = null
@@ -88,6 +92,7 @@ const streamUrl = computed(() => telemetry.value.stream_url || '')
 
 // ── 訂單顯示欄位正規化（相容後端 snake_case 與結帳暫存 camelCase，不誤顯示範假資料） ──
 const displayFilename = computed(() => orderData.value?.item?.filename || orderData.value?.filename || '—')
+const orderJobId = computed(() => extractJobIdFromOrder(orderData.value))
 
 const displayCreatedAt = computed(() => {
   if (orderData.value?.createdAt) return orderData.value.createdAt
@@ -1099,7 +1104,29 @@ onUnmounted(() => {
               作品與列印規格
             </h3>
             <div class="bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
-              <div>
+              <div v-if="orderJobId" class="flex items-center gap-3 pb-2.5 border-b border-clay/40">
+                <OrderModelThumb
+                  :job-id="orderJobId"
+                  :title="displayFilename"
+                  :subtitle="`${displayWeight} · ${displayEstimatedTime}`"
+                  size="sm"
+                  :build-volume="slicerConfig.buildVolume"
+                  :filament-color="slicerConfig.filamentColor"
+                  @open="gcodeModalOpen = true"
+                />
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="text-[11px] text-light-gray tracking-wide">檔案名稱</div>
+                  <div class="font-mono font-medium truncate">{{ displayFilename }}</div>
+                  <button
+                    type="button"
+                    @click="gcodeModalOpen = true"
+                    class="inline-flex items-center gap-1 text-[11px] text-terracotta hover:text-copper underline underline-offset-2 cursor-pointer"
+                  >
+                    檢視 3D 切片過程預覽 ↗
+                  </button>
+                </div>
+              </div>
+              <div v-else>
                 <span class="text-light-gray tracking-wide">檔案名稱：</span>
                 <span class="font-mono ml-1 font-medium">{{ displayFilename }}</span>
               </div>
@@ -1179,5 +1206,16 @@ onUnmounted(() => {
       </div>
       </template>
     </div>
+
+    <!-- 訂單 3D 切片過程互動預覽彈窗 -->
+    <OrderGcodeModal
+      :open="gcodeModalOpen"
+      :job-id="orderJobId"
+      :title="orderData?.id || route.params.id || displayFilename"
+      :subtitle="`${displayFilename} · ${displayWeight} · ${displayEstimatedTime}`"
+      :build-volume="slicerConfig.buildVolume"
+      :filament-color="slicerConfig.filamentColor"
+      @close="gcodeModalOpen = false"
+    />
   </div>
 </template>

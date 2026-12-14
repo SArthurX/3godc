@@ -11,8 +11,8 @@ import { getEffectiveIsDark } from './useTheme.js'
  * - 支援 0ms 即時切換「路徑類型」與「成品質感（真實線材色＋層紋）」模式
  */
 
-const BED_SIZE = 220
-const EXTRUSION_WIDTH_MM = 0.46
+export const BED_SIZE = 220
+export const EXTRUSION_WIDTH_MM = 0.46
 const PLAYBACK_SECONDS_1X = 60
 const HIDDEN_Y = -1e6
 
@@ -38,10 +38,10 @@ export const FEATURE_STYLES = {
   'Prime tower': { label: '擦拭塔', color: '#8F8B85' },
   'Custom': { label: '起始擠出線', color: '#A39B90' },
 }
-const FALLBACK_STYLE = { color: '#B0A89E' }
-const SUPPORT_NAMES = new Set(['Support', 'Support interface', 'Support transition', 'Skirt', 'Brim'])
+export const FALLBACK_STYLE = { color: '#B0A89E' }
+export const SUPPORT_NAMES = new Set(['Support', 'Support interface', 'Support transition', 'Skirt', 'Brim'])
 
-const FILAMENT_VERTEX_SHADER = /* glsl */ `
+export const FILAMENT_VERTEX_SHADER = /* glsl */ `
   attribute vec3 aStart;
   attribute vec3 aEnd;
   attribute vec3 aColor;
@@ -103,7 +103,7 @@ const FILAMENT_VERTEX_SHADER = /* glsl */ `
   }
 `
 
-const FILAMENT_FRAGMENT_SHADER = /* glsl */ `
+export const FILAMENT_FRAGMENT_SHADER = /* glsl */ `
   precision highp float;
 
   uniform vec3 uFilamentColor;
@@ -160,7 +160,7 @@ const FILAMENT_FRAGMENT_SHADER = /* glsl */ `
   }
 `
 
-function buildUnitTubeGeometry(sides = 6) {
+export function buildUnitTubeGeometry(sides = 6) {
   const positions = []
   const indices = []
   for (let i = 0; i <= sides; i++) {

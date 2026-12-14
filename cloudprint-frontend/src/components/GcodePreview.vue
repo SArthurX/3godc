@@ -11,6 +11,8 @@ const props = defineProps({
   filamentColor: { type: String, default: '' },
   // 當前是否處於可見分頁
   active: { type: Boolean, default: false },
+  // 獨立彈窗模式：鋪滿容器且不避開首頁右側縮放卡片
+  standalone: { type: Boolean, default: false },
 })
 const emit = defineEmits(['loaded', 'error'])
 
@@ -157,10 +159,15 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="relative w-full rounded-lg border border-clay bg-linen/30 overflow-hidden min-h-[340px] md:min-h-[420px] select-none shadow-xs"
+    class="relative w-full rounded-lg border border-clay bg-linen/30 overflow-hidden select-none shadow-xs"
+    :class="standalone ? 'h-full min-h-[420px]' : 'min-h-[340px] md:min-h-[420px]'"
   >
     <!-- Three.js Canvas Container -->
-    <div ref="canvasContainer" class="w-full h-full min-h-[340px] md:min-h-[420px]"></div>
+    <div
+      ref="canvasContainer"
+      class="w-full h-full"
+      :class="standalone ? 'min-h-[420px]' : 'min-h-[340px] md:min-h-[420px]'"
+    ></div>
 
     <!-- ── Loaded: Mode Switcher & Feature Legend (Top-Left) ────── -->
     <div
@@ -211,10 +218,11 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ── Loaded: Layer Slider (Right, between Top-Right orientation dropdown and Bottom-Right scale card) ── -->
+    <!-- ── Loaded: Layer Slider ── -->
     <div
       v-if="isLoaded"
-      class="absolute top-14 right-3.5 bottom-28 z-10 flex flex-col items-center gap-2 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-2 py-2.5 shadow-xs"
+      class="absolute right-3.5 z-10 flex flex-col items-center gap-2 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-2 py-2.5 shadow-xs"
+      :class="standalone ? 'top-3.5 bottom-16' : 'top-14 bottom-28'"
     >
       <div class="text-center leading-tight">
         <div class="text-[10px] tracking-[0.1em] text-warm-gray">LAYER</div>
@@ -235,10 +243,11 @@ onUnmounted(() => {
       <div class="text-[10px] text-warm-gray tabular-nums">Z {{ currentZ.toFixed(2) }}</div>
     </div>
 
-    <!-- ── Loaded: Playback Bar (Bottom-Left, leaving right side for Scale overlay on desktop) ── -->
+    <!-- ── Loaded: Playback Bar ── -->
     <div
       v-if="isLoaded"
-      class="absolute bottom-28 sm:bottom-3.5 left-3.5 right-3.5 sm:right-64 z-10 flex items-center gap-3 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-3 py-2 shadow-xs"
+      class="absolute left-3.5 z-10 flex items-center gap-3 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-3 py-2 shadow-xs"
+      :class="standalone ? 'bottom-3.5 right-3.5' : 'bottom-28 sm:bottom-3.5 right-3.5 sm:right-64'"
     >
       <button
         type="button"

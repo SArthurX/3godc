@@ -5,7 +5,10 @@ import AdminLogsTab from '../components/admin/AdminLogsTab.vue'
 import AdminPrintersTab from '../components/admin/AdminPrintersTab.vue'
 import AdminProfilesTab from '../components/admin/AdminProfilesTab.vue'
 import AdminSettingsTab from '../components/admin/AdminSettingsTab.vue'
-import { loadSiteConfig } from '../composables/useSiteConfig.js'
+import OrderGcodeModal from '../components/OrderGcodeModal.vue'
+import OrderModelThumb from '../components/OrderModelThumb.vue'
+import { loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
+import { extractJobIdFromOrder } from '../utils/gcodeThumbnail.js'
 
 const STORAGE_KEY = 'cloudprint_admin_token'
 
@@ -23,6 +26,7 @@ const bannerIsError = ref(false)
 
 const activeTab = ref('orders') // 'orders' | 'printers' | 'profiles' | 'settings' | 'logs'
 const cameraModalOpen = ref(false)
+const gcodePreviewOrder = ref(null)
 
 const statusFilter = ref('all')
 const printerFilter = ref('all')
@@ -790,6 +794,37 @@ function getOrderNote(order) {
   ).trim()
 }
 
+function getOrderProfileMeta(order) {
+  const matched =
+    (order?.profile_id && profiles.value.find((p) => p.profile_id === order.profile_id)) ||
+    activeProfile.value ||
+    null
+  const bv = matched?.build_volume || slicerConfig.buildVolume || null
+  const color = matched?.filament_color || slicerConfig.filamentColor || ''
+  return { buildVolume: bv, filamentColor: color }
+}
+
+function getOrderPreviewSubtitle(order) {
+  const parts = []
+  if (order?.customer?.name) parts.push(order.customer.name)
+  if (order?.pricing?.weight_g != null) parts.push(`${order.pricing.weight_g}g`)
+  if (order?.pricing?.estimated_print_time_human) parts.push(order.pricing.estimated_print_time_human)
+  return parts.join(' · ')
+}
+
+function openGcodeModal(order) {
+  const jobId = extractJobIdFromOrder(order)
+  if (!jobId) return
+  const { buildVolume, filamentColor } = getOrderProfileMeta(order)
+  gcodePreviewOrder.value = {
+    jobId,
+    title: `${order.id || order.orderId || jobId}`,
+    subtitle: getOrderPreviewSubtitle(order),
+    buildVolume,
+    filamentColor,
+  }
+}
+
 const filteredOrders = computed(() => {
   const q = searchText.value.trim().toLowerCase()
   return orders.value.filter((o) => {
@@ -1281,7 +1316,17 @@ onUnmounted(() => {
             :key="o.id || o.orderId"
             class="bg-linen border border-clay rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
           >
-            <div class="space-y-2 min-w-0">
+            <div class="flex items-start gap-4 min-w-0 flex-1">
+              <OrderModelThumb
+                v-if="extractJobIdFromOrder(o)"
+                :job-id="extractJobIdFromOrder(o)"
+                :title="o.id || o.orderId"
+                :subtitle="getOrderPreviewSubtitle(o)"
+                :build-volume="getOrderProfileMeta(o).buildVolume"
+                :filament-color="getOrderProfileMeta(o).filamentColor"
+                @open="openGcodeModal(o)"
+              />
+              <div class="space-y-2 min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2.5">
                 <span class="font-mono text-sm font-semibold text-charcoal">{{ o.id || o.orderId }}</span>
                 <span
@@ -1377,6 +1422,7 @@ onUnmounted(() => {
                 <span v-if="o.merchant_trade_no" class="text-warm-gray font-mono">商店單號：{{ o.merchant_trade_no }}</span>
                 <span v-if="o.trade_no" class="text-warm-gray font-mono">綠界交易號：{{ o.trade_no }}</span>
                 <span v-if="o.payment_error" class="text-rose">備註 / 錯誤：{{ o.payment_error }}</span>
+              </div>
               </div>
             </div>
 
@@ -1562,6 +1608,17 @@ onUnmounted(() => {
         :admin-token="adminToken"
       />
     </div>
+
+    <!-- 訂單 3D 切片過程互動預覽彈窗 -->
+    <OrderGcodeModal
+      :open="Boolean(gcodePreviewOrder)"
+      :job-id="gcodePreviewOrder?.jobId || ''"
+      :title="gcodePreviewOrder?.title || ''"
+      :subtitle="gcodePreviewOrder?.subtitle || ''"
+      :build-volume="gcodePreviewOrder?.buildVolume || null"
+      :filament-color="gcodePreviewOrder?.filamentColor || ''"
+      @close="gcodePreviewOrder = null"
+    />
 
     <!-- 全時可開即時攝影機小彈窗（綁定當前選中機台） -->
     <AdminCameraModal
