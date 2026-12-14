@@ -48,6 +48,8 @@ const statusMessage = ref('正在連線機台即時影像…')
 const containerEl = ref(null)
 const imgEl = ref(null)
 const isFullscreen = ref(false)
+const isPseudoFullscreen = ref(false)
+const isLandscapeRotated = ref(false)
 
 const effectiveFlipVertical = computed(() =>
   typeof props.flipVertical === 'boolean' ? props.flipVertical : cameraConfig.flipVertical
@@ -60,9 +62,25 @@ const effectiveMachineLabel = computed(
 )
 const videoTransformClass = computed(() => [
   streamStatus.value === 'live' ? 'opacity-100' : 'opacity-0',
-  effectiveFlipVertical.value ? 'scale-y-[-1]' : '',
-  effectiveMirrorHorizontal.value ? 'scale-x-[-1]' : '',
+  isFullscreen.value ? 'object-contain' : 'object-cover',
+  !isLandscapeRotated.value && effectiveFlipVertical.value ? 'scale-y-[-1]' : '',
+  !isLandscapeRotated.value && effectiveMirrorHorizontal.value ? 'scale-x-[-1]' : '',
 ])
+
+const videoInlineStyle = computed(() => {
+  if (!isPseudoFullscreen.value || !isLandscapeRotated.value) return undefined
+  const sx = effectiveMirrorHorizontal.value ? -1 : 1
+  const sy = effectiveFlipVertical.value ? -1 : 1
+  return {
+    width: '100dvh',
+    height: '100vw',
+    maxWidth: 'none',
+    maxHeight: 'none',
+    left: '50%',
+    top: '50%',
+    transform: `translate(-50%, -50%) rotate(90deg) scale(${sx}, ${sy})`,
+  }
+})
 
 let ws = null
 let reconnectTimer = null
@@ -273,25 +291,82 @@ function cleanupWebSocket() {
   }
 }
 
-function toggleFullscreen() {
-  const container = containerEl.value
-  if (!container) return
+function getNativeFullscreenElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null
+}
 
-  if (!document.fullscreenElement) {
-    container.requestFullscreen().then(() => {
-      isFullscreen.value = true
-    }).catch(err => {
-      console.warn('全螢幕請求被拒絕:', err)
-    })
-  } else {
-    document.exitFullscreen().then(() => {
-      isFullscreen.value = false
-    })
+function enterPseudoFullscreen() {
+  isPseudoFullscreen.value = true
+  isFullscreen.value = true
+  if (typeof document !== 'undefined') {
+    document.body.style.overflow = 'hidden'
   }
 }
 
+function exitPseudoFullscreen() {
+  isPseudoFullscreen.value = false
+  isLandscapeRotated.value = false
+  isFullscreen.value = Boolean(getNativeFullscreenElement() === containerEl.value)
+  if (typeof document !== 'undefined') {
+    document.body.style.overflow = ''
+  }
+}
+
+async function toggleFullscreen() {
+  const container = containerEl.value
+  if (!container) return
+
+  // 若目前為 CSS 滿版模式（iOS Safari 等），直接退出
+  if (isPseudoFullscreen.value) {
+    exitPseudoFullscreen()
+    return
+  }
+
+  // 若目前為瀏覽器原生全螢幕，退出原生全螢幕
+  const nativeEl = getNativeFullscreenElement()
+  if (nativeEl) {
+    const exitFn = document.exitFullscreen || document.webkitExitFullscreen
+    try {
+      if (exitFn) await exitFn.call(document)
+    } catch (_) {}
+    isFullscreen.value = false
+    return
+  }
+
+  // 優先嘗試瀏覽器原生 Fullscreen API（桌面瀏覽器 / Android Chrome）
+  const reqFn = container.requestFullscreen || container.webkitRequestFullscreen
+  if (typeof reqFn === 'function') {
+    try {
+      await reqFn.call(container)
+      // 部分行動瀏覽器 resolve 後實際未進入全螢幕，確認後決定是否降級
+      if (getNativeFullscreenElement()) {
+        isFullscreen.value = true
+        return
+      }
+    } catch (err) {
+      console.warn('原生全螢幕不可用，改用滿版覆蓋模式:', err)
+    }
+  }
+
+  // iOS Safari 等不支援 div.requestFullscreen() 的行動瀏覽器：自動降級為 100dvh 滿版覆蓋模式
+  enterPseudoFullscreen()
+}
+
 function handleFullscreenChange() {
-  isFullscreen.value = document.fullscreenElement === containerEl.value
+  const nativeActive = getNativeFullscreenElement() === containerEl.value
+  if (nativeActive) {
+    isPseudoFullscreen.value = false
+    isLandscapeRotated.value = false
+    isFullscreen.value = true
+  } else if (!isPseudoFullscreen.value) {
+    isFullscreen.value = false
+  }
+}
+
+function handleKeydown(event) {
+  if (event.key === 'Escape' && isPseudoFullscreen.value) {
+    exitPseudoFullscreen()
+  }
 }
 
 defineExpose({
@@ -301,11 +376,18 @@ defineExpose({
 onMounted(() => {
   loadSiteConfig()
   document.addEventListener('fullscreenchange', handleFullscreenChange)
+  document.addEventListener('webkitfullscreenchange', handleFullscreenChange)
+  window.addEventListener('keydown', handleKeydown)
   connectWebSocket()
 })
 
 onUnmounted(() => {
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  document.removeEventListener('webkitfullscreenchange', handleFullscreenChange)
+  window.removeEventListener('keydown', handleKeydown)
+  if (isPseudoFullscreen.value) {
+    exitPseudoFullscreen()
+  }
   isDestroyed = true
   cleanupWebSocket()
   if (currentBlobUrl) {
@@ -319,27 +401,40 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <Teleport to="body" :disabled="!isPseudoFullscreen">
   <div
     ref="containerEl"
-    class="relative w-full aspect-video bg-charcoal border border-clay rounded-lg overflow-hidden group shadow-xs select-none"
+    class="overflow-hidden group select-none"
+    :class="
+      isPseudoFullscreen
+        ? 'fixed inset-0 z-[90] w-screen h-[100dvh] bg-black'
+        : isFullscreen
+          ? 'relative w-full h-full bg-black'
+          : 'relative w-full aspect-video bg-charcoal border border-clay rounded-lg shadow-xs'
+    "
   >
     <!-- ── 日式工房角標裝飾 ──────────────────────── -->
-    <div class="absolute top-3 left-3 w-3 h-3 border-t border-l border-stone/40 pointer-events-none z-20"></div>
-    <div class="absolute top-3 right-3 w-3 h-3 border-t border-r border-stone/40 pointer-events-none z-20"></div>
-    <div class="absolute bottom-3 left-3 w-3 h-3 border-b border-l border-stone/40 pointer-events-none z-20"></div>
-    <div class="absolute bottom-3 right-3 w-3 h-3 border-b border-r border-stone/40 pointer-events-none z-20"></div>
+    <div v-if="!isFullscreen" class="absolute top-3 left-3 w-3 h-3 border-t border-l border-stone/40 pointer-events-none z-20"></div>
+    <div v-if="!isFullscreen" class="absolute top-3 right-3 w-3 h-3 border-t border-r border-stone/40 pointer-events-none z-20"></div>
+    <div v-if="!isFullscreen" class="absolute bottom-3 left-3 w-3 h-3 border-b border-l border-stone/40 pointer-events-none z-20"></div>
+    <div v-if="!isFullscreen" class="absolute bottom-3 right-3 w-3 h-3 border-b border-r border-stone/40 pointer-events-none z-20"></div>
 
-    <!-- ── 即時串流影像（支援後台設定鏡頭上下/水平翻轉）── -->
+    <!-- ── 即時串流影像（支援後台設定鏡頭上下/水平翻轉與手機滿版橫向旋轉）── -->
     <img
       ref="imgEl"
-      class="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
-      :class="videoTransformClass"
+      class="absolute transition-opacity duration-300"
+      :class="[isPseudoFullscreen && isLandscapeRotated ? '' : 'inset-0 w-full h-full', videoTransformClass]"
+      :style="videoInlineStyle"
       alt="列印機即時視訊影像"
       draggable="false"
     />
 
     <!-- ── 頂部狀態徽章 ──────────────────────────── -->
-    <div class="absolute top-4 left-4 z-30 flex items-center gap-2">
+    <div
+      class="absolute z-30 flex items-center gap-2"
+      :style="isPseudoFullscreen ? { top: 'max(1rem, env(safe-area-inset-top))', left: 'max(1rem, env(safe-area-inset-left))' } : undefined"
+      :class="isPseudoFullscreen ? '' : 'top-4 left-4'"
+    >
       <div class="flex items-center gap-2 px-3 py-1 rounded bg-charcoal/70 backdrop-blur-md text-[11px] tracking-[0.15em] text-cream font-body border border-white/10">
         <template v-if="streamStatus === 'live'">
           <span class="w-1.5 h-1.5 rounded-full bg-terracotta animate-pulse"></span>
@@ -360,12 +455,28 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ── 右上：全螢幕切換 ───────────────────────── -->
-    <div class="absolute top-4 right-4 z-30 flex items-center gap-1.5">
+    <!-- ── 右上：旋轉（手機滿版）與全螢幕切換 ──────── -->
+    <div
+      class="absolute z-30 flex items-center gap-2"
+      :style="isPseudoFullscreen ? { top: 'max(1rem, env(safe-area-inset-top))', right: 'max(1rem, env(safe-area-inset-right))' } : undefined"
+      :class="isPseudoFullscreen ? '' : 'top-4 right-4'"
+    >
+      <button
+        v-if="isPseudoFullscreen"
+        type="button"
+        @click="isLandscapeRotated = !isLandscapeRotated"
+        class="h-8 px-2.5 rounded bg-charcoal/75 backdrop-blur-md border border-white/15 flex items-center gap-1 text-[11px] text-cream/90 hover:text-cream transition-colors cursor-pointer"
+        :title="isLandscapeRotated ? '恢復直向' : '橫向放大觀看'"
+      >
+        <span>↻</span>
+        <span>{{ isLandscapeRotated ? '直向' : '橫屏' }}</span>
+      </button>
+
       <button
         type="button"
         @click="toggleFullscreen"
-        class="w-7 h-7 rounded bg-charcoal/70 backdrop-blur-md border border-white/10 flex items-center justify-center text-cream/80 hover:text-cream transition-colors cursor-pointer"
+        class="rounded bg-charcoal/75 backdrop-blur-md border border-white/15 flex items-center justify-center text-cream/90 hover:text-cream transition-colors cursor-pointer"
+        :class="isPseudoFullscreen ? 'w-8 h-8' : 'w-7 h-7'"
         :title="isFullscreen ? '退出全螢幕' : '全螢幕觀看'"
       >
         <svg v-if="!isFullscreen" class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -415,4 +526,5 @@ onUnmounted(() => {
       </span>
     </div>
   </div>
+  </Teleport>
 </template>
