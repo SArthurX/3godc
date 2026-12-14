@@ -857,6 +857,46 @@ class TestECPayCreditFlow(unittest.TestCase):
                 self.assertEqual(released_validate.status_code, 200)
                 self.assertTrue(released_validate.json()["valid"])
 
+                # 9a-2. 優惠碼可折抵整筆總額（含運費）：折至 1~4 元時綠界保底 5 元；折至 0 元則免跳轉直接入隊
+                cfg_store.update(
+                    {
+                        "coupons": [
+                            {"code": "NEARFREE", "discount": 164, "description": "幾乎免單", "enabled": True, "max_uses": 0},
+                            {"code": "FREEALL", "discount": 200, "description": "全額免單", "enabled": True, "max_uses": 0},
+                        ]
+                    }
+                )
+                near_free = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={
+                        "gcode_filename": gcode_name,
+                        "shipping_store_id": "131386",
+                        "customer_phone": "0911222666",
+                        "coupon_code": "NEARFREE",
+                    },
+                )
+                self.assertEqual(near_free.status_code, 200, near_free.text)
+                self.assertEqual(near_free.json()["status"], "pending_payment")
+                self.assertEqual(near_free.json()["pricing"]["total_price"], 5)
+                self.assertEqual(near_free.json()["form_fields"]["TotalAmount"], "5")
+
+                full_free = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={
+                        "gcode_filename": gcode_name,
+                        "shipping_store_id": "131386",
+                        "customer_phone": "0911222777",
+                        "coupon_code": "FREEALL",
+                    },
+                )
+                self.assertEqual(full_free.status_code, 200, full_free.text)
+                self.assertEqual(full_free.json()["status"], "queued")
+                self.assertEqual(full_free.json()["provider"], "none")
+                self.assertEqual(full_free.json()["pricing"]["total_price"], 0)
+                self.assertEqual(full_free.json()["pricing"]["discount"], 165)
+
                 # 9b. 缺少 7-11 門市店號應回 400
                 no_store = client.post(
                     "/api/v1/commerce/checkout",

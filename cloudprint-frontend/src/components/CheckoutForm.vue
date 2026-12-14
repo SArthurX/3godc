@@ -21,6 +21,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  finalTotal: {
+    type: Number,
+    default: null,
+  },
 })
 
 const emit = defineEmits(['submit'])
@@ -89,7 +93,9 @@ const isFormValid = computed(() => (
   hasStore.value
 ))
 
-const isEcpay = computed(() => commerceConfig.paymentProvider === 'ecpay')
+const isEcpay = computed(
+  () => commerceConfig.paymentProvider === 'ecpay' && (props.finalTotal === null || props.finalTotal > 0)
+)
 const ecpayMethodLabel = computed(() => {
   const m = String(commerceConfig.ecpayPaymentMethods || 'Credit').trim()
   if (m === 'Credit_ATM') return '信用卡 / Apple Pay / ATM 轉帳'

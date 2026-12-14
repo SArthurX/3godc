@@ -78,12 +78,21 @@ const subtotal = computed(() => {
 })
 
 const discountAmount = computed(() => {
-  return appliedCoupon.value ? appliedCoupon.value.discount : 0
+  const raw = appliedCoupon.value ? Number(appliedCoupon.value.discount || 0) : 0
+  return Math.min(Math.max(0, raw), subtotal.value)
+})
+
+const rawDiscountedTotal = computed(() => {
+  return Math.max(0, subtotal.value - discountAmount.value)
+})
+
+const minGatewayFloorApplied = computed(() => {
+  return commerceConfig.paymentProvider === 'ecpay' && rawDiscountedTotal.value > 0 && rawDiscountedTotal.value < 5
 })
 
 const finalTotal = computed(() => {
-  // 折扣後應付總額不低於基本物流費用
-  return Math.max(shippingFee.value, subtotal.value - discountAmount.value)
+  // 優惠碼可折抵整筆總額（含運費）；若折後剩 1~4 元且啟用綠界金流，依規範保底 NT$ 5
+  return minGatewayFloorApplied.value ? 5 : rawDiscountedTotal.value
 })
 
 // ── 從 sessionStorage 讀取報價資料 ──────────────────────
@@ -522,6 +531,18 @@ onMounted(() => {
                 >
                   NT$ {{ formatCurrency(finalTotal) }}
                 </span>
+                <span
+                  v-if="minGatewayFloorApplied"
+                  class="block text-[11px] text-warm-gray mt-1"
+                >
+                  依綠界金流最低交易金額規範，實付保底 NT$ 5
+                </span>
+                <span
+                  v-else-if="finalTotal === 0 && discountAmount > 0"
+                  class="block text-[11px] text-sage mt-1"
+                >
+                  優惠碼已全額折抵，送出後直接進入列印佇列
+                </span>
               </div>
             </div>
 
@@ -556,8 +577,8 @@ onMounted(() => {
             >
               <div class="w-4 h-4 border-2 border-terracotta border-t-transparent rounded-full animate-spin"></div>
               <p class="text-xs text-charcoal font-medium">
-                {{ commerceConfig.paymentProvider === 'ecpay'
-                  ? '正在建立訂單並跳轉至綠界安全信用卡付款頁面…'
+                {{ commerceConfig.paymentProvider === 'ecpay' && finalTotal > 0
+                  ? '正在建立訂單並跳轉至綠界安全付款頁面…'
                   : '正在建立訂單並加入列印佇列…' }}
               </p>
             </div>
@@ -593,6 +614,7 @@ onMounted(() => {
             <CheckoutForm
               :selected-store="selectedStore"
               :submitting="isSubmitting"
+              :final-total="finalTotal"
               @submit="handleFormSubmit"
             >
               <StoreSelector

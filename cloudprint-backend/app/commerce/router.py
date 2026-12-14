@@ -329,12 +329,12 @@ async def create_checkout(req: UnifiedCheckoutRequest):
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"此手機號碼已使用過優惠碼 '{coupon.code}'，每組門號限折抵一次。",
             )
-        discount_amount = coupon.discount
+        discount_amount = min(coupon.discount, subtotal)
         applied_coupon = coupon.code
 
-    final_total = max(raw_ship, subtotal - discount_amount)
+    final_total = max(0, subtotal - discount_amount)
 
-    # 4. 決定是否啟用外部金流供應商（若優惠碼全額折抵至 0 元則免跳轉直接入隊；刷卡最低金額保護為 5 元）
+    # 4. 決定是否啟用外部金流供應商（若優惠碼全額折抵至 0 元則免跳轉直接入隊；線上金流最低金額保護為 5 元）
     gateway = get_payment_gateway()
     if gateway and final_total <= 0:
         gateway = None

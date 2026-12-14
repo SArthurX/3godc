@@ -259,10 +259,10 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=f"此手機號碼已使用過優惠碼 '{coupon.code}'，每組門號限折抵一次。",
                     )
-        discount_amount = coupon.discount
+        discount_amount = min(coupon.discount, calculated_total)
         applied_coupon = coupon.code
 
-    final_total = max(raw_ship, calculated_total - discount_amount)
+    final_total = max(0, calculated_total - discount_amount)
 
     now = datetime.now(timezone.utc)
     order_id = f"CP{now.strftime('%Y%m%d')}-{secrets.token_hex(3)}"
