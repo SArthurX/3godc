@@ -12,12 +12,35 @@ const route = useRoute()
 const pricingData = ref(null)
 const selectedStore = ref(null)
 
-// ── 優惠碼 (Coupon) 折扣機制（統一向後端即時驗證）────────
+// ── 優惠碼 (Coupon) 折扣機制（統一向後端即時驗證，並暫存於 sessionStorage 避免選 7-11 門市跳轉返回後消失）──
+const COUPON_DRAFT_KEY = 'cloudprint_checkout_coupon'
 const promoCodeInput = ref('')
 const appliedCoupon = ref(null) // { code, discount, description }
 const promoMessage = ref('')
 const promoError = ref('')
 const promoChecking = ref(false)
+
+function saveCouponDraft(coupon) {
+  try {
+    if (coupon && coupon.code) {
+      sessionStorage.setItem(COUPON_DRAFT_KEY, JSON.stringify(coupon))
+    } else {
+      sessionStorage.removeItem(COUPON_DRAFT_KEY)
+    }
+  } catch (_) {}
+}
+
+function loadCouponDraft() {
+  try {
+    const raw = sessionStorage.getItem(COUPON_DRAFT_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed.code === 'string' && parsed.code.trim()) {
+      return parsed
+    }
+  } catch (_) {}
+  return null
+}
 
 async function applyPromoCode(customCode = null) {
   const code = (customCode || promoCodeInput.value).trim().toUpperCase()
@@ -47,12 +70,16 @@ async function applyPromoCode(customCode = null) {
       }
       promoCodeInput.value = data.code
       promoMessage.value = `✦ 優惠碼 [${data.code}] 已成功套用：${appliedCoupon.value.description}`
+      saveCouponDraft(appliedCoupon.value)
     } else {
       appliedCoupon.value = null
+      promoMessage.value = ''
+      saveCouponDraft(null)
       promoError.value = data.detail || '此優惠碼無效或已過期'
     }
   } catch (_) {
     appliedCoupon.value = null
+    promoMessage.value = ''
     promoError.value = '驗證優惠碼失敗，請稍後再試'
   } finally {
     promoChecking.value = false
@@ -64,6 +91,7 @@ function cancelPromoCode() {
   promoCodeInput.value = ''
   promoMessage.value = ''
   promoError.value = ''
+  saveCouponDraft(null)
 }
 
 // ── 動態費用試算（與後端 runtime_config 完全同步）─────────
@@ -298,6 +326,7 @@ async function handleFormSubmit(formData) {
 
     // 儲存訂單至 sessionStorage（同時以 orderId 與 accessToken 索引）
     sessionStorage.removeItem('cloudprint_checkout_draft')
+    saveCouponDraft(null)
     sessionStorage.setItem('cloudprint_order', JSON.stringify(orderData))
     sessionStorage.setItem(`order_${finalOrderId}`, JSON.stringify(orderData))
     if (accessToken) {
@@ -331,9 +360,17 @@ onMounted(() => {
   }
   pricingData.value = stored
 
-  // 若 URL 帶有 promo 參數則自動嘗試套用優惠碼
+  // 若 URL 帶有 promo 參數則自動套用；否則還原選門市跳轉前暫存的優惠碼並向後端確認最新狀態
   if (route.query.promo) {
     applyPromoCode(route.query.promo)
+  } else {
+    const savedCoupon = loadCouponDraft()
+    if (savedCoupon) {
+      appliedCoupon.value = savedCoupon
+      promoCodeInput.value = savedCoupon.code
+      promoMessage.value = `✦ 優惠碼 [${savedCoupon.code}] 已成功套用：${savedCoupon.description || `折抵 NT$ ${savedCoupon.discount}`}`
+      applyPromoCode(savedCoupon.code)
+    }
   }
 })
 </script>
