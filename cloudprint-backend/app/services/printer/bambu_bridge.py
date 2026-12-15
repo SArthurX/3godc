@@ -71,7 +71,15 @@ class BambuBridgePrinterDriver(PrinterDriver):
 
     @property
     def effective_headers(self) -> dict[str, str]:
-        return build_printer_auth_headers(self._config)
+        headers = dict(build_printer_auth_headers(self._config))
+        opts = self._config.driver_options or {}
+        if opts.get("bambu_ip"):
+            headers["X-Bambu-Ip"] = str(opts["bambu_ip"]).strip()
+        if opts.get("bambu_serial"):
+            headers["X-Bambu-Serial"] = str(opts["bambu_serial"]).strip()
+        if opts.get("access_code"):
+            headers["X-Bambu-Access-Code"] = str(opts["access_code"]).strip()
+        return headers
 
     @property
     def capabilities(self) -> PrinterCapabilities:

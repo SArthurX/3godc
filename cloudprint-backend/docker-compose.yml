@@ -114,6 +114,32 @@ services:
     depends_on:
       - orca
 
+  # ──────────────────────────────────────────────────────────
+  # 5. 選配：Bambu Lab 區網橋接服務（同機部署時加 --profile bambu 一起管理；IP/Serial/AccessCode 於 /admin 填寫）
+  # ──────────────────────────────────────────────────────────
+  bambu-bridge:
+    profiles: ["bambu"]
+    build:
+      context: ../bambu-bridge
+      dockerfile: Dockerfile
+    container_name: ${CONTAINER_PREFIX:-}bambu-bridge
+    restart: unless-stopped
+    networks:
+      - default
+      - edge
+    environment:
+      - BRIDGE_PORT=8090
+      - BRIDGE_API_KEY=${BAMBU_BRIDGE_API_KEY:-}
+    deploy:
+      resources:
+        limits:
+          memory: 96M
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 networks:
   edge:
     name: cloudprint-edge

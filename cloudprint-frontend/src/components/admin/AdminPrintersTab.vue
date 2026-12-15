@@ -67,6 +67,10 @@ const form = reactive({
   cf_access_client_secret: '',
   clear_api_key: false,
   clear_cf_access: false,
+  bambu_ip: '',
+  bambu_serial: '',
+  bambu_access_code: '',
+  clear_driver_secret: false,
 })
 
 function resetFormForCreate(preset = 'moonraker') {
@@ -101,6 +105,10 @@ function resetFormForCreate(preset = 'moonraker') {
     cf_access_client_secret: '',
     clear_api_key: false,
     clear_cf_access: false,
+    bambu_ip: '',
+    bambu_serial: '',
+    bambu_access_code: '',
+    clear_driver_secret: false,
   })
   editorOpen.value = true
 }
@@ -111,6 +119,7 @@ function openEdit(printer) {
   formError.value = ''
   emit('clear-test-result')
 
+  const opts = printer.driver_options || {}
   Object.assign(form, {
     id: printer.id || '',
     name: printer.name || '',
@@ -135,6 +144,10 @@ function openEdit(printer) {
     cf_access_client_secret: '',
     clear_api_key: false,
     clear_cf_access: false,
+    bambu_ip: opts.bambu_ip || '',
+    bambu_serial: opts.bambu_serial || '',
+    bambu_access_code: '',
+    clear_driver_secret: false,
   })
   editorOpen.value = true
 }
@@ -204,6 +217,15 @@ function buildPayload() {
     use_global_auth: Boolean(form.use_global_auth),
     clear_api_key: Boolean(form.clear_api_key),
     clear_cf_access: Boolean(form.clear_cf_access),
+    clear_driver_secret: Boolean(form.clear_driver_secret),
+  }
+
+  if (form.driver === 'bambu_bridge') {
+    const driverOptions = {}
+    if (form.bambu_ip.trim()) driverOptions.bambu_ip = form.bambu_ip.trim()
+    if (form.bambu_serial.trim()) driverOptions.bambu_serial = form.bambu_serial.trim()
+    if (form.bambu_access_code.trim()) driverOptions.access_code = form.bambu_access_code.trim()
+    payload.driver_options = driverOptions
   }
 
   if (!form.use_global_auth) {
@@ -284,6 +306,7 @@ function quickSetDefault(printer) {
       camera_mirror_horizontal: Boolean(printer.camera_mirror_horizontal),
       timelapse_enabled: printer.timelapse_enabled !== false,
       use_global_auth: printer.use_global_auth !== false,
+      driver_options: printer.driver_options || {},
     },
   })
 }
@@ -322,17 +345,10 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
         </button>
         <button
           type="button"
-          @click="resetFormForCreate('manual')"
-          class="px-3.5 py-2 rounded border border-indigo-600/40 bg-indigo-50/70 text-indigo-900 hover:bg-indigo-100/70 text-xs font-medium cursor-pointer"
-        >
-          + 新增手動履約機台
-        </button>
-        <button
-          type="button"
           @click="resetFormForCreate('bambu_bridge')"
           class="px-3.5 py-2 rounded border border-sage/60 bg-sage/15 text-charcoal hover:bg-sage/25 text-xs font-medium cursor-pointer"
         >
-          + 新增 Bambu A1 Mini (Bridge)
+          + 新增 Bambu 機台 (Bridge)
         </button>
         <button
           type="button"
@@ -356,7 +372,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             {{ isEditing ? `編輯列印機：${form.name} (${form.id})` : '新增列印機至群組' }}
           </h4>
           <p class="text-[11px] text-warm-gray mt-0.5">
-            支援 Klipper / Moonraker、Bambu LAN 橋接 (A1 Mini / P1 / X1) 與手動履約機台，可依機台各自設定對外顯示線材名稱。
+            支援 Klipper / Moonraker 與 Bambu LAN 橋接 (A1 Mini / P1 / X1)，所有連線參數與對外線材名稱皆集中於後台設定。
           </p>
         </div>
         <button
@@ -407,7 +423,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
           >
             <option value="moonraker">moonraker · Klipper 網路自動化機台</option>
             <option value="bambu_bridge">bambu_bridge · Bambu LAN 橋接 (A1 Mini / P1 / X1)</option>
-            <option value="manual">manual · 手動下載履約（如 Bambu AMS）</option>
+            <option v-if="form.driver === 'manual'" value="manual">manual · 舊版手動模式</option>
           </select>
         </label>
 
@@ -525,12 +541,57 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
           </label>
         </div>
 
-        <p
+        <div
           v-if="form.driver === 'bambu_bridge'"
-          class="text-[11px] text-charcoal bg-sage/12 border border-sage/35 rounded px-3 py-2"
+          class="rounded-lg border border-sage/40 bg-sage/8 p-3.5 space-y-3 text-xs"
         >
-          ✦ 提示：留空時自動使用 Bambu Bridge 內建的 Port 6000 鏡頭 (<code class="px-1 bg-cream rounded">/camera/stream</code>) 與快照 (<code class="px-1 bg-cream rounded">/camera/snapshot</code>)。
-        </p>
+          <div>
+            <p class="font-medium text-charcoal">Bambu LAN 機台連線參數（集中於後台管理，免改 Bridge .env）</p>
+            <p class="text-[11px] text-warm-gray mt-0.5">
+              於機台螢幕開啟「區域網路模式 (LAN Only) + 開發者模式」後，直接填入下列三項資訊即可控制多台 Bambu 機台。
+            </p>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label class="block space-y-1">
+              <span class="text-warm-gray">Bambu 區網 IP (bambu_ip)</span>
+              <input
+                v-model="form.bambu_ip"
+                type="text"
+                placeholder="例：192.168.0.180"
+                class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+              />
+            </label>
+            <label class="block space-y-1">
+              <span class="text-warm-gray">機台序號 (Serial)</span>
+              <input
+                v-model="form.bambu_serial"
+                type="text"
+                placeholder="例：0309DA4B1234567"
+                class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+              />
+            </label>
+            <div class="space-y-1">
+              <div class="flex items-center justify-between">
+                <span class="text-warm-gray">8 碼存取碼 (Access Code)</span>
+                <span v-if="editingOriginal?.has_driver_secret" class="text-[10px] text-sage">✓ 已儲存</span>
+              </div>
+              <input
+                v-model="form.bambu_access_code"
+                type="password"
+                autocomplete="new-password"
+                :placeholder="editingOriginal?.has_driver_secret ? '留空維持既有存取碼' : '輸入 8 碼存取碼'"
+                class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+              />
+              <label v-if="editingOriginal?.has_driver_secret" class="inline-flex items-center gap-1.5 text-[11px] text-rose cursor-pointer">
+                <input v-model="form.clear_driver_secret" type="checkbox" class="accent-rose" />
+                <span>清除已存 Access Code</span>
+              </label>
+            </div>
+          </div>
+          <p class="text-[11px] text-warm-gray">
+            ✦ 鏡頭網址留空時，自動使用 Bambu Bridge 內建的 Port 6000 鏡頭 (<code class="px-1 bg-cream rounded">/camera/stream</code>) 與快照 (<code class="px-1 bg-cream rounded">/camera/snapshot</code>)。
+          </p>
+        </div>
 
         <div class="flex flex-wrap gap-4 text-xs">
           <label class="inline-flex items-center gap-2 cursor-pointer">
@@ -715,7 +776,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
     >
       <p class="text-sm text-charcoal font-medium">尚未註冊任何列印機</p>
       <p class="text-xs text-warm-gray max-w-md mx-auto">
-        不需編輯伺服器 .env，直接點擊下方按鈕填入 Klipper Moonraker IP 或新增手動履約機台（如 Bambu A1 Mini AMS）即可開始使用。
+        不需編輯伺服器 .env，直接點擊下方按鈕填入 Klipper Moonraker 或 Bambu LAN Bridge 設定即可開始使用。
       </p>
       <div class="flex flex-wrap justify-center gap-2 pt-1">
         <button
@@ -723,21 +784,14 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
           @click="resetFormForCreate('moonraker')"
           class="px-4 py-2 rounded bg-terracotta text-cream hover:bg-copper text-xs font-medium cursor-pointer"
         >
-          + 新增第一台 Klipper 機台
+          + 新增 Klipper / Moonraker
         </button>
         <button
           type="button"
           @click="resetFormForCreate('bambu_bridge')"
           class="px-4 py-2 rounded border border-sage/60 bg-sage/15 hover:bg-sage/25 text-xs text-charcoal font-medium cursor-pointer"
         >
-          + 新增 Bambu A1 Mini (Bridge)
-        </button>
-        <button
-          type="button"
-          @click="resetFormForCreate('manual')"
-          class="px-4 py-2 rounded border border-clay bg-cream hover:border-terracotta text-xs text-charcoal cursor-pointer"
-        >
-          + 新增手動履約機台
+          + 新增 Bambu 機台 (Bridge)
         </button>
       </div>
     </div>
@@ -812,6 +866,14 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
               </div>
               <p v-if="p.host" class="font-mono text-[11px] text-warm-gray truncate" :title="p.host">
                 位址：{{ p.host }}
+              </p>
+              <p
+                v-if="p.driver === 'bambu_bridge' && (p.driver_options?.bambu_ip || p.driver_options?.bambu_serial || p.has_driver_secret)"
+                class="font-mono text-[11px] text-warm-gray flex flex-wrap gap-x-3 gap-y-0.5"
+              >
+                <span v-if="p.driver_options?.bambu_ip">區網 IP：{{ p.driver_options.bambu_ip }}</span>
+                <span v-if="p.driver_options?.bambu_serial">序號：{{ p.driver_options.bambu_serial }}</span>
+                <span v-if="p.has_driver_secret" class="text-sage">Access Code ✓</span>
               </p>
             </template>
             <template v-else>

@@ -1,12 +1,18 @@
 services:
+  # ──────────────────────────────────────────────────────────
+  # 1. Bambu Lab 居家區網橋接服務（支援多台 Bambu 動態路由，IP/Serial/AccessCode 統一由後台 /admin 管理）
+  # ──────────────────────────────────────────────────────────
   bambu-bridge:
     build: .
     container_name: bambu-bridge
     restart: unless-stopped
+    network_mode: host
     env_file:
-      - .env
-    ports:
-      - "${BRIDGE_PORT:-8090}:${BRIDGE_PORT:-8090}"
+      - path: .env
+        required: false
+    environment:
+      - BRIDGE_PORT=${BRIDGE_PORT:-8090}
+      - BRIDGE_API_KEY=${BRIDGE_API_KEY:-}
     deploy:
       resources:
         limits:
@@ -16,3 +22,17 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+
+  # ──────────────────────────────────────────────────────────
+  # 2. 選配：與 bambu-bridge 共用同一個 Docker Compose 的 Cloudflare Tunnel（RPi Zero 2 W 一鍵起站用）
+  #    啟動方式：docker compose --profile tunnel up -d --build
+  # ──────────────────────────────────────────────────────────
+  cloudflared:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:latest
+    container_name: home-cloudflared
+    restart: unless-stopped
+    network_mode: host
+    command: tunnel --protocol http2 --no-autoupdate run --token ${CF_TUNNEL_TOKEN:-}
+    depends_on:
+      - bambu-bridge

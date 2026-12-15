@@ -169,12 +169,30 @@ class TestBambuBridgePrinterDriver(unittest.TestCase):
         self.assertFalse(caps.supports_manual_status)
         self.assertEqual(caps.artifact_format, "gcode")
 
-        # 預設鏡頭串流 URL 應自動指向 {host}/camera/stream 並帶入 X-Api-Key
-        cam_cfg = drv.get_camera_stream_config()
+        # 預設鏡頭串流 URL 應自動指向 {host}/camera/stream 並帶入 X-Api-Key 與動態 Bambu 機台標頭
+        cfg_dyn = self._make_config(
+            driver_options={
+                "bambu_ip": "192.168.0.180",
+                "bambu_serial": "0309DA4B1234567",
+                "access_code": "12345678",
+            }
+        )
+        drv_dyn = build_printer_driver(cfg_dyn)
+        cam_cfg = drv_dyn.get_camera_stream_config()
         self.assertIsNotNone(cam_cfg)
         assert cam_cfg is not None
         self.assertEqual(cam_cfg[0], "https://bambu.quantumiceball.com/camera/stream")
         self.assertEqual(cam_cfg[1].get("X-Api-Key"), "bridge-secret-123")
+        self.assertEqual(cam_cfg[1].get("X-Bambu-Ip"), "192.168.0.180")
+        self.assertEqual(cam_cfg[1].get("X-Bambu-Serial"), "0309DA4B1234567")
+        self.assertEqual(cam_cfg[1].get("X-Bambu-Access-Code"), "12345678")
+
+        # 管理後台序列化時必須遮罩 access_code，僅保留公開欄位與布林旗標
+        admin_view = cfg_dyn.to_admin_dict(capabilities=drv_dyn.capabilities)
+        self.assertTrue(admin_view["has_driver_secret"])
+        self.assertEqual(admin_view["driver_options"].get("bambu_ip"), "192.168.0.180")
+        self.assertEqual(admin_view["driver_options"].get("bambu_serial"), "0309DA4B1234567")
+        self.assertNotIn("access_code", admin_view["driver_options"])
 
         # 若自訂 webcam_stream_url 應優先採用
         cfg_custom = self._make_config(webcam_stream_url="https://cam.example.com/mjpeg")

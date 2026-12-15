@@ -1,20 +1,25 @@
 """
-bambu-bridge — 輕量級 Bambu Lab A1 Mini 居家區域網閘道服務 (FastAPI)
+bambu-bridge — 輕量級 Bambu Lab 居家區域網閘道服務 (FastAPI)
 
 設計目標：
-- 可直接部署於 Raspberry Pi Zero 2 W (<=30MB RAM)，搭配 Cloudflare Tunnel 對外安全暴露 HTTP API。
-- 將 Bambu LAN Only + Developer Mode 的 MQTTS (8883)、Implicit FTPS (990)、原生 JPEG 鏡頭 (6000)
-  統一轉譯為乾淨的 REST / MJPEG 介面，供 CloudPrint 後端 `BambuBridgePrinterDriver` 呼叫。
+- 可直接部署於 Raspberry Pi Zero 2 W 或與 CloudPrint 同機之 Docker Compose，搭配 Cloudflare Tunnel 對外安全暴露 HTTP API。
+- 支援**無狀態多機台動態目標**：由 CloudPrint 後台 `/admin` 直接填寫每台 Bambu 的區網 IP、Serial 與 8 碼 Access Code，
+  透過 HTTPS Header (`X-Bambu-Ip` / `X-Bambu-Serial` / `X-Bambu-Access-Code`) 動態路由，同一支橋接服務可同時代理多台 Bambu 機台。
+- 若未帶 Header，亦向下相容讀取 `.env` 中的 `BAMBU_IP` / `BAMBU_SERIAL` / `BAMBU_ACCESS_CODE`。
 """
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+import ipaddress
 import logging
 from pathlib import Path
 import re
 import secrets
+import threading
+import time
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Response, UploadFile, status
@@ -33,24 +38,110 @@ logging.basicConfig(
 logger = logging.getLogger("bambu_bridge.main")
 
 MAX_PRINT_UPLOAD_BYTES = 100 * 1024 * 1024  # 100MB 上限
+MQTT_POOL_IDLE_TTL_SEC = 600.0  # 10 分鐘無任何請求自動釋放閒置 MQTT 連線
 _SAFE_STEM_RE = re.compile(r"[^a-zA-Z0-9._-]+")
+_HOST_RE = re.compile(r"^[a-zA-Z0-9.-]{1,128}$")
+_SERIAL_RE = re.compile(r"^[a-zA-Z0-9_-]{4,48}$")
 
-mqtt_client = BambuMQTTClient(
-    host=settings.bambu_ip,
-    serial=settings.bambu_serial,
-    access_code=settings.bambu_access_code,
-    port=settings.bambu_mqtt_port,
-)
-ftp_client = BambuFTPClient(
-    host=settings.bambu_ip,
-    access_code=settings.bambu_access_code,
-    port=settings.bambu_ftp_port,
-)
-cam_client = BambuCameraClient(
-    host=settings.bambu_ip,
-    access_code=settings.bambu_access_code,
-    port=settings.bambu_cam_port,
-)
+
+@dataclass(frozen=True)
+class BambuTarget:
+    ip: str
+    serial: str
+    access_code: str
+
+
+def _validate_bambu_ip(raw: str) -> str:
+    clean = (raw or "").strip()
+    if not clean or not _HOST_RE.fullmatch(clean):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="缺少或無效的 Bambu 區網 IP（請於後台機台設定填寫 bambu_ip）",
+        )
+    try:
+        ip_obj = ipaddress.ip_address(clean)
+        if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"不允許的目標 IP 位址: {clean}",
+            )
+    except ValueError:
+        if clean.lower() in ("metadata", "metadata.google.internal", "metadata.goog", "instance-data"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"不允許的目標主機名稱: {clean}",
+            )
+    return clean
+
+
+class BambuMQTTPool:
+    """依 (ip, serial, access_code) 動態維護多台 Bambu MQTT 連線池，閒置自動回收。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._clients: dict[BambuTarget, tuple[BambuMQTTClient, float]] = {}
+
+    def get(self, target: BambuTarget) -> BambuMQTTClient:
+        now = time.monotonic()
+        stale_to_stop: list[BambuMQTTClient] = []
+        created: BambuMQTTClient | None = None
+
+        with self._lock:
+            for key in list(self._clients.keys()):
+                client, last_used = self._clients[key]
+                if key != target and (now - last_used) > MQTT_POOL_IDLE_TTL_SEC:
+                    stale_to_stop.append(client)
+                    self._clients.pop(key, None)
+
+            existing = self._clients.get(target)
+            if existing is not None:
+                client, _ = existing
+                self._clients[target] = (client, now)
+                result = client
+            else:
+                # 若同台序號換了 IP 或 Access Code，先把舊連線停掉
+                for key in list(self._clients.keys()):
+                    if key.serial == target.serial and key != target:
+                        old_client, _ = self._clients.pop(key)
+                        stale_to_stop.append(old_client)
+                created = BambuMQTTClient(
+                    host=target.ip,
+                    serial=target.serial,
+                    access_code=target.access_code,
+                    port=settings.bambu_mqtt_port,
+                )
+                self._clients[target] = (created, now)
+                result = created
+
+        for old in stale_to_stop:
+            try:
+                old.stop()
+            except Exception:
+                pass
+        if created is not None:
+            created.start()
+        return result
+
+    def active_count(self) -> int:
+        with self._lock:
+            return len(self._clients)
+
+    def any_connected(self) -> bool:
+        with self._lock:
+            return any(c.is_connected for c, _ in self._clients.values())
+
+    def stop_all(self) -> None:
+        with self._lock:
+            clients = [c for c, _ in self._clients.values()]
+            self._clients.clear()
+        for c in clients:
+            try:
+                c.stop()
+            except Exception:
+                pass
+
+
+mqtt_pool = BambuMQTTPool()
 
 
 def require_bridge_auth(
@@ -77,6 +168,52 @@ def require_bridge_auth(
         )
 
 
+def resolve_bambu_target(
+    x_bambu_ip: str | None = Header(default=None, alias="X-Bambu-Ip"),
+    x_bambu_serial: str | None = Header(default=None, alias="X-Bambu-Serial"),
+    x_bambu_access_code: str | None = Header(default=None, alias="X-Bambu-Access-Code"),
+) -> BambuTarget:
+    """從請求標頭解析目標 Bambu 機台；未提供時自動回退至 .env 預設值。"""
+    ip = _validate_bambu_ip(x_bambu_ip or settings.bambu_ip)
+    serial = (x_bambu_serial or settings.bambu_serial or "").strip()
+    access_code = (x_bambu_access_code or settings.bambu_access_code or "").strip()
+    if serial and not _SERIAL_RE.fullmatch(serial):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="無效的 Bambu 機台序號 (Serial) 格式",
+        )
+    if not access_code:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="缺少 Bambu 8 碼存取碼 (Access Code)，請於管理後台機台設定填寫。",
+        )
+    return BambuTarget(ip=ip, serial=serial, access_code=access_code)
+
+
+def _require_serial(target: BambuTarget) -> None:
+    if not target.serial:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="缺少 Bambu 機台序號 (Serial)，請於管理後台機台設定填寫。",
+        )
+
+
+def _build_ftp(target: BambuTarget) -> BambuFTPClient:
+    return BambuFTPClient(
+        host=target.ip,
+        access_code=target.access_code,
+        port=settings.bambu_ftp_port,
+    )
+
+
+def _build_cam(target: BambuTarget) -> BambuCameraClient:
+    return BambuCameraClient(
+        host=target.ip,
+        access_code=target.access_code,
+        port=settings.bambu_cam_port,
+    )
+
+
 def _normalize_remote_3mf_name(original_filename: str) -> str:
     raw = Path((original_filename or "print.gcode").strip()).name
     lower = raw.lower()
@@ -94,16 +231,24 @@ def _normalize_remote_3mf_name(original_filename: str) -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    mqtt_client.start()
+    # 若 .env 有填寫預設機台則於啟動時預連；否則採完全按需動態連線
+    if settings.is_configured:
+        mqtt_pool.get(
+            BambuTarget(
+                ip=settings.bambu_ip,
+                serial=settings.bambu_serial,
+                access_code=settings.bambu_access_code,
+            )
+        )
     try:
         yield
     finally:
-        mqtt_client.stop()
+        mqtt_pool.stop_all()
 
 
 app = FastAPI(
     title="Bambu Bridge Gateway",
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -112,15 +257,24 @@ app = FastAPI(
 async def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "configured": settings.is_configured,
-        "mqtt_connected": mqtt_client.is_connected,
-        "serial_tail": settings.bambu_serial[-4:] if len(settings.bambu_serial) >= 4 else "",
+        "mode": "dynamic_multi_printer",
+        "env_default_configured": settings.is_configured,
+        "active_printers": mqtt_pool.active_count(),
+        "mqtt_connected": mqtt_pool.any_connected(),
     }
 
 
 @app.get("/telemetry", summary="取得即時遙測狀態", dependencies=[Depends(require_bridge_auth)])
-async def get_telemetry() -> dict[str, Any]:
-    return mqtt_client.get_telemetry()
+async def get_telemetry(target: BambuTarget = Depends(resolve_bambu_target)) -> dict[str, Any]:
+    _require_serial(target)
+    client = mqtt_pool.get(target)
+    # 剛建立的新連線最多等 2.5 秒讓首份 MQTT pushall 回報抵達
+    if not client.is_connected:
+        for _ in range(10):
+            if client.is_connected:
+                break
+            await asyncio.sleep(0.25)
+    return client.get_telemetry()
 
 
 @app.post("/print", summary="上傳 G-code / 3MF 並自動透過 FTPS + MQTT 開印", dependencies=[Depends(require_bridge_auth)])
@@ -130,7 +284,9 @@ async def upload_and_start_print(
     bed_leveling: bool = Form(True),
     timelapse: bool = Form(True),
     subtask_name: str | None = Form(None),
+    target: BambuTarget = Depends(resolve_bambu_target),
 ) -> dict[str, Any]:
+    _require_serial(target)
     raw_name = (file.filename or "print.gcode").strip()
     lower_name = raw_name.lower()
     if not lower_name.endswith((".gcode", ".3mf")):
@@ -165,14 +321,22 @@ async def upload_and_start_print(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
+    ftp_client = _build_ftp(target)
     try:
         uploaded_name = await asyncio.to_thread(ftp_client.upload_file, remote_name, threemf_bytes)
     except Exception as exc:
-        logger.error("FTPS 上傳失敗 (%s): %s", remote_name, exc)
+        logger.error("FTPS 上傳失敗 (%s -> %s): %s", remote_name, target.ip, exc)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"FTPS 上傳至印表機失敗: {exc}",
         )
+
+    mqtt_client = mqtt_pool.get(target)
+    if not mqtt_client.is_connected:
+        for _ in range(10):
+            if mqtt_client.is_connected:
+                break
+            await asyncio.sleep(0.25)
 
     eff_subtask = (subtask_name or "").strip() or Path(raw_name).name
     started = mqtt_client.start_print(
@@ -186,7 +350,7 @@ async def upload_and_start_print(
     if not started:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="檔案已上傳至 SD 卡，但 MQTT 開印指令發送失敗（請確認印表機連線狀態）。",
+            detail="檔案已上傳至 SD 卡，但 MQTT 開印指令發送失敗（請確認印表機連線狀態與開發者模式）。",
         )
 
     return {
@@ -199,7 +363,10 @@ async def upload_and_start_print(
 
 
 @app.delete("/files/{filename}", summary="刪除 SD 卡根目錄上的列印檔案", dependencies=[Depends(require_bridge_auth)])
-async def delete_file(filename: str) -> dict[str, Any]:
+async def delete_file(
+    filename: str,
+    target: BambuTarget = Depends(resolve_bambu_target),
+) -> dict[str, Any]:
     try:
         safe_name = sanitize_filename(filename)
     except ValueError as exc:
@@ -211,11 +378,12 @@ async def delete_file(filename: str) -> dict[str, Any]:
         if alt not in candidates:
             candidates.append(alt)
 
-    for target in candidates:
+    ftp_client = _build_ftp(target)
+    for item in candidates:
         try:
-            await asyncio.to_thread(ftp_client.delete_file, target)
+            await asyncio.to_thread(ftp_client.delete_file, item)
         except Exception as exc:
-            logger.warning("刪除 SD 卡檔案失敗 (%s): %s", target, exc)
+            logger.warning("刪除 SD 卡檔案失敗 (%s): %s", item, exc)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"刪除檔案失敗: {exc}",
@@ -225,28 +393,32 @@ async def delete_file(filename: str) -> dict[str, Any]:
 
 
 @app.post("/pause", summary="暫停列印", dependencies=[Depends(require_bridge_auth)])
-async def pause_print() -> dict[str, Any]:
-    if not mqtt_client.pause_print():
+async def pause_print(target: BambuTarget = Depends(resolve_bambu_target)) -> dict[str, Any]:
+    _require_serial(target)
+    if not mqtt_pool.get(target).pause_print():
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="MQTT 暫停指令發送失敗")
     return {"success": True, "action": "pause"}
 
 
 @app.post("/resume", summary="繼續列印", dependencies=[Depends(require_bridge_auth)])
-async def resume_print() -> dict[str, Any]:
-    if not mqtt_client.resume_print():
+async def resume_print(target: BambuTarget = Depends(resolve_bambu_target)) -> dict[str, Any]:
+    _require_serial(target)
+    if not mqtt_pool.get(target).resume_print():
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="MQTT 繼續指令發送失敗")
     return {"success": True, "action": "resume"}
 
 
 @app.post("/cancel", summary="停止／取消列印", dependencies=[Depends(require_bridge_auth)])
-async def cancel_print() -> dict[str, Any]:
-    if not mqtt_client.stop_print():
+async def cancel_print(target: BambuTarget = Depends(resolve_bambu_target)) -> dict[str, Any]:
+    _require_serial(target)
+    if not mqtt_pool.get(target).stop_print():
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="MQTT 停止指令發送失敗")
     return {"success": True, "action": "cancel"}
 
 
 @app.get("/timelapses", summary="列出 SD 卡縮時影片清單", dependencies=[Depends(require_bridge_auth)])
-async def list_timelapses() -> dict[str, Any]:
+async def list_timelapses(target: BambuTarget = Depends(resolve_bambu_target)) -> dict[str, Any]:
+    ftp_client = _build_ftp(target)
     try:
         items = await asyncio.to_thread(ftp_client.list_timelapses)
     except Exception as exc:
@@ -256,7 +428,11 @@ async def list_timelapses() -> dict[str, Any]:
 
 
 @app.get("/timelapses/{filename}", summary="下載指定縮時影片", dependencies=[Depends(require_bridge_auth)])
-async def download_timelapse(filename: str) -> Response:
+async def download_timelapse(
+    filename: str,
+    target: BambuTarget = Depends(resolve_bambu_target),
+) -> Response:
+    ftp_client = _build_ftp(target)
     try:
         safe_name = sanitize_filename(filename)
         data = await asyncio.to_thread(ftp_client.download_timelapse, safe_name, max_bytes=MAX_TIMELAPSE_BYTES)
@@ -275,7 +451,11 @@ async def download_timelapse(filename: str) -> Response:
 
 
 @app.delete("/timelapses/{filename}", summary="刪除指定縮時影片", dependencies=[Depends(require_bridge_auth)])
-async def delete_timelapse(filename: str) -> dict[str, Any]:
+async def delete_timelapse(
+    filename: str,
+    target: BambuTarget = Depends(resolve_bambu_target),
+) -> dict[str, Any]:
+    ftp_client = _build_ftp(target)
     try:
         safe_name = sanitize_filename(filename)
         await asyncio.to_thread(ftp_client.delete_timelapse, safe_name)
@@ -288,8 +468,8 @@ async def delete_timelapse(filename: str) -> dict[str, Any]:
 
 
 @app.get("/camera/snapshot", summary="擷取單張即時攝影機 JPEG 快照", dependencies=[Depends(require_bridge_auth)])
-async def camera_snapshot() -> Response:
-    frame = await cam_client.get_snapshot()
+async def camera_snapshot(target: BambuTarget = Depends(resolve_bambu_target)) -> Response:
+    frame = await _build_cam(target).get_snapshot()
     if not frame:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="無法取得攝影機畫面")
     return Response(
@@ -300,9 +480,9 @@ async def camera_snapshot() -> Response:
 
 
 @app.get("/camera/stream", summary="MJPEG 即時攝影機串流（按需連線）", dependencies=[Depends(require_bridge_auth)])
-async def camera_stream() -> StreamingResponse:
+async def camera_stream(target: BambuTarget = Depends(resolve_bambu_target)) -> StreamingResponse:
     return StreamingResponse(
-        cam_client.mjpeg_generator(),
+        _build_cam(target).mjpeg_generator(),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-store, no-cache, must-revalidate",
