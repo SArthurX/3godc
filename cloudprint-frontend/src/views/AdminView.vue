@@ -703,8 +703,20 @@ async function uploadProfile({ file, profileId, setActive }) {
   uploadingProfile.value = true
   profileUploadError.value = ''
   try {
+    // 預先將檔案讀入記憶體 Blob，避免 Safari 檔案句柄失效（如 iCloud 同步或匯出覆寫）導致 TypeError: Load failed
+    let fileBlob
+    try {
+      const buf = await file.arrayBuffer()
+      fileBlob = new Blob([buf], { type: 'application/octet-stream' })
+    } catch (_) {
+      const msg = `無法讀取本機檔案「${file.name}」（可能已被移動或重新覆寫），請重新選取檔案後再上傳。`
+      profileUploadError.value = msg
+      showBanner(msg, true)
+      return
+    }
+
     const formData = new FormData()
-    formData.append('file', file)
+    formData.append('file', fileBlob, file.name || 'profile.3mf')
     if (profileId) {
       formData.append('profile_id', profileId)
     }
@@ -714,10 +726,22 @@ async function uploadProfile({ file, profileId, setActive }) {
       method: 'POST',
       headers: buildHeaders(),
       body: formData,
+      redirect: 'manual',
     })
+
+    if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
+      const msg = '管理員登入工作階段（Cloudflare Access）已過期，請重新整理頁面（⌘R / F5）重新驗證後再上傳。'
+      profileUploadError.value = msg
+      showBanner(msg, true)
+      return
+    }
+
     const data = await resp.json().catch(() => ({}))
     if (!resp.ok) {
-      const msg = typeof data.detail === 'string' ? data.detail : data.detail?.detail || '上傳 3MF 設定檔失敗'
+      const msg =
+        typeof data.detail === 'string'
+          ? data.detail
+          : data.detail?.detail || `上傳 3MF 設定檔失敗 (HTTP ${resp.status})`
       profileUploadError.value = msg
       showBanner(msg, true)
       return
@@ -731,7 +755,12 @@ async function uploadProfile({ file, profileId, setActive }) {
     showBanner(finalMsg, Boolean(data.orca_sync_warning))
     await Promise.all([fetchConfig(), loadSiteConfig(true)])
   } catch (err) {
-    const msg = `上傳時發生連線錯誤：${err?.message || '請稍後重試'}`
+    const rawMsg = err?.message || '請稍後重試'
+    const hint =
+      /load failed|failed to fetch|networkerror/i.test(rawMsg)
+        ? '（常見原因：Cloudflare Access 登入過期、Safari 檔案讀取中斷或網路連線重置，請重新整理頁面後重試）'
+        : ''
+    const msg = `上傳時發生連線錯誤：${rawMsg}${hint}`
     profileUploadError.value = msg
     showBanner(msg, true)
   } finally {
