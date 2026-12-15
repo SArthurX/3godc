@@ -44,6 +44,7 @@ from app.services.slicing.slicer import (
     SlicerProfileError,
     load_3mf_profile,
     parse_gcode_metadata,
+    profile_manager,
     slicer_service,
 )
 from app.services.printer.dispatcher import (
@@ -208,6 +209,8 @@ class UnifiedCheckoutRequest(BaseModel):
     shipping_store_address: str | None = Field(default="", max_length=256)
     combine_notes: str | None = Field(default="", max_length=256)
     coupon_code: str | None = Field(default=None, max_length=32)
+    printer_id: str | None = Field(default=None, max_length=64)
+    profile_id: str | None = Field(default=None, max_length=64)
 
 
 @router.get("/config", summary="查詢當前啟用的金流與物流設定")
@@ -347,10 +350,41 @@ async def create_checkout(req: UnifiedCheckoutRequest):
     queue_position = sum(1 for o in all_existing if o.get("status") in ("queued", "printing")) + 1
     initial_status = "pending_payment" if gateway else "queued"
 
+    from app.services.printer.registry import printer_registry
+
+    preferred_driver = None
+    req_printer_id = (req.printer_id or "").strip().lower()
+    if req_printer_id:
+        cand_drv = printer_registry.get(req_printer_id)
+        if cand_drv and cand_drv.config.enabled:
+            preferred_driver = cand_drv
+
+    enabled_printers = printer_registry.list_printers()
+    active_default_prof_id = profile_manager.get_active_profile_id()
+
+    target_profile_id: str | None = None
+    req_profile_id = (req.profile_id or "").strip()
+    if req_profile_id:
+        bound_to_enabled = any(req_profile_id in d.config.profile_ids for d in enabled_printers)
+        if req_profile_id == active_default_prof_id or bound_to_enabled:
+            target_profile_id = req_profile_id
+
+    if target_profile_id is None and preferred_driver is not None:
+        for cand_pid in preferred_driver.config.profile_ids:
+            try:
+                load_3mf_profile(cand_pid)
+                target_profile_id = cand_pid
+                break
+            except SlicerProfileError:
+                continue
+
     active_profile_id = None
     active_config_hash = None
     try:
-        active_prof = load_3mf_profile(None)
+        try:
+            active_prof = load_3mf_profile(target_profile_id)
+        except SlicerProfileError:
+            active_prof = load_3mf_profile(None)
         active_profile_id = active_prof.profile_id
         active_config_hash = active_prof.config_hash
         if nozzle_target is None:
@@ -360,11 +394,12 @@ async def create_checkout(req: UnifiedCheckoutRequest):
     except SlicerProfileError:
         pass
 
-    from app.services.printer.registry import printer_registry
-
-    resolved_pid = printer_registry.resolve_printer_id_for_new_order(
-        profile_id=active_profile_id or "",
-    )
+    if preferred_driver is not None:
+        resolved_pid = preferred_driver.printer_id
+    else:
+        resolved_pid = printer_registry.resolve_printer_id_for_new_order(
+            profile_id=active_profile_id or "",
+        )
 
     order_record = {
         "id": order_id,

@@ -16,23 +16,16 @@ from typing import Any
 import httpx
 
 from app.config import settings
-from app.services.printer.base import PrinterCapabilities, PrinterConfig, PrinterDriver
+from app.services.printer.bambu_bridge import BambuBridgePrinterDriver
+from app.services.printer.base import (
+    PrinterCapabilities,
+    PrinterConfig,
+    PrinterDriver,
+    build_printer_auth_headers,
+)
 from app.services.printer.moonraker import MoonrakerClient, PrinterState, PrinterTelemetry
 
 logger = logging.getLogger(__name__)
-
-
-def build_printer_auth_headers(config: PrinterConfig) -> dict[str, str]:
-    """依機台設定決定使用 .env 全域憑證，或本機設定檔中的單機專屬憑證。"""
-    if config.use_global_auth:
-        return settings.cf_access_headers
-    headers: dict[str, str] = {}
-    if config.cf_access_client_id and config.cf_access_client_secret:
-        headers["CF-Access-Client-Id"] = config.cf_access_client_id
-        headers["CF-Access-Client-Secret"] = config.cf_access_client_secret
-    if config.api_key:
-        headers["X-Api-Key"] = config.api_key
-    return headers
 
 
 class MoonrakerPrinterDriver(PrinterDriver):
@@ -230,6 +223,8 @@ def build_printer_driver(config: PrinterConfig) -> PrinterDriver:
     driver_name = (config.driver or "moonraker").strip().lower()
     if driver_name == "moonraker":
         return MoonrakerPrinterDriver(config)
+    if driver_name == "bambu_bridge":
+        return BambuBridgePrinterDriver(config)
     if driver_name == "manual":
         return ManualArtifactDriver(config)
     raise ValueError(f"不支援的列印機驅動類型: {driver_name!r}")

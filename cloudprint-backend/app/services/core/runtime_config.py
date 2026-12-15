@@ -338,8 +338,11 @@ class RuntimeConfigStore:
                 merged["driver_options"] = old_opts
 
             cfg = PrinterConfig.from_dict(merged)
-            if cfg.driver == "moonraker" and not cfg.host:
-                raise ValueError("Moonraker / Klipper 機台必須填寫主機網址（例如 http://192.168.0.156:7125）")
+            if cfg.driver in ("moonraker", "bambu_bridge") and not cfg.host:
+                raise ValueError(
+                    "Moonraker / Bambu Bridge 機台必須填寫主機網址"
+                    "（例如 http://192.168.0.156:7125 或 https://bambu.example.com）"
+                )
 
             stored = cfg.to_storage_dict()
             if existing_idx is None:

@@ -94,6 +94,14 @@ class SliceEstimateResponse(BaseModel):
         default="standard",
         description="強度預設檔 (standard | durable | strong)",
     )
+    profile_id: str | None = Field(
+        default=None,
+        description="此次切片所使用的 3MF 設定檔 ID",
+    )
+    printer_id: str | None = Field(
+        default=None,
+        description="此次切片對應的列印機 ID",
+    )
 
 
 class SliceErrorResponse(BaseModel):

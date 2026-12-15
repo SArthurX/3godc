@@ -1,0 +1,401 @@
+"""
+bambu-bridge — Bambu Lab LAN Mode MQTT 遙測與控制客戶端
+
+連線協議：
+- MQTTS (TLS 8883, 自簽憑證 ssl.CERT_NONE)
+- 帳號：bblp / 密碼：BAMBU_ACCESS_CODE
+- 訂閱：device/{serial}/report
+- 發布：device/{serial}/request
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import ssl
+import threading
+import time
+from typing import Any
+
+import paho.mqtt.client as mqtt
+
+logger = logging.getLogger("bambu_bridge.mqtt")
+
+
+def map_gcode_state(raw_state: str, *, mc_percent: int = 0, stg_cur: int = 0) -> str:
+    """將 Bambu `gcode_state` 映射至 CloudPrint 統一列印機狀態機。"""
+    st = (raw_state or "").strip().upper()
+    if st == "RUNNING":
+        return "printing"
+    if st == "PAUSE":
+        return "paused"
+    if st == "FINISH":
+        return "complete"
+    if st == "FAILED":
+        return "error"
+    if st == "PREPARE":
+        if mc_percent > 0 or stg_cur > 0:
+            return "printing"
+        return "standby"
+    if st == "IDLE":
+        return "standby"
+    return "unknown"
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        return default
+
+
+class BambuMQTTClient:
+    """線程安全之 Bambu Lab LAN MQTT 客戶端，維護即時增量合併後的遙測狀態。"""
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        serial: str,
+        access_code: str,
+        port: int = 8883,
+    ) -> None:
+        self._host = host.strip()
+        self._serial = serial.strip()
+        self._access_code = access_code.strip()
+        self._port = int(port)
+
+        self._lock = threading.Lock()
+        self._seq = 1
+        self._connected = False
+        self._last_report_ts: float = 0.0
+        self._print_started_ts: float | None = None
+        self._last_mapped_state: str = "unknown"
+        self._last_error: str = ""
+        self._raw_print: dict[str, Any] = {}
+        self._client: mqtt.Client | None = None
+
+    @property
+    def report_topic(self) -> str:
+        return f"device/{self._serial}/report"
+
+    @property
+    def request_topic(self) -> str:
+        return f"device/{self._serial}/request"
+
+    @property
+    def is_connected(self) -> bool:
+        with self._lock:
+            return self._connected
+
+    def _next_seq(self) -> str:
+        with self._lock:
+            seq = self._seq
+            self._seq += 1
+            return str(seq)
+
+    def _build_client(self) -> mqtt.Client:
+        client_id = f"cloudprint-bridge-{self._serial[-6:] if self._serial else 'anon'}"
+        # 相容 paho-mqtt >= 2.0 (CallbackAPIVersion.VERSION2) 與舊版 fallback
+        if hasattr(mqtt, "CallbackAPIVersion"):
+            try:
+                client = mqtt.Client(
+                    callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+                    client_id=client_id,
+                    protocol=mqtt.MQTTv311,
+                )
+                client.on_connect = self._on_connect_v2
+                client.on_disconnect = self._on_disconnect_v2
+                client.on_message = self._on_message
+                return client
+            except Exception:
+                client = mqtt.Client(
+                    callback_api_version=mqtt.CallbackAPIVersion.VERSION1,
+                    client_id=client_id,
+                    protocol=mqtt.MQTTv311,
+                )
+                client.on_connect = self._on_connect_v1
+                client.on_disconnect = self._on_disconnect_v1
+                client.on_message = self._on_message
+                return client
+
+        client = mqtt.Client(client_id=client_id, protocol=mqtt.MQTTv311)
+        client.on_connect = self._on_connect_v1
+        client.on_disconnect = self._on_disconnect_v1
+        client.on_message = self._on_message
+        return client
+
+    def start(self) -> None:
+        if not (self._host and self._serial and self._access_code):
+            logger.warning("Bambu MQTT 未設定完整參數 (BAMBU_IP/BAMBU_SERIAL/BAMBU_ACCESS_CODE)，略過連線")
+            return
+
+        client = self._build_client()
+        client.username_pw_set("bblp", self._access_code)
+
+        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+        client.tls_set_context(ssl_ctx)
+        client.reconnect_delay_set(min_delay=2, max_delay=30)
+
+        self._client = client
+        try:
+            client.connect_async(self._host, self._port, keepalive=30)
+            client.loop_start()
+            logger.info("Bambu MQTT 背景連線已啟動 (%s:%d, serial=%s)", self._host, self._port, self._serial)
+        except Exception as exc:
+            with self._lock:
+                self._connected = False
+                self._last_error = f"MQTT 啟動失敗: {exc}"
+            logger.error("Bambu MQTT 啟動失敗: %s", exc)
+
+    def stop(self) -> None:
+        client = self._client
+        self._client = None
+        if client is not None:
+            try:
+                client.loop_stop()
+                client.disconnect()
+            except Exception:
+                pass
+        with self._lock:
+            self._connected = False
+
+    def _handle_connected(self, rc_ok: bool, rc_desc: Any) -> None:
+        if rc_ok:
+            with self._lock:
+                self._connected = True
+                self._last_error = ""
+            logger.info("已連線至 Bambu MQTT (%s:%d)", self._host, self._port)
+            if self._client is not None:
+                self._client.subscribe(self.report_topic, qos=0)
+            self.request_pushall()
+        else:
+            with self._lock:
+                self._connected = False
+                self._last_error = f"MQTT 連線遭拒 ({rc_desc})"
+            logger.warning("Bambu MQTT 連線失敗: %s", rc_desc)
+
+    def _on_connect_v2(self, client: Any, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
+        is_ok = getattr(reason_code, "is_failure", None) is False or str(reason_code) in ("0", "Success")
+        self._handle_connected(is_ok, reason_code)
+
+    def _on_connect_v1(self, client: Any, userdata: Any, flags: Any, rc: int) -> None:
+        self._handle_connected(rc == 0, rc)
+
+    def _on_disconnect_v2(
+        self, client: Any, userdata: Any, disconnect_flags: Any, reason_code: Any, properties: Any = None
+    ) -> None:
+        with self._lock:
+            self._connected = False
+        logger.warning("Bambu MQTT 已斷線 (reason=%s)，將自動重連", reason_code)
+
+    def _on_disconnect_v1(self, client: Any, userdata: Any, rc: int) -> None:
+        with self._lock:
+            self._connected = False
+        logger.warning("Bambu MQTT 已斷線 (rc=%s)，將自動重連", rc)
+
+    def _on_message(self, client: Any, userdata: Any, msg: Any) -> None:
+        try:
+            payload = json.loads(msg.payload.decode("utf-8", errors="replace"))
+        except Exception:
+            return
+        if not isinstance(payload, dict):
+            return
+        self.apply_report_payload(payload)
+
+    def apply_report_payload(self, payload: dict[str, Any]) -> None:
+        """合併來自 Bambu `device/{serial}/report` 的增量 JSON 負載。"""
+        print_block = payload.get("print")
+        if not isinstance(print_block, dict):
+            return
+        now = time.time()
+        with self._lock:
+            # 僅針對非空狀態更新進行欄位合併（保留未被本封包覆蓋的既數值）
+            for key, value in print_block.items():
+                if value is not None:
+                    self._raw_print[key] = value
+            self._last_report_ts = now
+
+            mc_pct = _safe_int(self._raw_print.get("mc_percent"), 0)
+            stg_cur = _safe_int(self._raw_print.get("stg_cur"), 0)
+            mapped = map_gcode_state(
+                str(self._raw_print.get("gcode_state") or ""),
+                mc_percent=mc_pct,
+                stg_cur=stg_cur,
+            )
+            if mapped == "printing" and self._last_mapped_state != "printing":
+                self._print_started_ts = now
+            elif mapped in ("standby", "complete", "error", "unknown"):
+                self._print_started_ts = None
+            self._last_mapped_state = mapped
+
+    def get_telemetry(self) -> dict[str, Any]:
+        """回傳標準化、線程安全的遙測字典。"""
+        with self._lock:
+            raw = dict(self._raw_print)
+            connected = self._connected
+            last_report_ts = self._last_report_ts
+            started_ts = self._print_started_ts
+            last_error = self._last_error
+
+        mc_percent = max(0, min(100, _safe_int(raw.get("mc_percent"), 0)))
+        stg_cur = _safe_int(raw.get("stg_cur"), 0)
+        raw_gcode_state = str(raw.get("gcode_state") or "")
+        state = map_gcode_state(raw_gcode_state, mc_percent=mc_percent, stg_cur=stg_cur)
+
+        nozzle_temper = round(_safe_float(raw.get("nozzle_temper"), 0.0), 1)
+        nozzle_target = round(_safe_float(raw.get("nozzle_target_temper"), 0.0), 1)
+        bed_temper = round(_safe_float(raw.get("bed_temper"), 0.0), 1)
+        bed_target = round(_safe_float(raw.get("bed_target_temper"), 0.0), 1)
+
+        remaining_min = max(0, _safe_int(raw.get("mc_remaining_time"), 0))
+        remaining_sec = remaining_min * 60
+
+        subtask_name = str(raw.get("subtask_name") or "").strip()
+        gcode_file = str(raw.get("gcode_file") or "").strip()
+        filename = subtask_name or gcode_file
+
+        layer_num = max(0, _safe_int(raw.get("layer_num"), 0))
+        total_layer_num = max(0, _safe_int(raw.get("total_layer_num"), 0))
+        print_error = _safe_int(raw.get("print_error"), 0)
+
+        print_duration_sec = 0
+        if started_ts is not None and state in ("printing", "paused"):
+            print_duration_sec = max(0, int(time.time() - started_ts))
+
+        error_message = last_error
+        if not error_message and print_error != 0:
+            error_message = f"Bambu print_error: 0x{print_error:08X}"
+
+        return {
+            "is_connected": connected,
+            "state": state,
+            "gcode_state": raw_gcode_state,
+            "nozzle_temp": nozzle_temper,
+            "nozzle_target": nozzle_target,
+            "nozzle_temper": nozzle_temper,
+            "nozzle_target_temper": nozzle_target,
+            "bed_temp": bed_temper,
+            "bed_target": bed_target,
+            "bed_temper": bed_temper,
+            "bed_target_temper": bed_target,
+            "progress": mc_percent,
+            "mc_percent": mc_percent,
+            "filename": filename,
+            "subtask_name": subtask_name,
+            "gcode_file": gcode_file,
+            "mc_remaining_time": remaining_min,
+            "remaining_time_sec": remaining_sec,
+            "print_duration_sec": print_duration_sec,
+            "layer_num": layer_num,
+            "total_layer_num": total_layer_num,
+            "print_error": print_error,
+            "error_message": error_message,
+            "last_report_ts": last_report_ts,
+        }
+
+    def _publish(self, payload: dict[str, Any]) -> bool:
+        client = self._client
+        if client is None or not self.is_connected:
+            logger.warning("Bambu MQTT 未連線，無法發送指令: %s", list(payload.keys()))
+            return False
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+        info = client.publish(self.request_topic, raw, qos=0)
+        ok = info.rc == mqtt.MQTT_ERR_SUCCESS
+        if not ok:
+            logger.error("Bambu MQTT 發布失敗 (rc=%s)", info.rc)
+        return ok
+
+    def request_pushall(self) -> bool:
+        """要求印表機立即回報完整狀態（連線初期或手動刷新用）。"""
+        return self._publish(
+            {
+                "pushing": {
+                    "sequence_id": self._next_seq(),
+                    "command": "pushall",
+                    "version": 1,
+                    "push_target": 1,
+                }
+            }
+        )
+
+    def start_print(
+        self,
+        remote_filename: str,
+        subtask_name: str,
+        *,
+        use_ams: bool = False,
+        bed_leveling: bool = True,
+        timelapse: bool = True,
+        md5: str = "",
+        plate_param: str = "Metadata/plate_1.gcode",
+    ) -> bool:
+        """發送 `project_file` 指令啟動 SD 卡上的 `.gcode.3mf` 列印任務。"""
+        clean_file = remote_filename.lstrip("/")
+        clean_subtask = (subtask_name or clean_file).strip()[:120]
+        payload = {
+            "print": {
+                "sequence_id": self._next_seq(),
+                "command": "project_file",
+                "param": plate_param,
+                "project_id": "0",
+                "profile_id": "0",
+                "task_id": "0",
+                "subtask_id": "0",
+                "subtask_name": clean_subtask,
+                "file": "",
+                "url": f"ftp:///{clean_file}",
+                "md5": (md5 or "").strip().lower(),
+                "timelapse": bool(timelapse),
+                "bed_type": "auto",
+                "bed_leveling": bool(bed_leveling),
+                "bed_levelling": bool(bed_leveling),
+                "flow_cali": False,
+                "vibration_cali": False,
+                "layer_inspect": False,
+                "use_ams": bool(use_ams),
+            }
+        }
+        return self._publish(payload)
+
+    def pause_print(self) -> bool:
+        return self._publish(
+            {
+                "print": {
+                    "sequence_id": self._next_seq(),
+                    "command": "pause",
+                    "param": "",
+                }
+            }
+        )
+
+    def resume_print(self) -> bool:
+        return self._publish(
+            {
+                "print": {
+                    "sequence_id": self._next_seq(),
+                    "command": "resume",
+                    "param": "",
+                }
+            }
+        )
+
+    def stop_print(self) -> bool:
+        return self._publish(
+            {
+                "print": {
+                    "sequence_id": self._next_seq(),
+                    "command": "stop",
+                    "param": "",
+                }
+            }
+        )

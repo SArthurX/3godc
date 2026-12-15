@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from app.services.printer.moonraker import PrinterTelemetry
 
 PRINTER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
-VALID_PRINTER_DRIVERS = ("moonraker", "manual")
+VALID_PRINTER_DRIVERS = ("moonraker", "bambu_bridge", "manual")
 VALID_ARTIFACT_FORMATS = ("gcode", "3mf")
 
 # 雲端 Metadata / 非法連線目標主機名稱黑名單（防 SSRF 探測 OCI/AWS/GCP Metadata）
@@ -180,6 +180,7 @@ class PrinterConfig:
     is_default: bool = False
     artifact_format: str = "gcode"
     max_colors: int = 1
+    material_label: str = ""
     profile_ids: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
 
@@ -240,6 +241,7 @@ class PrinterConfig:
             is_default=bool(raw.get("is_default", False)),
             artifact_format=artifact_format,
             max_colors=max_colors,
+            material_label=str(raw.get("material_label") or "").strip()[:80],
             profile_ids=_normalize_str_list(raw.get("profile_ids"), max_items=32, max_len=64, lower=False),
             tags=_normalize_str_list(raw.get("tags"), max_items=16, max_len=32, lower=True),
             host=host,
@@ -248,7 +250,7 @@ class PrinterConfig:
             webcam_snapshot_url=webcam_snapshot_url,
             camera_flip_vertical=bool(raw.get("camera_flip_vertical", True)),
             camera_mirror_horizontal=bool(raw.get("camera_mirror_horizontal", False)),
-            timelapse_enabled=bool(raw.get("timelapse_enabled", driver == "moonraker")),
+            timelapse_enabled=bool(raw.get("timelapse_enabled", driver in ("moonraker", "bambu_bridge"))),
             use_global_auth=bool(raw.get("use_global_auth", True)),
             api_key=str(raw.get("api_key") or "").strip()[:256],
             cf_access_client_id=str(raw.get("cf_access_client_id") or "").strip()[:256],
@@ -266,6 +268,7 @@ class PrinterConfig:
             "is_default": self.is_default,
             "artifact_format": self.artifact_format,
             "max_colors": self.max_colors,
+            "material_label": self.material_label,
             "profile_ids": list(self.profile_ids),
             "tags": list(self.tags),
             "host": self.host,
@@ -298,6 +301,7 @@ class PrinterConfig:
             "is_default": self.is_default,
             "artifact_format": self.artifact_format,
             "max_colors": self.max_colors,
+            "material_label": self.material_label,
             "profile_ids": list(self.profile_ids),
             "tags": list(self.tags),
             "host": self.host,
@@ -325,6 +329,7 @@ class PrinterConfig:
             "driver": self.driver,
             "artifact_format": self.artifact_format,
             "max_colors": self.max_colors,
+            "material_label": self.material_label,
             "is_default": self.is_default,
         }
         if capabilities is not None:
@@ -416,4 +421,20 @@ class PrinterDriver(ABC):
     async def close(self) -> None:
         """釋放連線池資源。"""
         return None
+
+
+def build_printer_auth_headers(config: PrinterConfig) -> dict[str, str]:
+    """依機台設定決定使用 .env 全域憑證，或本機設定檔中的單機專屬憑證。"""
+    from app.config import settings
+
+    if config.use_global_auth:
+        return settings.cf_access_headers
+    headers: dict[str, str] = {}
+    if config.cf_access_client_id and config.cf_access_client_secret:
+        headers["CF-Access-Client-Id"] = config.cf_access_client_id
+        headers["CF-Access-Client-Secret"] = config.cf_access_client_secret
+    if config.api_key:
+        headers["X-Api-Key"] = config.api_key
+    return headers
+
 

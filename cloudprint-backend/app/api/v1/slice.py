@@ -23,6 +23,7 @@ from app.config import settings
 from app.schemas.slice import SliceEstimateResponse, SliceErrorResponse
 from app.services.core.admin_auth import require_admin
 from app.services.core.runtime_config import runtime_config
+from app.services.printer.registry import printer_registry
 from app.services.slicing.stl_utils import StlParseError, scale_stl, stl_dimensions
 from app.services.slicing.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
 from app.services.slicing.slicer import (
@@ -93,6 +94,80 @@ def _oversize_error(
     )
 
 
+def _resolve_target_profile(
+    printer_id: str | None,
+    profile_id: str | None,
+):
+    """安全解析本次切片請求對應之 3MF 設定檔與列印機 ID（僅允許啟用機台已綁定或目前預設設定檔）。"""
+    clean_printer_id = (printer_id or "").strip().lower() or None
+    clean_profile_id = (profile_id or "").strip() or None
+
+    if clean_printer_id:
+        drv = printer_registry.get(clean_printer_id)
+        if not drv:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "error": "PRINTER_NOT_FOUND",
+                    "detail": f"找不到指定的列印機: {clean_printer_id}",
+                },
+            )
+        if not drv.config.enabled:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error": "PRINTER_DISABLED",
+                    "detail": f"列印機「{drv.name}」目前已停用，無法進行切片試算。",
+                },
+            )
+
+        if clean_profile_id:
+            active_id = profile_manager.get_active_profile_id()
+            allowed = (
+                clean_profile_id in drv.config.profile_ids
+                or (not drv.config.profile_ids and clean_profile_id == active_id)
+            )
+            if not allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "error": "PROFILE_NOT_ALLOWED",
+                        "detail": f"設定檔 '{clean_profile_id}' 未綁定至列印機「{drv.name}」。",
+                    },
+                )
+            return load_3mf_profile(clean_profile_id), drv.printer_id
+
+        for cand_pid in drv.config.profile_ids:
+            try:
+                return load_3mf_profile(cand_pid), drv.printer_id
+            except SlicerProfileError:
+                continue
+        return load_3mf_profile(None), drv.printer_id
+
+    if clean_profile_id:
+        active_id = profile_manager.get_active_profile_id()
+        enabled_printers = printer_registry.list_printers()
+        matched_printer = next(
+            (d for d in enabled_printers if clean_profile_id in d.config.profile_ids),
+            None,
+        )
+        if clean_profile_id != active_id and matched_printer is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error": "PROFILE_NOT_ALLOWED",
+                    "detail": f"設定檔 '{clean_profile_id}' 未啟用或未綁定至任何可用列印機。",
+                },
+            )
+        prof = load_3mf_profile(clean_profile_id)
+        resolved_pid = matched_printer.printer_id if matched_printer else (printer_registry.get_default_id() or None)
+        return prof, resolved_pid
+
+    prof = load_3mf_profile(None)
+    resolved_pid = printer_registry.resolve_printer_id_for_new_order(profile_id=prof.profile_id) or None
+    return prof, resolved_pid
+
+
 @router.post(
     "/slice-estimate",
     response_model=SliceEstimateResponse,
@@ -112,6 +187,8 @@ async def slice_estimate(
     scale: float = Form(100, ge=1, le=1000, description="等比例縮放百分比"),
     orientation: str = Form("original", description="擺放策略: original | ground_largest | algorithm_best"),
     strength: str = Form("standard", description="強度預設檔: standard | durable | strong"),
+    printer_id: str | None = Form(None, description="目標列印機 ID（選填，多機台模式下指定）"),
+    profile_id: str | None = Form(None, description="目標 3MF 設定檔 ID（選填，須為啟用機台已綁定或預設設定檔）"),
 ):
     """上傳一或多個 STL/3MF 檔案，執行 OrcaSlicer 自動排盤切片試算。"""
     # ── 0. 檢查單 IP 切片速率限制與 Content-Length 標頭 ──
@@ -210,9 +287,9 @@ async def slice_estimate(
                 },
             )
 
-    # ── 2.2 嚴格取得當前啟用的 3MF 設定檔（不接受客戶端指定其他機型設定檔）────
+    # ── 2.2 嚴格解析目標 3MF 設定檔（僅允許啟用機台綁定或目前預設設定檔）────
     try:
-        profile = load_3mf_profile(None)
+        profile, resolved_printer_id = _resolve_target_profile(printer_id, profile_id)
     except SlicerProfileError as e:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -422,6 +499,8 @@ async def slice_estimate(
         gcode_filename=gcode_filename,
         orientation=orientation,
         strength=strength,
+        profile_id=profile.profile_id,
+        printer_id=resolved_printer_id,
     )
 
 

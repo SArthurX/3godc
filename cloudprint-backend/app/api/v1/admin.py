@@ -94,11 +94,12 @@ class AdminAssignPrinterRequest(BaseModel):
 class AdminPrinterPayload(BaseModel):
     id: str | None = Field(default=None, min_length=2, max_length=32, description="機台唯一代號（小寫英數/底線/連字號）")
     name: str = Field(..., min_length=1, max_length=80, description="顯示名稱")
-    driver: str = Field(default="moonraker", description="驅動類型：moonraker 或 manual")
+    driver: str = Field(default="moonraker", description="驅動類型：moonraker、bambu_bridge 或 manual")
     enabled: bool = True
     is_default: bool = False
     artifact_format: str = Field(default="", description="檔案格式：gcode 或 3mf（留空自動依驅動決定）")
     max_colors: int = Field(default=1, ge=1, le=16)
+    material_label: str | None = Field(default=None, max_length=80, description="前台顯示之自訂耗材名稱（選填）")
     profile_ids: list[str] = Field(default_factory=list, description="綁定之 .3mf 切片設定檔 ID 清單")
     tags: list[str] = Field(default_factory=list, description="機台標籤（例：klipper, bambu_ams）")
     host: str = Field(default="", max_length=512, description="列印機連線位址（如 http://192.168.0.156:7125）")
@@ -870,8 +871,8 @@ async def admin_test_printer_draft(
 
     try:
         cfg = PrinterConfig.from_dict(raw)
-        if cfg.driver == "moonraker" and not cfg.host:
-            raise ValueError("Moonraker 機台必須填寫主機網址（host）才能測試連線")
+        if cfg.driver in ("moonraker", "bambu_bridge") and not cfg.host:
+            raise ValueError("Moonraker / Bambu Bridge 機台必須填寫主機網址（host）才能測試連線")
         ephemeral_drv = build_printer_driver(cfg)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

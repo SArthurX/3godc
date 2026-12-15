@@ -12,6 +12,7 @@ from app.api.v1.admin import router as admin_router
 from app.api.v1.partner import router as partner_router
 from app.commerce.router import router as commerce_router
 from app.services.core.runtime_config import runtime_config
+from app.services.printer.registry import printer_registry
 from app.services.slicing.slicer import SlicerProfileError, load_3mf_profile, profile_manager
 
 router = APIRouter(prefix="/api/v1")
@@ -32,6 +33,7 @@ async def get_public_site_config():
         "config_hash": None,
         "machine_name": site["printer_display_name"],
         "process_name": "",
+        "material_display_name": site["material_display_name"],
         "filament_name": site["material_display_name"],
         "filament_type": "",
         "filament_color": "",
@@ -43,14 +45,17 @@ async def get_public_site_config():
         "bed_target": None,
         "build_volume": None,
     }
+    default_prof = None
     try:
         prof = load_3mf_profile(active_id)
+        default_prof = prof
         slicer_info.update({
             "configured": True,
             "active_profile_id": prof.profile_id,
             "config_hash": prof.config_hash,
             "machine_name": site["printer_display_name"] or prof.machine_name,
             "process_name": prof.process_name,
+            "material_display_name": site["material_display_name"],
             "filament_name": site["material_display_name"] or prof.filament_name,
             "filament_type": prof.filament_type,
             "filament_color": prof.filament_color,
@@ -68,6 +73,50 @@ async def get_public_site_config():
         })
     except SlicerProfileError:
         pass
+
+    enabled_printers = printer_registry.list_printers()
+    public_printers: list[dict] = []
+    for drv in enabled_printers:
+        resolved_prof = None
+        for cand_pid in drv.config.profile_ids:
+            try:
+                resolved_prof = load_3mf_profile(cand_pid)
+                break
+            except SlicerProfileError:
+                continue
+        if resolved_prof is None:
+            resolved_prof = default_prof
+
+        mat_label = (drv.config.material_label or "").strip()
+        if not mat_label and len(enabled_printers) == 1:
+            mat_label = site["material_display_name"]
+
+        public_printers.append({
+            "id": drv.printer_id,
+            "name": drv.name,
+            "driver": drv.driver_type,
+            "is_default": drv.config.is_default,
+            "profile_id": resolved_prof.profile_id if resolved_prof else None,
+            "config_hash": resolved_prof.config_hash if resolved_prof else None,
+            "material_label": mat_label,
+            "filament_type": resolved_prof.filament_type if resolved_prof else "",
+            "filament_name": resolved_prof.filament_name if resolved_prof else "",
+            "filament_color": resolved_prof.filament_color if resolved_prof else "",
+            "layer_height": resolved_prof.layer_height if resolved_prof else None,
+            "infill_density": resolved_prof.infill_density if resolved_prof else "",
+            "nozzle_diameter": resolved_prof.nozzle_diameter if resolved_prof else None,
+            "nozzle_target": resolved_prof.nozzle_target if resolved_prof else None,
+            "bed_target": resolved_prof.bed_target if resolved_prof else None,
+            "build_volume": (
+                {
+                    "x": resolved_prof.build_volume[0],
+                    "y": resolved_prof.build_volume[1],
+                    "z": resolved_prof.build_volume[2],
+                }
+                if resolved_prof
+                else None
+            ),
+        })
 
     return {
         "email": site["contact_email"],
@@ -87,6 +136,7 @@ async def get_public_site_config():
             "ecpay_payment_methods": commerce["ecpay_payment_methods"],
         },
         "slicer": slicer_info,
+        "printers": public_printers,
         "operations": {
             "max_upload_size_mb": ops["max_upload_size_mb"],
             "slice_timeout_sec": ops["slice_timeout_sec"],
