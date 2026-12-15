@@ -1,4 +1,0 @@
-fastapi>=0.115.0,<1.0.0
-uvicorn>=0.32.0,<1.0.0
-python-multipart>=0.0.12
-paho-mqtt>=2.1.0,<3.0.0

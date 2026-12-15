@@ -1,0 +1,16 @@
+[Unit]
+Description=CloudPrint Bambu Lab LAN Bridge (uv)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rpi
+WorkingDirectory=/home/rpi/3godc/bambu-bridge
+ExecStart=/home/rpi/.local/bin/uv run --frozen --no-dev uvicorn main:app --host 127.0.0.1 --port 8090 --workers 1
+Restart=always
+RestartSec=5
+MemoryMax=96M
+
+[Install]
+WantedBy=multi-user.target

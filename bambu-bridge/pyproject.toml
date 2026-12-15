@@ -1,0 +1,15 @@
+[project]
+name = "bambu-bridge"
+version = "0.1.0"
+description = "Lightweight Bambu Lab LAN-only home gateway for CloudPrint"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "paho-mqtt>=2.1.0,<3.0.0",
+    "python-multipart>=0.0.12",
+    "uvicorn>=0.32.0,<1.0.0",
+]
+
+[tool.uv]
+package = false
