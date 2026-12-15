@@ -10,7 +10,12 @@ function normalizeFilesInput(fileOrFiles) {
 function normalizeSliceExtra(extra = {}) {
   const printerId = String(extra?.printerId ?? extra?.printer_id ?? '').trim()
   const profileId = String(extra?.profileId ?? extra?.profile_id ?? '').trim()
-  return { printerId, profileId }
+  const rawSlot = extra?.filamentSlot ?? extra?.filament_slot
+  const filamentSlot =
+    rawSlot !== null && rawSlot !== undefined && rawSlot !== '' && Number.isInteger(Number(rawSlot))
+      ? Number(rawSlot)
+      : null
+  return { printerId, profileId, filamentSlot }
 }
 
 /**
@@ -29,7 +34,7 @@ export function getSliceCacheKey(
     .map((f) => `${f.name}_${f.size}_${f.lastModified || ''}`)
     .sort()
     .join('|')
-  const { printerId, profileId } = normalizeSliceExtra(extra)
+  const { printerId, profileId, filamentSlot } = normalizeSliceExtra(extra)
   const matchedPrinter = printerId
     ? availablePrinters.find((p) => p.id === printerId)
     : profileId
@@ -38,7 +43,8 @@ export function getSliceCacheKey(
   const effectiveProfileId = profileId || matchedPrinter?.profileId || slicerConfig.activeProfileId || 'def'
   const effectiveConfigHash = matchedPrinter?.configHash || slicerConfig.configHash || 'h'
   const printerTag = printerId || 'default_printer'
-  const cfgTag = `${printerTag}_${effectiveProfileId}_${effectiveConfigHash}_${pricingInfo.pricePerGram}_${pricingInfo.pricePerHour}_${pricingInfo.minPrintFee}_${pricingInfo.cvsShippingFee}_${pricingInfo.freeShippingThreshold}`
+  const slotTag = filamentSlot !== null ? `s${filamentSlot}` : 'sdef'
+  const cfgTag = `${printerTag}_${effectiveProfileId}_${slotTag}_${effectiveConfigHash}_${pricingInfo.pricePerGram}_${pricingInfo.pricePerHour}_${pricingInfo.minPrintFee}_${pricingInfo.cvsShippingFee}_${pricingInfo.freeShippingThreshold}`
   return `${fileTags}_${Math.round(scale)}_${orientation}_${strength || 'standard'}_${cfgTag}`
 }
 
@@ -109,8 +115,12 @@ export function useSliceEstimate() {
     }
 
     const effectiveStrength = strength || 'standard'
-    const { printerId, profileId } = normalizeSliceExtra(extra)
-    const key = getSliceCacheKey(files, scale, orientation, effectiveStrength, { printerId, profileId })
+    const { printerId, profileId, filamentSlot } = normalizeSliceExtra(extra)
+    const key = getSliceCacheKey(files, scale, orientation, effectiveStrength, {
+      printerId,
+      profileId,
+      filamentSlot,
+    })
 
     // 1. 命中快取：直接秒回，中止先前可能正在發送的請求
     if (key && estimateCache.has(key)) {
@@ -151,6 +161,9 @@ export function useSliceEstimate() {
       }
       if (profileId) {
         formData.append('profile_id', profileId)
+      }
+      if (filamentSlot !== null) {
+        formData.append('filament_slot', String(filamentSlot))
       }
 
       const response = await fetch('/api/v1/slice-estimate', {

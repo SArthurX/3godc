@@ -189,6 +189,7 @@ async def slice_estimate(
     strength: str = Form("standard", description="強度預設檔: standard | durable | strong"),
     printer_id: str | None = Form(None, description="目標列印機 ID（選填，多機台模式下指定）"),
     profile_id: str | None = Form(None, description="目標 3MF 設定檔 ID（選填，須為啟用機台已綁定或預設設定檔）"),
+    filament_slot: int | None = Form(None, ge=0, le=15, description="多槽 3MF 指定使用的單色耗材槽位 (0-based)"),
 ):
     """上傳一或多個 STL/3MF 檔案，執行 OrcaSlicer 自動排盤切片試算。"""
     # ── 0. 檢查單 IP 切片速率限制與 Content-Length 標頭 ──
@@ -290,6 +291,8 @@ async def slice_estimate(
     # ── 2.2 嚴格解析目標 3MF 設定檔（僅允許啟用機台綁定或目前預設設定檔）────
     try:
         profile, resolved_printer_id = _resolve_target_profile(printer_id, profile_id)
+        if filament_slot is not None:
+            profile.get_slot(filament_slot)
     except SlicerProfileError as e:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -353,8 +356,9 @@ async def slice_estimate(
 
     config_hash = profile.config_hash
     strength_suffix = "" if strength == "standard" else f"_{strength}"
+    slot_suffix = "" if filament_slot is None else f"_s{filament_slot}"
     job_id = hashlib.sha256(
-        f"{content_hash}_{round(scale, 2)}_{orientation}{strength_suffix}_{config_hash}".encode()
+        f"{content_hash}_{round(scale, 2)}_{orientation}{strength_suffix}{slot_suffix}_{config_hash}".encode()
     ).hexdigest()[:12]
 
     upload_dir = settings.upload_path
@@ -403,6 +407,7 @@ async def slice_estimate(
             profile_id=profile.profile_id,
             job_id=job_id,
             strength=strength,
+            filament_slot=filament_slot,
         )
     except SlicerProfileError as e:
         for p in stl_paths:
@@ -501,6 +506,7 @@ async def slice_estimate(
         strength=strength,
         profile_id=profile.profile_id,
         printer_id=resolved_printer_id,
+        filament_slot=filament_slot,
     )
 
 

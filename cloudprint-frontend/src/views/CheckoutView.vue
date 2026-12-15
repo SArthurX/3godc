@@ -257,6 +257,14 @@ async function handleFormSubmit(formData) {
         gcode_filename: gcodeFile,
         printer_id: pricingData.value?.printer_id || null,
         profile_id: pricingData.value?.profile_id || null,
+        filament_slot:
+          pricingData.value?.filament_slot !== undefined ? pricingData.value.filament_slot : null,
+        ams_slot:
+          pricingData.value?.ams_slot !== undefined
+            ? pricingData.value.ams_slot
+            : pricingData.value?.filament_slot !== undefined
+              ? pricingData.value.filament_slot
+              : null,
         shipping_method: 'cvs',
         customer_name: formData.name,
         customer_phone: formData.phone,

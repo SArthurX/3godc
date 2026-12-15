@@ -72,6 +72,8 @@ const form = reactive({
   bambu_access_code: '',
   bambu_use_ams: true,
   bambu_ams_slot: 0,
+  slot_labels: {},
+  slot_hidden: {},
   clear_driver_secret: false,
 })
 
@@ -112,6 +114,8 @@ function resetFormForCreate(preset = 'moonraker') {
     bambu_access_code: '',
     bambu_use_ams: isBambuBridge,
     bambu_ams_slot: 0,
+    slot_labels: {},
+    slot_hidden: {},
     clear_driver_secret: false,
   })
   editorOpen.value = true
@@ -124,6 +128,14 @@ function openEdit(printer) {
   emit('clear-test-result')
 
   const opts = printer.driver_options || {}
+  const slotLabels = {}
+  const slotHidden = {}
+  for (const [k, v] of Object.entries(opts)) {
+    const mLabel = /^slot_label_(\d+)$/.exec(k)
+    if (mLabel) slotLabels[mLabel[1]] = String(v || '')
+    const mHidden = /^slot_hidden_(\d+)$/.exec(k)
+    if (mHidden) slotHidden[mHidden[1]] = ['1', 'true', 'yes', 'on'].includes(String(v || '').toLowerCase())
+  }
   Object.assign(form, {
     id: printer.id || '',
     name: printer.name || '',
@@ -156,6 +168,8 @@ function openEdit(printer) {
         ? ['1', 'true', 'yes', 'on'].includes(String(opts.use_ams).toLowerCase())
         : Number(printer.max_colors || 1) > 1,
     bambu_ams_slot: Math.max(0, Math.min(15, Number.parseInt(String(opts.ams_slot ?? '0'), 10) || 0)),
+    slot_labels: slotLabels,
+    slot_hidden: slotHidden,
     clear_driver_secret: false,
   })
   editorOpen.value = true
@@ -236,6 +250,13 @@ function buildPayload() {
     if (form.bambu_access_code.trim()) driverOptions.access_code = form.bambu_access_code.trim()
     driverOptions.use_ams = form.bambu_use_ams ? 'true' : 'false'
     driverOptions.ams_slot = String(Math.max(0, Math.min(15, Number(form.bambu_ams_slot) || 0)))
+    for (const [idx, val] of Object.entries(form.slot_labels || {})) {
+      const clean = String(val || '').trim()
+      if (clean) driverOptions[`slot_label_${idx}`] = clean
+    }
+    for (const [idx, hidden] of Object.entries(form.slot_hidden || {})) {
+      if (hidden) driverOptions[`slot_hidden_${idx}`] = 'true'
+    }
     payload.driver_options = driverOptions
   }
 
@@ -362,6 +383,13 @@ const editorAmsTrays = computed(() => {
   if (Array.isArray(testTrays) && testTrays.length > 0) return testTrays
   const origTrays = editingOriginal.value?.telemetry?.ams_trays
   return buildFallbackAmsTrays(origTrays)
+})
+
+const boundProfileSlots = computed(() => {
+  const firstBoundId = form.profile_ids?.[0]
+  if (!firstBoundId) return []
+  const matched = props.profiles.find((p) => p.profile_id === firstBoundId)
+  return Array.isArray(matched?.filament_slots) ? matched.filament_slots : []
 })
 
 function quickSelectAmsSlot(printer, slot, useAms = true) {
@@ -716,6 +744,52 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
                   <span v-if="tray.remain !== null && tray.remain !== undefined">{{ tray.remain }}%</span>
                 </div>
               </button>
+            </div>
+          </div>
+
+          <!-- 多槽 3MF 前台線材顯示名稱與可見性（當綁定的 .3mf 含 2 槽以上時顯示） -->
+          <div
+            v-if="boundProfileSlots.length > 1"
+            class="pt-2 border-t border-sage/25 space-y-2"
+          >
+            <div>
+              <p class="font-medium text-charcoal">多槽 .3mf 前台線材顯示設定（自動對應 AMS 槽位與專屬溫度）</p>
+              <p class="text-[11px] text-warm-gray mt-0.5">
+                顧客選擇下列任一材質／顏色時，系統會以該槽專屬溫度與密度切片，並於開印時自動指定對應 AMS 槽位進料。
+              </p>
+            </div>
+            <div class="space-y-1.5">
+              <div
+                v-for="s in boundProfileSlots"
+                :key="'slot-cfg-' + s.slot"
+                class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-lg border border-clay/70 bg-cream/80 px-3 py-2"
+              >
+                <div class="sm:col-span-5 flex items-center gap-2 min-w-0">
+                  <span
+                    class="w-3.5 h-3.5 rounded-full border border-charcoal/20 shrink-0"
+                    :style="{ backgroundColor: s.filament_color || '#d4ccc2' }"
+                  ></span>
+                  <div class="min-w-0">
+                    <p class="text-[11px] font-medium text-charcoal truncate">
+                      <span class="font-mono">{{ s.label }}</span> · {{ s.filament_type }}（{{ s.nozzle_target }}°C / {{ s.bed_target }}°C）
+                    </p>
+                    <p class="text-[10px] text-warm-gray truncate">{{ s.filament_name }}</p>
+                  </div>
+                </div>
+                <div class="sm:col-span-5">
+                  <input
+                    v-model="form.slot_labels[String(s.slot)]"
+                    type="text"
+                    maxlength="80"
+                    :placeholder="`對外顯示名（留空顯示 ${s.filament_name.replace(/\s*@.*$/, '')}）`"
+                    class="w-full border border-clay rounded px-2.5 py-1.5 bg-linen text-xs text-charcoal"
+                  />
+                </div>
+                <label class="sm:col-span-2 inline-flex items-center gap-1.5 text-[11px] text-warm-gray cursor-pointer justify-end">
+                  <input v-model="form.slot_hidden[String(s.slot)]" type="checkbox" class="accent-rose" />
+                  <span>前台隱藏</span>
+                </label>
+              </div>
             </div>
           </div>
 

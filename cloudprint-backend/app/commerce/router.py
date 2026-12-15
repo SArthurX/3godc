@@ -211,6 +211,8 @@ class UnifiedCheckoutRequest(BaseModel):
     coupon_code: str | None = Field(default=None, max_length=32)
     printer_id: str | None = Field(default=None, max_length=64)
     profile_id: str | None = Field(default=None, max_length=64)
+    filament_slot: int | None = Field(default=None, ge=0, le=15)
+    ams_slot: int | None = Field(default=None, ge=0, le=15)
 
 
 @router.get("/config", summary="查詢當前啟用的金流與物流設定")
@@ -380,6 +382,8 @@ async def create_checkout(req: UnifiedCheckoutRequest):
 
     active_profile_id = None
     active_config_hash = None
+    resolved_slot = req.ams_slot if req.ams_slot is not None else req.filament_slot
+    resolved_slot_meta: dict | None = None
     try:
         try:
             active_prof = load_3mf_profile(target_profile_id)
@@ -387,10 +391,15 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             active_prof = load_3mf_profile(None)
         active_profile_id = active_prof.profile_id
         active_config_hash = active_prof.config_hash
+        if resolved_slot is not None:
+            try:
+                resolved_slot_meta = active_prof.get_slot(resolved_slot)
+            except SlicerProfileError:
+                resolved_slot = None
         if nozzle_target is None:
-            nozzle_target = active_prof.nozzle_target
+            nozzle_target = resolved_slot_meta["nozzle_target"] if resolved_slot_meta else active_prof.nozzle_target
         if bed_target is None:
-            bed_target = active_prof.bed_target
+            bed_target = resolved_slot_meta["bed_target"] if resolved_slot_meta else active_prof.bed_target
     except SlicerProfileError:
         pass
 
@@ -400,6 +409,16 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         resolved_pid = printer_registry.resolve_printer_id_for_new_order(
             profile_id=active_profile_id or "",
         )
+
+    slot_display_name = ""
+    if resolved_slot is not None:
+        assigned_drv = preferred_driver or printer_registry.get(resolved_pid)
+        if assigned_drv is not None:
+            slot_display_name = str(
+                (assigned_drv.config.driver_options or {}).get(f"slot_label_{resolved_slot}", "")
+            ).strip()
+        if not slot_display_name and resolved_slot_meta:
+            slot_display_name = str(resolved_slot_meta.get("filament_type") or "")
 
     order_record = {
         "id": order_id,
@@ -417,6 +436,18 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         "profile_id": active_profile_id,
         "config_hash": active_config_hash,
         "printer_id": resolved_pid,
+        **(
+            {
+                "filament_slot": resolved_slot,
+                "ams_slot": resolved_slot,
+                "filament_slot_label": (resolved_slot_meta or {}).get("label") or f"A{resolved_slot + 1}",
+                "filament_type": (resolved_slot_meta or {}).get("filament_type") or "",
+                "filament_color": (resolved_slot_meta or {}).get("filament_color") or "",
+                "filament_display_name": slot_display_name,
+            }
+            if resolved_slot is not None
+            else {}
+        ),
         "created_at": now.isoformat(),
         "customer": {
             "name": req.customer_name or "工藝訪客",

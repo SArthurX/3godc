@@ -9,7 +9,7 @@ CloudPrint Backend — 3MF 切片設定檔解析與管理 (ProfileManager)
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import io
 import json
@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from typing import Any
 import zipfile
 
 from app.config import settings
@@ -27,10 +28,49 @@ from app.services.core.runtime_config import runtime_config
 logger = logging.getLogger(__name__)
 
 _PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_COORD_PAIR_RE = re.compile(r"^\s*-?\d+(?:\.\d+)?x-?\d+(?:\.\d+)?\s*$", re.IGNORECASE)
 MAX_PROFILE_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_PROFILE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 MAX_PROJECT_CONFIG_BYTES = 2 * 1024 * 1024
 MAX_ZIP_ENTRIES = 500
+
+# 絕不可隨多槽位拆解縮減的機台／幾何／矩陣陣列鍵名
+_NON_FILAMENT_LIST_KEYS = frozenset({
+    "printable_area",
+    "head_wrap_detect_zone",
+    "bed_exclude_area",
+    "extruder_printable_area",
+    "wrapping_exclude_area",
+    "start_end_points",
+    "flush_volumes_matrix",
+    "flush_volumes_vector",
+    "wiping_volumes_extruders",
+    "different_settings_to_system",
+    "inherits_group",
+    "upward_compatible_machine",
+    "print_compatible_printers",
+    "small_area_infill_flow_compensation_model",
+    "filament_dev_ams_drying_ams_limitations",
+    "filament_dev_ams_drying_temperature",
+    "filament_dev_ams_drying_time",
+    "filament_dev_value_count",
+})
+_NON_FILAMENT_LIST_PREFIXES = (
+    "machine_",
+    "extruder_",
+    "bed_exclude",
+    "printable_",
+    "head_wrap_",
+    "wipe_tower_",
+    "wiping_",
+    "flush_",
+    "imex_",
+    "parallel_printheads_",
+    "overhang_1_",
+    "overhang_2_",
+    "overhang_3_",
+    "overhang_4_",
+)
 
 
 class SlicerError(Exception):
@@ -69,8 +109,31 @@ class ThreeMFProfile:
     bed_target: float
     build_volume: tuple[float, float, float]
     cli_settings_json: bytes
+    filament_slots: list[dict[str, Any]] = field(default_factory=list)
     source: str = "uploaded"
     deletable: bool = True
+
+    def get_slot(self, slot: int | None = None) -> dict[str, Any]:
+        """取得指定槽位（0-based）的耗材規格；未指定時回傳第 0 槽。"""
+        if not self.filament_slots:
+            return {
+                "slot": 0,
+                "label": "A1",
+                "filament_name": self.filament_name,
+                "filament_type": self.filament_type,
+                "filament_color": self.filament_color,
+                "filament_vendor": self.filament_vendor,
+                "filament_density": self.filament_density,
+                "nozzle_target": self.nozzle_target,
+                "bed_target": self.bed_target,
+            }
+        idx = 0 if slot is None else int(slot)
+        if idx < 0 or idx >= len(self.filament_slots):
+            raise SlicerProfileError(
+                f"無效的耗材槽位編號 {idx}（設定檔 '{self.profile_id}.3mf' 共有 {len(self.filament_slots)} 槽）",
+                code="INVALID_FILAMENT_SLOT",
+            )
+        return self.filament_slots[idx]
 
     def to_dict(self, active_id: str | None = None) -> dict:
         return {
@@ -93,6 +156,7 @@ class ThreeMFProfile:
             "curr_bed_type": self.curr_bed_type,
             "nozzle_target": self.nozzle_target,
             "bed_target": self.bed_target,
+            "filament_slots": list(self.filament_slots),
             "build_volume": {
                 "x": self.build_volume[0],
                 "y": self.build_volume[1],
@@ -111,6 +175,172 @@ def _first_str(val: object) -> str:
     if val is not None:
         return str(val).strip()
     return ""
+
+
+def _at_str(val: object, idx: int, fallback: str = "") -> str:
+    if isinstance(val, list):
+        if 0 <= idx < len(val):
+            s = str(val[idx] or "").strip()
+            if s:
+                return s
+        return _first_str(val) or fallback
+    if val is not None:
+        s = str(val).strip()
+        if s:
+            return s
+    return fallback
+
+
+def _at_float(val: object, idx: int, *, min_val: float, max_val: float, fallback: float) -> float:
+    raw: object = None
+    if isinstance(val, list):
+        if 0 <= idx < len(val):
+            raw = val[idx]
+        elif val:
+            raw = val[0]
+    else:
+        raw = val
+    if raw is None or raw == "":
+        return fallback
+    try:
+        num = float(raw)  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        return fallback
+    if not math.isfinite(num) or num < min_val or num > max_val:
+        return fallback
+    return num
+
+
+def _bed_temp_keys_for_plate(curr_bed_type: str) -> tuple[str, ...]:
+    low = (curr_bed_type or "").strip().lower()
+    if "textured" in low and "cool" in low:
+        return ("textured_cool_plate_temp_initial_layer", "textured_cool_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    if "textured" in low:
+        return ("textured_plate_temp_initial_layer", "textured_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    if "supertack" in low:
+        return ("supertack_plate_temp_initial_layer", "supertack_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    if "cool" in low:
+        return ("cool_plate_temp_initial_layer", "cool_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    if "engineering" in low:
+        return ("eng_plate_temp_initial_layer", "eng_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    return ("hot_plate_temp_initial_layer", "hot_plate_temp")
+
+
+def _resolve_bed_temp_at(proj: dict, curr_bed_type: str, idx: int, fallback: float) -> float:
+    for key in _bed_temp_keys_for_plate(curr_bed_type):
+        val = proj.get(key)
+        if val is None:
+            continue
+        parsed = _at_float(val, idx, min_val=0.0, max_val=160.0, fallback=-1.0)
+        if parsed > 0.0:
+            return parsed
+    return fallback
+
+
+def _extract_filament_slots(
+    proj: dict,
+    *,
+    curr_bed_type: str,
+    default_name: str,
+    default_type: str,
+    default_color: str,
+    default_vendor: str,
+    default_density: float,
+    default_nozzle: float,
+    default_bed: float,
+) -> list[dict[str, Any]]:
+    raw_names = proj.get("filament_settings_id")
+    raw_types = proj.get("filament_type")
+    slot_count = max(
+        len(raw_names) if isinstance(raw_names, list) else 1,
+        len(raw_types) if isinstance(raw_types, list) else 1,
+        1,
+    )
+    slot_count = min(slot_count, 16)
+
+    slots: list[dict[str, Any]] = []
+    for idx in range(slot_count):
+        unit_char = chr(65 + (idx // 4))
+        label = f"{unit_char}{(idx % 4) + 1}"
+        nozzle_t = _at_float(
+            proj.get("nozzle_temperature_initial_layer"),
+            idx,
+            min_val=0.0,
+            max_val=450.0,
+            fallback=_at_float(
+                proj.get("nozzle_temperature"),
+                idx,
+                min_val=0.0,
+                max_val=450.0,
+                fallback=default_nozzle,
+            ),
+        )
+        bed_t = _resolve_bed_temp_at(proj, curr_bed_type, idx, default_bed)
+        slots.append(
+            {
+                "slot": idx,
+                "label": label,
+                "filament_name": _at_str(raw_names, idx, default_name),
+                "filament_type": _at_str(raw_types, idx, default_type),
+                "filament_color": _at_str(proj.get("filament_colour") or proj.get("filament_color"), idx, default_color),
+                "filament_vendor": _at_str(proj.get("filament_vendor"), idx, default_vendor),
+                "filament_density": _at_float(
+                    proj.get("filament_density"),
+                    idx,
+                    min_val=0.3,
+                    max_val=10.0,
+                    fallback=default_density,
+                ),
+                "nozzle_target": nozzle_t,
+                "bed_target": bed_t,
+            }
+        )
+    return slots
+
+
+def select_filament_slot_in_cfg(cli_settings_json: bytes, filament_slot: int | None) -> bytes:
+    """從多槽 3MF `cli_settings_json` 中精準抽出指定槽位（0-based）的單色耗材設定。
+    嚴格保留機台熱床座標、速度上限與幾何陣列，僅對多槽耗材陣列取 `[val[slot]]`。
+    """
+    if filament_slot is None:
+        return cli_settings_json
+
+    cfg = json.loads(cli_settings_json.decode("utf-8"))
+    raw_ids = cfg.get("filament_settings_id")
+    raw_types = cfg.get("filament_type")
+    slot_count = max(
+        len(raw_ids) if isinstance(raw_ids, list) else 1,
+        len(raw_types) if isinstance(raw_types, list) else 1,
+        1,
+    )
+    idx = int(filament_slot)
+    if idx < 0 or idx >= slot_count:
+        raise SlicerProfileError(
+            f"無效的耗材槽位編號 {idx}（該設定檔僅包含 {slot_count} 個槽位）",
+            code="INVALID_FILAMENT_SLOT",
+        )
+    if slot_count <= 1:
+        return cli_settings_json
+
+    for key, val in list(cfg.items()):
+        if not isinstance(val, list) or len(val) != slot_count:
+            continue
+        if key in _NON_FILAMENT_LIST_KEYS or key.startswith(_NON_FILAMENT_LIST_PREFIXES):
+            continue
+        if any(isinstance(item, str) and _COORD_PAIR_RE.match(item) for item in val):
+            continue
+        cfg[key] = [val[idx]]
+
+    if "filament_self_index" in cfg:
+        cfg["filament_self_index"] = ["1"]
+    if "flush_volumes_matrix" in cfg:
+        cfg["flush_volumes_matrix"] = ["0"]
+    if "flush_volumes_vector" in cfg:
+        cfg["flush_volumes_vector"] = ["140", "140"]
+    cfg.pop("different_settings_to_system", None)
+    cfg.pop("inherits_group", None)
+    cfg["enable_prime_tower"] = "0"
+    return json.dumps(cfg, ensure_ascii=False).encode("utf-8")
 
 
 def _require_str(val: object, field_name: str, filename: str) -> str:
@@ -348,7 +578,19 @@ def _parse_3mf_bytes(
         min_val=0.0,
         max_val=160.0,
     )
+    bed_target = _resolve_bed_temp_at(proj, curr_bed_type, 0, bed_target)
     build_volume = _parse_build_volume(proj, filename=filename)
+    filament_slots = _extract_filament_slots(
+        proj,
+        curr_bed_type=curr_bed_type,
+        default_name=filament_name,
+        default_type=filament_type,
+        default_color=filament_color,
+        default_vendor=filament_vendor,
+        default_density=filament_density,
+        default_nozzle=nozzle_target,
+        default_bed=bed_target,
+    )
 
     cli_cfg = dict(proj)
     cli_cfg["from"] = "User"
@@ -378,6 +620,7 @@ def _parse_3mf_bytes(
         bed_target=bed_target,
         build_volume=build_volume,
         cli_settings_json=cli_settings_json,
+        filament_slots=filament_slots,
         source=source,
         deletable=deletable,
     )

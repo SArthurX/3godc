@@ -618,6 +618,203 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
                 self.assertEqual(saved_order["printer_id"], "bambu_a1m")
                 self.assertEqual(saved_order["profile_id"], "a1m_pla")
 
+    def test_multislot_3mf_parsing_slot_extraction_and_checkout(self) -> None:
+        from app.services.slicing.profiles import _parse_3mf_bytes, select_filament_slot_in_cfg
+        from orca.profiles import parse_3mf_profile_bytes as orca_parse_3mf
+        from orca.profiles import select_filament_slot_in_cfg as orca_select_slot
+
+        proj_cfg = {
+            "printer_settings_id": "Bambu A1 mini",
+            "print_settings_id": "0.20mm Standard @Bambu A1 mini",
+            "filament_settings_id": [
+                "Wellshow PETG Matte @Bambu A1 mini",
+                "Pancolour PLA-600 Matte @Bambu A1 mini",
+                "Pancolour PETG @Bambu A1 mini",
+                "Wellshow PLA Matte @Bambu A1 mini",
+            ],
+            "filament_type": ["PETG", "PLA", "PETG", "PLA"],
+            "filament_colour": ["#E0B8CD", "#00C1AE", "#F4E2C1", "#ED1C24"],
+            "filament_vendor": ["Wellshow", "Pancolour", "Pancolour", "Wellshow"],
+            "filament_density": ["1.27", "1.24", "1.27", "1.32"],
+            "filament_flow_ratio": ["0.93", "0.98", "0.98", "1.03"],
+            "filament_self_index": ["1", "2", "3", "4"],
+            "layer_height": "0.2",
+            "sparse_infill_density": "15%",
+            "nozzle_diameter": ["0.4"],
+            "curr_bed_type": "Textured PEI Plate",
+            "nozzle_temperature": ["240", "200", "250", "220"],
+            "nozzle_temperature_initial_layer": ["245", "205", "255", "220"],
+            "hot_plate_temp": ["75", "60", "70", "60"],
+            "hot_plate_temp_initial_layer": ["80", "60", "70", "60"],
+            "textured_plate_temp": ["80", "65", "70", "65"],
+            "textured_plate_temp_initial_layer": ["80", "65", "70", "65"],
+            "printable_area": ["0x0", "180x0", "180x180", "0x180"],
+            "head_wrap_detect_zone": ["156x152", "180x152", "180x180", "156x180"],
+            "printable_height": "180",
+            "enable_prime_tower": "1",
+        }
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("Metadata/project_settings.config", json.dumps(proj_cfg).encode("utf-8"))
+        multi_3mf = buf.getvalue()
+
+        # 1. 驗證後端與 Orca 解析出完整 4 槽且熱床溫度正確對應 Textured PEI Plate
+        prof = _parse_3mf_bytes(multi_3mf, "a1m_4slot", Path("a1m_4slot.3mf"))
+        self.assertEqual(len(prof.filament_slots), 4)
+        self.assertEqual(prof.filament_slots[0]["filament_type"], "PETG")
+        self.assertEqual(prof.filament_slots[0]["nozzle_target"], 245.0)
+        self.assertEqual(prof.filament_slots[0]["bed_target"], 80.0)
+        self.assertEqual(prof.filament_slots[1]["filament_type"], "PLA")
+        self.assertEqual(prof.filament_slots[1]["nozzle_target"], 205.0)
+        self.assertEqual(prof.filament_slots[1]["bed_target"], 65.0)
+        self.assertEqual(prof.filament_slots[2]["nozzle_target"], 255.0)
+        self.assertEqual(prof.filament_slots[3]["filament_color"], "#ED1C24")
+
+        # 2. 驗證抽槽後僅耗材陣列縮為目標槽，機台 4 點座標陣列完好保留
+        for fn in (select_filament_slot_in_cfg, orca_select_slot):
+            slot1_cfg = json.loads(fn(prof.cli_settings_json, 1).decode("utf-8"))
+            self.assertEqual(slot1_cfg["filament_type"], ["PLA"])
+            self.assertEqual(slot1_cfg["nozzle_temperature_initial_layer"], ["205"])
+            self.assertEqual(slot1_cfg["textured_plate_temp_initial_layer"], ["65"])
+            self.assertEqual(slot1_cfg["filament_flow_ratio"], ["0.98"])
+            self.assertEqual(slot1_cfg["filament_self_index"], ["1"])
+            self.assertEqual(slot1_cfg["enable_prime_tower"], "0")
+            self.assertEqual(len(slot1_cfg["printable_area"]), 4)
+            self.assertEqual(len(slot1_cfg["head_wrap_detect_zone"]), 4)
+
+        orca_prof = orca_parse_3mf(multi_3mf, "a1m_4slot", "a1m_4slot.3mf", source="uploaded", deletable=True)
+        self.assertEqual(len(orca_prof["filament_slots"]), 4)
+        self.assertEqual(orca_prof["filament_slots"][1]["bed_target"], 65.0)
+
+        # 3. 端到端測試 /site-config（自訂名稱與隱藏槽）、/slice-estimate（分槽快取與溫度）、/checkout（落盤 ams_slot）
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            rc_file = tmp / "runtime_config.json"
+            orders_file = tmp / "orders.json"
+            profiles_dir = tmp / "profiles"
+            gcodes_dir = tmp / "gcodes"
+            uploads_dir = tmp / "uploads"
+            for d in (profiles_dir, gcodes_dir, uploads_dir):
+                d.mkdir(parents=True, exist_ok=True)
+
+            (profiles_dir / "a1m_4slot.3mf").write_bytes(multi_3mf)
+            rc_store = RuntimeConfigStore(file_path=rc_file)
+            rc_store.set_active_profile_id("a1m_4slot")
+            rc_store.upsert_printer(
+                {
+                    "id": "bambu_a1m",
+                    "name": "Bambu A1 Mini",
+                    "driver": "bambu_bridge",
+                    "host": "https://bambu.quantumiceball.com",
+                    "enabled": True,
+                    "is_default": True,
+                    "profile_ids": ["a1m_4slot"],
+                    "driver_options": {
+                        "bambu_ip": "192.168.0.100",
+                        "bambu_serial": "0300CA5B2000084",
+                        "use_ams": "true",
+                        "ams_slot": "0",
+                        "slot_label_1": "薄荷綠 PLA",
+                        "slot_hidden_2": "true",
+                    },
+                },
+                is_create=True,
+            )
+
+            with mock.patch("app.services.orders.store.ORDERS_FILE", orders_file):
+                o_store = LocalOrderStore()
+
+            test_pm = ProfileManager()
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(settings, "custom_profiles_dir", str(profiles_dir)))
+                stack.enter_context(mock.patch.object(settings, "upload_dir", str(uploads_dir)))
+                stack.enter_context(mock.patch.object(settings, "gcode_dir", str(gcodes_dir)))
+                stack.enter_context(mock.patch.object(settings, "mock_slicer", True))
+                stack.enter_context(mock.patch.object(settings, "remote_slicer_url", ""))
+                stack.enter_context(mock.patch.object(settings, "r2_public_domain", ""))
+                stack.enter_context(mock.patch("app.services.core.runtime_config.runtime_config", rc_store))
+                stack.enter_context(mock.patch("app.services.slicing.profiles.runtime_config", rc_store))
+                stack.enter_context(mock.patch("app.services.slicing.slicer.runtime_config", rc_store))
+                stack.enter_context(mock.patch("app.api.v1.router.runtime_config", rc_store))
+                stack.enter_context(mock.patch("app.api.v1.slice.runtime_config", rc_store))
+                stack.enter_context(mock.patch("app.commerce.router.runtime_config", rc_store))
+                stack.enter_context(mock.patch("app.services.slicing.profiles.profile_manager", test_pm))
+                stack.enter_context(mock.patch("app.services.slicing.slicer.profile_manager", test_pm))
+                stack.enter_context(mock.patch("app.api.v1.slice.profile_manager", test_pm))
+                stack.enter_context(mock.patch("app.commerce.router.profile_manager", test_pm))
+                stack.enter_context(mock.patch("app.api.v1.router.load_3mf_profile", test_pm.get_profile))
+                stack.enter_context(mock.patch("app.api.v1.slice.load_3mf_profile", test_pm.get_profile))
+                stack.enter_context(mock.patch("app.services.slicing.slicer.load_3mf_profile", test_pm.get_profile))
+                stack.enter_context(mock.patch("app.commerce.router.load_3mf_profile", test_pm.get_profile))
+                stack.enter_context(mock.patch("app.commerce.router.order_store", o_store))
+                stack.enter_context(mock.patch("app.api.v1.slice._slice_ip_history", {}))
+                printer_registry.reload()
+
+                client = TestClient(backend_app)
+                web_headers = {"X-CloudPrint-Client": "1"}
+
+                cfg_resp = client.get("/api/v1/site-config")
+                self.assertEqual(cfg_resp.status_code, 200)
+                p0 = cfg_resp.json()["printers"][0]
+                visible_slots = p0["filament_slots"]
+                self.assertEqual([s["slot"] for s in visible_slots], [0, 1, 3])
+                self.assertEqual(visible_slots[1]["display_name"], "薄荷綠 PLA")
+
+                stl_bytes = _make_minimal_binary_stl(20.0)
+                r0 = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files={"file": ("cube.stl", stl_bytes, "application/octet-stream")},
+                    data={"printer_id": "bambu_a1m", "filament_slot": "0"},
+                )
+                r1 = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files={"file": ("cube.stl", stl_bytes, "application/octet-stream")},
+                    data={"printer_id": "bambu_a1m", "filament_slot": "1"},
+                )
+                r_bad = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files={"file": ("cube.stl", stl_bytes, "application/octet-stream")},
+                    data={"printer_id": "bambu_a1m", "filament_slot": "9"},
+                )
+                self.assertEqual(r0.status_code, 200, r0.text)
+                self.assertEqual(r1.status_code, 200, r1.text)
+                self.assertEqual(r_bad.status_code, 422)
+                d0, d1 = r0.json(), r1.json()
+                self.assertNotEqual(d0["job_id"], d1["job_id"])
+                self.assertEqual(d0["nozzle_target"], 245.0)
+                self.assertEqual(d0["bed_target"], 80.0)
+                self.assertEqual(d1["nozzle_target"], 205.0)
+                self.assertEqual(d1["bed_target"], 65.0)
+                self.assertEqual(d1["filament_slot"], 1)
+
+                r_co = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers=web_headers,
+                    json={
+                        "gcode_filename": d1["gcode_filename"],
+                        "customer_name": "多槽測試員",
+                        "customer_phone": "0912345678",
+                        "shipping_store_id": "123456",
+                        "shipping_store_name": "7-ELEVEN 測試門市",
+                        "printer_id": "bambu_a1m",
+                        "profile_id": "a1m_4slot",
+                        "filament_slot": 1,
+                    },
+                )
+                self.assertEqual(r_co.status_code, 200, r_co.text)
+                saved = o_store.get(r_co.json()["order_id"])
+                self.assertIsNotNone(saved)
+                assert saved is not None
+                self.assertEqual(saved["ams_slot"], 1)
+                self.assertEqual(saved["filament_slot_label"], "A2")
+                self.assertEqual(saved["filament_color"], "#00C1AE")
+                self.assertEqual(saved["filament_display_name"], "薄荷綠 PLA")
+                self.assertEqual(saved["nozzle_target"], 205.0)
+                self.assertEqual(saved["bed_target"], 65.0)
+
 
 if __name__ == "__main__":
     unittest.main()

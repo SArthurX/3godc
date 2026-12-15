@@ -1376,6 +1376,17 @@ onUnmounted(() => {
                   🖨️ {{ o.printer_name || o.resolved_printer_id || o.printer_tag }}
                 </span>
                 <span
+                  v-if="o.ams_slot !== undefined && o.ams_slot !== null"
+                  class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-mono border border-terracotta/35 bg-terracotta/10 text-charcoal"
+                >
+                  <span
+                    v-if="o.filament_color"
+                    class="w-2 h-2 rounded-full border border-charcoal/20 shrink-0"
+                    :style="{ backgroundColor: o.filament_color }"
+                  ></span>
+                  AMS {{ o.filament_slot_label || `A${Number(o.ams_slot) + 1}` }}{{ o.filament_display_name || o.filament_type ? ` · ${o.filament_display_name || o.filament_type}` : '' }}
+                </span>
+                <span
                   class="px-2.5 py-0.5 rounded-full text-[11px] border"
                   :class="getStatusMeta(o.status).cls"
                 >

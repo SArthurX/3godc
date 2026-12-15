@@ -204,6 +204,7 @@ async def slice_model(
     ensure_on_bed: bool = Form(True, description="確保模型底部貼齊熱床 Z=0"),
     enable_support: bool = Form(True, description="啟用自動支撐"),
     profile_id: str | None = Form(None, description="指定使用的 3MF 設定檔 ID（未傳則讀取 active profile；未設定則報錯）"),
+    filament_slot: int | None = Form(None, ge=0, le=15, description="多槽 3MF 指定使用的單色耗材槽位 (0-based)"),
     preserve_3mf: bool = Form(
         False,
         description="受信任內部呼叫專用：為 True 且上傳 .3mf 時跳過 STL 展平以保留多色分件與 Extruder 槽位對應",
@@ -218,6 +219,7 @@ async def slice_model(
         ensure_on_bed=ensure_on_bed,
         enable_support=enable_support,
         profile_id=profile_id,
+        filament_slot=filament_slot,
         preserve_3mf=preserve_3mf,
     )
 

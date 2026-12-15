@@ -102,6 +102,10 @@ class SliceEstimateResponse(BaseModel):
         default=None,
         description="此次切片對應的列印機 ID",
     )
+    filament_slot: int | None = Field(
+        default=None,
+        description="多槽 3MF 本次切片所使用的耗材槽位 (0-based)",
+    )
 
 
 class SliceErrorResponse(BaseModel):

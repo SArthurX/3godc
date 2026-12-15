@@ -200,6 +200,16 @@ export async function handleSliceEstimate(request, env, ctx) {
 
     const requestedPrinterId = String(formData.get('printer_id') || '').trim()
     const requestedProfileId = String(formData.get('profile_id') || '').trim()
+    const rawSlot = formData.get('filament_slot')
+    let filamentSlot = null
+    if (rawSlot !== null && rawSlot !== '') {
+      const parsedSlot = Number.parseInt(String(rawSlot).trim(), 10)
+      if (!Number.isInteger(parsedSlot) || parsedSlot < 0 || parsedSlot > 15) {
+        return jsonResponse({ error: 'INVALID_FILAMENT_SLOT', detail: '無效的耗材槽位編號（須介於 0 ~ 15）。' }, 422)
+      }
+      filamentSlot = parsedSlot
+    }
+    const slotSuffix = filamentSlot === null ? '' : `_s${filamentSlot}`
     const cachedPrinters = Array.isArray(runtimeCtx.printers) ? runtimeCtx.printers : []
 
     let resolvedPrinterId = requestedPrinterId || ''
@@ -256,7 +266,7 @@ export async function handleSliceEstimate(request, env, ctx) {
     let jobId = null
     if (configHash) {
       const jobKeyBuf = new TextEncoder().encode(
-        `${contentHash}_${scale}_${orientation}${strengthSuffix}_${configHash}`
+        `${contentHash}_${scale}_${orientation}${strengthSuffix}${slotSuffix}_${configHash}`
       )
       jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
     }
@@ -285,6 +295,7 @@ export async function handleSliceEstimate(request, env, ctx) {
               strength,
               printerId: resolvedPrinterId || null,
               profileId: effectiveProfileId || null,
+              filamentSlot,
             })
           )
         }
@@ -323,6 +334,7 @@ export async function handleSliceEstimate(request, env, ctx) {
             strength,
             printerId: resolvedPrinterId || null,
             profileId: effectiveProfileId || meta.profileId || null,
+            filamentSlot,
           })
         )
       }
@@ -351,6 +363,9 @@ export async function handleSliceEstimate(request, env, ctx) {
     sliceFormData.append('strength', strength)
     if (effectiveProfileId) {
       sliceFormData.append('profile_id', effectiveProfileId)
+    }
+    if (filamentSlot !== null) {
+      sliceFormData.append('filament_slot', String(filamentSlot))
     }
 
     const sliceHeaders = {}
@@ -386,7 +401,7 @@ export async function handleSliceEstimate(request, env, ctx) {
     if (!jobId) {
       const effectiveHash = configHash || effectiveProfileId || sliceData.job_id || 'dynamic'
       const jobKeyBuf = new TextEncoder().encode(
-        `${contentHash}_${scale}_${orientation}${strengthSuffix}_${effectiveHash}`
+        `${contentHash}_${scale}_${orientation}${strengthSuffix}${slotSuffix}_${effectiveHash}`
       )
       jobId = (await sha256Hex(jobKeyBuf)).slice(0, 12)
     }
@@ -447,6 +462,7 @@ export async function handleSliceEstimate(request, env, ctx) {
               remoteJobId,
               ...(resolvedPrinterId ? { printerId: resolvedPrinterId } : {}),
               ...(effectiveProfileId ? { profileId: effectiveProfileId } : {}),
+              ...(filamentSlot !== null ? { filamentSlot: String(filamentSlot) } : {}),
             },
           })
           console.log(`[R2] G-code ${jobId}.gcode 成功存入 R2`)
@@ -506,6 +522,7 @@ export async function handleSliceEstimate(request, env, ctx) {
         strength,
         printerId: resolvedPrinterId || null,
         profileId: effectiveProfileId || null,
+        filamentSlot,
       })
     )
   } catch (err) {

@@ -91,6 +91,38 @@ async def get_public_site_config():
         if not mat_label and len(enabled_printers) == 1:
             mat_label = site["material_display_name"]
 
+        opts = drv.config.driver_options or {}
+        raw_slots = list(resolved_prof.filament_slots) if resolved_prof else []
+        public_slots: list[dict] = []
+        for s in raw_slots:
+            idx = int(s.get("slot", 0))
+            is_hidden = str(opts.get(f"slot_hidden_{idx}", "")).strip().lower() in ("1", "true", "yes", "on")
+            if is_hidden:
+                continue
+            custom_name = str(opts.get(f"slot_label_{idx}", "")).strip()
+            public_slots.append({
+                "slot": idx,
+                "label": s.get("label") or f"A{idx + 1}",
+                "display_name": custom_name,
+                "filament_type": s.get("filament_type") or "",
+                "filament_name": s.get("filament_name") or "",
+                "filament_color": s.get("filament_color") or "",
+                "nozzle_target": s.get("nozzle_target"),
+                "bed_target": s.get("bed_target"),
+            })
+        if not public_slots and raw_slots:
+            s0 = raw_slots[0]
+            public_slots.append({
+                "slot": int(s0.get("slot", 0)),
+                "label": s0.get("label") or "A1",
+                "display_name": str(opts.get(f"slot_label_{s0.get('slot', 0)}", "")).strip(),
+                "filament_type": s0.get("filament_type") or "",
+                "filament_name": s0.get("filament_name") or "",
+                "filament_color": s0.get("filament_color") or "",
+                "nozzle_target": s0.get("nozzle_target"),
+                "bed_target": s0.get("bed_target"),
+            })
+
         public_printers.append({
             "id": drv.printer_id,
             "name": drv.name,
@@ -102,6 +134,7 @@ async def get_public_site_config():
             "filament_type": resolved_prof.filament_type if resolved_prof else "",
             "filament_name": resolved_prof.filament_name if resolved_prof else "",
             "filament_color": resolved_prof.filament_color if resolved_prof else "",
+            "filament_slots": public_slots,
             "layer_height": resolved_prof.layer_height if resolved_prof else None,
             "infill_density": resolved_prof.infill_density if resolved_prof else "",
             "nozzle_diameter": resolved_prof.nozzle_diameter if resolved_prof else None,

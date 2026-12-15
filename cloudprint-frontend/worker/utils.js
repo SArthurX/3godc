@@ -31,6 +31,7 @@ export function buildSliceEstimatePayload({
   strength = 'standard',
   printerId = null,
   profileId = null,
+  filamentSlot = null,
 }) {
   return {
     model_weight_g: weightG,
@@ -51,6 +52,7 @@ export function buildSliceEstimatePayload({
     strength,
     printer_id: printerId || null,
     profile_id: profileId || null,
+    filament_slot: filamentSlot !== null && filamentSlot !== undefined ? filamentSlot : null,
   }
 }
 

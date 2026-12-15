@@ -40,6 +40,7 @@ from app.services.slicing.profiles import (
     compute_slicer_config_hash,
     load_3mf_profile,
     profile_manager,
+    select_filament_slot_in_cfg,
 )
 
 logger = logging.getLogger(__name__)
@@ -99,7 +100,12 @@ class SlicerService:
         # 限制遠端 Cloud Run 同時呼叫並行上限為 5（保護遠端帳單與防護請求風暴）
         self._remote_slice_semaphore = asyncio.Semaphore(5)
 
-    def get_cached(self, job_id: str, profile_id: str | None = None) -> SliceResult | None:
+    def get_cached(
+        self,
+        job_id: str,
+        profile_id: str | None = None,
+        filament_slot: int | None = None,
+    ) -> SliceResult | None:
         """檢查記憶體或本地磁碟是否已有切片結果。"""
         # 1. 記憶體快取
         if job_id in self._cache:
@@ -117,7 +123,8 @@ class SlicerService:
                     bed_t: float | None = None
                     try:
                         prof = load_3mf_profile(profile_id)
-                        nozzle_t, bed_t = prof.nozzle_target, prof.bed_target
+                        slot_meta = prof.get_slot(filament_slot)
+                        nozzle_t, bed_t = slot_meta["nozzle_target"], slot_meta["bed_target"]
                     except SlicerProfileError:
                         pass
                     logger.info(f"⚡ 切片磁碟快取命中: {local_gcode.name} ({weight_g}g, {time_sec}s)")
@@ -143,6 +150,7 @@ class SlicerService:
         profile_id: str | None = None,
         job_id: str | None = None,
         strength: str = "standard",
+        filament_slot: int | None = None,
     ) -> SliceResult:
         """執行切片並回傳結果（支援單一模型或同盤多模型自動排列切片）。
 
@@ -155,10 +163,11 @@ class SlicerService:
 
         # 0. 嚴格取得並驗證 3MF 設定檔（未指定或不存在立即報錯，絕不盲猜）
         profile = load_3mf_profile(profile_id)
+        slot_meta = profile.get_slot(filament_slot)
         effective_job_id = job_id or stl_paths[0].stem
 
         # 1 & 2. 檢查記憶體與本地磁碟快取
-        cached = self.get_cached(effective_job_id, profile_id=profile.profile_id)
+        cached = self.get_cached(effective_job_id, profile_id=profile.profile_id, filament_slot=filament_slot)
         if cached:
             return cached
 
@@ -180,8 +189,8 @@ class SlicerService:
                                 print_time_sec=time_sec,
                                 print_time_human=format_time_human(time_sec),
                                 gcode_path=local_gcode,
-                                nozzle_target=profile.nozzle_target,
-                                bed_target=profile.bed_target,
+                                nozzle_target=slot_meta["nozzle_target"],
+                                bed_target=slot_meta["bed_target"],
                             )
                             self._cache[effective_job_id] = result
                             return result
@@ -195,6 +204,7 @@ class SlicerService:
                 profile=profile,
                 model_count=len(stl_paths),
                 strength=normalized_strength,
+                filament_slot=filament_slot,
             )
         elif settings.remote_slicer_url:
             result = await self._run_remote_slice(
@@ -203,6 +213,7 @@ class SlicerService:
                 orientation=orientation,
                 job_id=effective_job_id,
                 strength=normalized_strength,
+                filament_slot=filament_slot,
             )
         else:
             result = await self._run_real_slice(
@@ -211,6 +222,7 @@ class SlicerService:
                 orientation=orientation,
                 job_id=effective_job_id,
                 strength=normalized_strength,
+                filament_slot=filament_slot,
             )
 
         self._cache[effective_job_id] = result
@@ -222,6 +234,7 @@ class SlicerService:
         profile: ThreeMFProfile | None = None,
         model_count: int = 1,
         strength: str = "standard",
+        filament_slot: int | None = None,
     ) -> SliceResult:
         """Mock Mode — 回傳模擬切片結果，供開發測試。"""
         count = max(1, int(model_count))
@@ -233,8 +246,9 @@ class SlicerService:
         )
         filename = f"{job_id}.gcode" if job_id else "mock_model.gcode"
         mock_gcode = settings.gcode_path / filename
-        nozzle_t = profile.nozzle_target if profile else None
-        bed_t = profile.bed_target if profile else None
+        slot_meta = profile.get_slot(filament_slot) if profile else None
+        nozzle_t = slot_meta["nozzle_target"] if slot_meta else None
+        bed_t = slot_meta["bed_target"] if slot_meta else None
         try:
             mock_gcode.parent.mkdir(parents=True, exist_ok=True)
             mock_gcode.write_text(
@@ -264,6 +278,7 @@ class SlicerService:
         orientation: str = "original",
         job_id: str | None = None,
         strength: str = "standard",
+        filament_slot: int | None = None,
     ) -> SliceResult:
         """呼叫遠端 OrcaSlicer 雲端微服務執行切片（透過 Semaphore 限制並行防刷）。
         僅傳遞 profile_id，由遠端服務載入容器內建的受信任 .3mf 設定檔。
@@ -271,10 +286,11 @@ class SlicerService:
         stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
         effective_job_id = job_id or stl_paths[0].stem
         normalized_strength = normalize_strength(strength)
+        slot_meta = profile.get_slot(filament_slot)
         async with self._remote_slice_semaphore:
             logger.info(
                 f"🌐 呼叫遠端切片伺服器: {settings.remote_slicer_url} "
-                f"(設定檔: {profile.profile_id}, 擺放策略: {orientation}, 強度: {normalized_strength}, 模型數: {len(stl_paths)})"
+                f"(設定檔: {profile.profile_id}, 槽位: {filament_slot}, 擺放策略: {orientation}, 強度: {normalized_strength}, 模型數: {len(stl_paths)})"
             )
             auth_headers = {}
             if settings.orca_api_key:
@@ -297,6 +313,8 @@ class SlicerService:
                         "strength": normalized_strength,
                         "profile_id": profile.profile_id,
                     }
+                    if filament_slot is not None:
+                        data["filament_slot"] = str(filament_slot)
                     resp = await client.post(
                         settings.remote_slicer_url,
                         files=files_payload,
@@ -319,8 +337,8 @@ class SlicerService:
                     weight_g = float(data.get("model_weight_g", 0.0))
                     time_sec = int(data.get("estimated_print_time_sec", 0))
                     time_human = data.get("estimated_print_time_human") or format_time_human(time_sec)
-                    nozzle_target = float(data.get("nozzle_target", profile.nozzle_target))
-                    bed_target = float(data.get("bed_target", profile.bed_target))
+                    nozzle_target = float(data.get("nozzle_target", slot_meta["nozzle_target"]))
+                    bed_target = float(data.get("bed_target", slot_meta["bed_target"]))
 
                     # 下載遠端切片產出的 G-code 到本地 gcodes/ 目錄（供「切片預覽」與「Moonraker 列印」使用）
                     local_gcode = settings.gcode_path / f"{effective_job_id}.gcode"
@@ -362,6 +380,7 @@ class SlicerService:
         orientation: str = "original",
         job_id: str | None = None,
         strength: str = "standard",
+        filament_slot: int | None = None,
     ) -> SliceResult:
         """呼叫真實 OrcaSlicer CLI 執行切片（透過 Semaphore 限制並行上限以防止 CPU 耗盡）。"""
         if not (settings.orca_slicer_path or "").strip():
@@ -371,6 +390,7 @@ class SlicerService:
         stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
         effective_job_id = job_id or stl_paths[0].stem
         normalized_strength = normalize_strength(strength)
+        slot_meta = profile.get_slot(filament_slot)
         async with self._real_slice_semaphore:
             settings.gcode_path.mkdir(parents=True, exist_ok=True)
 
@@ -384,6 +404,7 @@ class SlicerService:
                 profile=profile,
                 orientation=orientation,
                 strength=normalized_strength,
+                filament_slot=filament_slot,
             )
             logger.info(
                 f"🔧 執行 OrcaSlicer (profile={profile.profile_id}, strength={normalized_strength}, count={len(stl_paths)}): {' '.join(cmd)}"
@@ -456,8 +477,8 @@ class SlicerService:
                 print_time_sec=print_time_sec,
                 print_time_human=format_time_human(print_time_sec),
                 gcode_path=final_gcode,
-                nozzle_target=profile.nozzle_target,
-                bed_target=profile.bed_target,
+                nozzle_target=slot_meta["nozzle_target"],
+                bed_target=slot_meta["bed_target"],
             )
 
     def _build_command(
@@ -467,6 +488,7 @@ class SlicerService:
         profile: ThreeMFProfile,
         orientation: str = "original",
         strength: str = "standard",
+        filament_slot: int | None = None,
     ) -> list[str]:
         """組裝 OrcaSlicer CLI 指令（直接使用明確指定的 3MF 內嵌完整設定檔，並啟用 --arrange 1 自動排盤）。"""
         stl_paths = [stl_path] if isinstance(stl_path, Path) else list(stl_path)
@@ -491,8 +513,9 @@ class SlicerService:
         cmd.extend(["--arrange", "1"])
 
         extracted_cfg_path = output_dir / "profile_settings.json"
+        base_cfg_bytes = select_filament_slot_in_cfg(profile.cli_settings_json, filament_slot)
         extracted_cfg_path.write_bytes(
-            apply_strength_overrides(profile.cli_settings_json, strength)
+            apply_strength_overrides(base_cfg_bytes, strength)
         )
         cmd.extend(["--load-settings", str(extracted_cfg_path.resolve())])
         cmd.extend(["--outputdir", str(output_dir.resolve())])

@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import uuid
 import zipfile
 
@@ -24,6 +25,144 @@ from .config import (
 from .threemf import has_post_process_script, validate_zip_entries
 
 profile_cache: dict[str, tuple[tuple[str, int, int], dict]] = {}
+
+_COORD_PAIR_RE = re.compile(r"^\s*-?\d+(?:\.\d+)?x-?\d+(?:\.\d+)?\s*$", re.IGNORECASE)
+_NON_FILAMENT_LIST_KEYS = frozenset({
+    "printable_area",
+    "head_wrap_detect_zone",
+    "bed_exclude_area",
+    "extruder_printable_area",
+    "wrapping_exclude_area",
+    "start_end_points",
+    "flush_volumes_matrix",
+    "flush_volumes_vector",
+    "wiping_volumes_extruders",
+    "different_settings_to_system",
+    "inherits_group",
+    "upward_compatible_machine",
+    "print_compatible_printers",
+    "small_area_infill_flow_compensation_model",
+    "filament_dev_ams_drying_ams_limitations",
+    "filament_dev_ams_drying_temperature",
+    "filament_dev_ams_drying_time",
+    "filament_dev_value_count",
+})
+_NON_FILAMENT_LIST_PREFIXES = (
+    "machine_",
+    "extruder_",
+    "bed_exclude",
+    "printable_",
+    "head_wrap_",
+    "wipe_tower_",
+    "wiping_",
+    "flush_",
+    "imex_",
+    "parallel_printheads_",
+    "overhang_1_",
+    "overhang_2_",
+    "overhang_3_",
+    "overhang_4_",
+)
+
+
+def _at_str(val: object, idx: int, fallback: str = "") -> str:
+    if isinstance(val, list):
+        if 0 <= idx < len(val):
+            s = str(val[idx] or "").strip()
+            if s:
+                return s
+        return _first_str(val) or fallback
+    if val is not None:
+        s = str(val).strip()
+        if s:
+            return s
+    return fallback
+
+
+def _at_float(val: object, idx: int, *, min_val: float, max_val: float, fallback: float) -> float:
+    raw: object = None
+    if isinstance(val, list):
+        if 0 <= idx < len(val):
+            raw = val[idx]
+        elif val:
+            raw = val[0]
+    else:
+        raw = val
+    if raw is None or raw == "":
+        return fallback
+    try:
+        num = float(raw)  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        return fallback
+    if not math.isfinite(num) or num < min_val or num > max_val:
+        return fallback
+    return num
+
+
+def _bed_temp_keys_for_plate(curr_bed_type: str) -> tuple[str, ...]:
+    low = (curr_bed_type or "").strip().lower()
+    if "textured" in low and "cool" in low:
+        return ("textured_cool_plate_temp_initial_layer", "textured_cool_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    if "textured" in low:
+        return ("textured_plate_temp_initial_layer", "textured_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    if "supertack" in low:
+        return ("supertack_plate_temp_initial_layer", "supertack_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    if "cool" in low:
+        return ("cool_plate_temp_initial_layer", "cool_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    if "engineering" in low:
+        return ("eng_plate_temp_initial_layer", "eng_plate_temp", "hot_plate_temp_initial_layer", "hot_plate_temp")
+    return ("hot_plate_temp_initial_layer", "hot_plate_temp")
+
+
+def _resolve_bed_temp_at(proj: dict, curr_bed_type: str, idx: int, fallback: float) -> float:
+    for key in _bed_temp_keys_for_plate(curr_bed_type):
+        val = proj.get(key)
+        if val is None:
+            continue
+        parsed = _at_float(val, idx, min_val=0.0, max_val=160.0, fallback=-1.0)
+        if parsed > 0.0:
+            return parsed
+    return fallback
+
+
+def select_filament_slot_in_cfg(cli_settings_json: bytes, filament_slot: int | None) -> bytes:
+    """從多槽 3MF `cli_settings_json` 中抽出指定槽位（0-based）的單色耗材設定。"""
+    if filament_slot is None:
+        return cli_settings_json
+
+    cfg = json.loads(cli_settings_json.decode("utf-8"))
+    raw_ids = cfg.get("filament_settings_id")
+    raw_types = cfg.get("filament_type")
+    slot_count = max(
+        len(raw_ids) if isinstance(raw_ids, list) else 1,
+        len(raw_types) if isinstance(raw_types, list) else 1,
+        1,
+    )
+    idx = int(filament_slot)
+    if idx < 0 or idx >= slot_count:
+        raise ValueError(f"無效的耗材槽位編號 {idx}（該設定檔僅包含 {slot_count} 個槽位）")
+    if slot_count <= 1:
+        return cli_settings_json
+
+    for key, val in list(cfg.items()):
+        if not isinstance(val, list) or len(val) != slot_count:
+            continue
+        if key in _NON_FILAMENT_LIST_KEYS or key.startswith(_NON_FILAMENT_LIST_PREFIXES):
+            continue
+        if any(isinstance(item, str) and _COORD_PAIR_RE.match(item) for item in val):
+            continue
+        cfg[key] = [val[idx]]
+
+    if "filament_self_index" in cfg:
+        cfg["filament_self_index"] = ["1"]
+    if "flush_volumes_matrix" in cfg:
+        cfg["flush_volumes_matrix"] = ["0"]
+    if "flush_volumes_vector" in cfg:
+        cfg["flush_volumes_vector"] = ["140", "140"]
+    cfg.pop("different_settings_to_system", None)
+    cfg.pop("inherits_group", None)
+    cfg["enable_prime_tower"] = "0"
+    return json.dumps(cfg, ensure_ascii=False).encode("utf-8")
 
 
 def _first_str(val: object) -> str:
@@ -146,6 +285,45 @@ def _extract_profile_meta_from_proj(
         min_val=0.0,
         max_val=160.0,
     )
+    bed_target = _resolve_bed_temp_at(proj, curr_bed_type, 0, bed_target)
+
+    raw_names = proj.get("filament_settings_id")
+    raw_types = proj.get("filament_type")
+    slot_count = min(
+        max(
+            len(raw_names) if isinstance(raw_names, list) else 1,
+            len(raw_types) if isinstance(raw_types, list) else 1,
+            1,
+        ),
+        16,
+    )
+    filament_slots: list[dict] = []
+    for idx in range(slot_count):
+        slot_nozzle = _at_float(
+            proj.get("nozzle_temperature_initial_layer"),
+            idx,
+            min_val=0.0,
+            max_val=450.0,
+            fallback=_at_float(
+                proj.get("nozzle_temperature"),
+                idx,
+                min_val=0.0,
+                max_val=450.0,
+                fallback=nozzle_target,
+            ),
+        )
+        slot_bed = _resolve_bed_temp_at(proj, curr_bed_type, idx, bed_target)
+        filament_slots.append(
+            {
+                "slot": idx,
+                "label": f"{chr(65 + (idx // 4))}{(idx % 4) + 1}",
+                "filament_name": _at_str(raw_names, idx, filament_name),
+                "filament_type": _at_str(raw_types, idx, filament_type),
+                "filament_color": _at_str(proj.get("filament_colour") or proj.get("filament_color"), idx, ""),
+                "nozzle_target": slot_nozzle,
+                "bed_target": slot_bed,
+            }
+        )
 
     cli_cfg = dict(proj)
     cli_cfg["from"] = "User"
@@ -167,6 +345,7 @@ def _extract_profile_meta_from_proj(
         "curr_bed_type": curr_bed_type,
         "nozzle_target": nozzle_target,
         "bed_target": bed_target,
+        "filament_slots": filament_slots,
         "source": source,
         "deletable": deletable,
         "cli_settings_json": cli_settings_json,

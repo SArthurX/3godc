@@ -74,10 +74,16 @@ function handleCheckout() {
   if (!props.result) return
 
   try {
+    const resolvedSlot =
+      props.printerMeta?.filamentSlot !== null && props.printerMeta?.filamentSlot !== undefined
+        ? props.printerMeta.filamentSlot
+        : props.result?.filament_slot ?? null
     const payload = {
       ...props.result,
       printer_id: props.printerMeta?.printerId || props.result?.printer_id || null,
       profile_id: props.printerMeta?.profileId || props.result?.profile_id || null,
+      filament_slot: resolvedSlot,
+      ams_slot: resolvedSlot,
       printer_name: props.printerMeta?.printerName || props.result?.printer_name || '',
       material_label: displayMaterialLabel.value || '',
       filament_color: displayFilamentColor.value || '',

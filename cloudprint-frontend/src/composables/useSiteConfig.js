@@ -67,6 +67,46 @@ function normalizeNullableNumber(val) {
     : null
 }
 
+function normalizeFilamentSlot(raw, fallbackIdx = 0) {
+  if (!raw || typeof raw !== 'object') return null
+  const slot = Number.isInteger(Number(raw.slot)) ? Number(raw.slot) : fallbackIdx
+  const label = String(raw.label || `A${slot + 1}`).trim()
+  const displayName = String(raw.displayName ?? raw.display_name ?? '').trim()
+  const filamentType = String(raw.filamentType ?? raw.filament_type ?? '').trim()
+  const filamentName = String(raw.filamentName ?? raw.filament_name ?? '').trim()
+  const filamentColor = String(raw.filamentColor ?? raw.filament_color ?? '').trim()
+  const nozzleTarget = normalizeNullableNumber(raw.nozzleTarget ?? raw.nozzle_target)
+  const bedTarget = normalizeNullableNumber(raw.bedTarget ?? raw.bed_target)
+  return {
+    slot,
+    label,
+    displayName,
+    filamentType,
+    filamentName,
+    filamentColor,
+    nozzleTarget,
+    bedTarget,
+    display_name: displayName,
+    filament_type: filamentType,
+    filament_name: filamentName,
+    filament_color: filamentColor,
+    nozzle_target: nozzleTarget,
+    bed_target: bedTarget,
+  }
+}
+
+export function formatSlotDisplayLabel(slotObj) {
+  if (!slotObj) return ''
+  const custom = String(slotObj.displayName ?? slotObj.display_name ?? '').trim()
+  if (custom) return custom
+  const fType = String(slotObj.filamentType ?? slotObj.filament_type ?? '').trim()
+  const fName = String(slotObj.filamentName ?? slotObj.filament_name ?? '').trim()
+  // 去掉 @機型 後綴，讓前台簡潔乾淨
+  const cleanedName = fName.replace(/\s*@.*$/, '').trim()
+  if (cleanedName) return cleanedName
+  return fType || slotObj.label || ''
+}
+
 function normalizePublicPrinter(raw) {
   if (!raw || typeof raw !== 'object') return null
   const id = String(raw.id || '').trim()
@@ -78,6 +118,10 @@ function normalizePublicPrinter(raw) {
   const filamentType = String(raw.filamentType ?? raw.filament_type ?? '').trim()
   const filamentName = String(raw.filamentName ?? raw.filament_name ?? '').trim()
   const filamentColor = String(raw.filamentColor ?? raw.filament_color ?? '').trim()
+  const rawSlots = Array.isArray(raw.filamentSlots ?? raw.filament_slots)
+    ? raw.filamentSlots ?? raw.filament_slots
+    : []
+  const filamentSlots = rawSlots.map((s, idx) => normalizeFilamentSlot(s, idx)).filter(Boolean)
   const layerHeight = normalizeNullableNumber(raw.layerHeight ?? raw.layer_height)
   const infillDensity = String(raw.infillDensity ?? raw.infill_density ?? '').trim()
   const nozzleDiameter = normalizeNullableNumber(raw.nozzleDiameter ?? raw.nozzle_diameter)
@@ -96,6 +140,7 @@ function normalizePublicPrinter(raw) {
     filamentType,
     filamentName,
     filamentColor,
+    filamentSlots,
     layerHeight,
     infillDensity,
     nozzleDiameter,
@@ -110,6 +155,7 @@ function normalizePublicPrinter(raw) {
     filament_type: filamentType,
     filament_name: filamentName,
     filament_color: filamentColor,
+    filament_slots: filamentSlots,
     layer_height: layerHeight,
     infill_density: infillDensity,
     nozzle_diameter: nozzleDiameter,

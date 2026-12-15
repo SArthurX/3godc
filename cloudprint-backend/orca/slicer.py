@@ -25,7 +25,7 @@ from .config import (
     normalize_strength,
 )
 from .gcode import format_time_human, parse_gcode_metadata
-from .profiles import load_3mf_profile
+from .profiles import load_3mf_profile, select_filament_slot_in_cfg
 from .threemf import extract_stl_from_3mf, validate_safe_3mf_zip
 
 _slice_semaphore = asyncio.Semaphore(config.max_concurrent_slices)
@@ -211,6 +211,7 @@ async def execute_slice_job(
     ensure_on_bed: bool,
     enable_support: bool,
     profile_id: str | None,
+    filament_slot: int | None = None,
     preserve_3mf: bool,
 ) -> SliceResponse:
     cleanup_old_jobs(1800)
@@ -259,11 +260,26 @@ async def execute_slice_job(
         isolated_datadir = work_dir / "datadir"
         isolated_datadir.mkdir(parents=True, exist_ok=True)
         extracted_cfg_path = work_dir / "profile_settings.json"
+        has_preserved_3mf = preserve_3mf and any(p.suffix.lower() == ".3mf" for p in input_paths)
+        slot_nozzle_target = prof["nozzle_target"]
+        slot_bed_target = prof["bed_target"]
+        base_cfg_bytes = prof["cli_settings_json"]
+        if filament_slot is not None and not has_preserved_3mf:
+            try:
+                base_cfg_bytes = select_filament_slot_in_cfg(base_cfg_bytes, filament_slot)
+            except ValueError as e:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=str(e),
+                )
+            slots = prof.get("filament_slots") or []
+            if 0 <= filament_slot < len(slots):
+                slot_nozzle_target = slots[filament_slot].get("nozzle_target", slot_nozzle_target)
+                slot_bed_target = slots[filament_slot].get("bed_target", slot_bed_target)
         extracted_cfg_path.write_bytes(
-            apply_strength_overrides(prof["cli_settings_json"], effective_strength)
+            apply_strength_overrides(base_cfg_bytes, effective_strength)
         )
 
-        has_preserved_3mf = preserve_3mf and any(p.suffix.lower() == ".3mf" for p in input_paths)
         cmd = build_orca_command(
             isolated_datadir=isolated_datadir,
             extracted_cfg_path=extracted_cfg_path,
@@ -332,8 +348,8 @@ async def execute_slice_job(
             gcode_filename=target_gcode.name,
             profile_id=prof["profile_id"],
             config_hash=prof["config_hash"],
-            nozzle_target=prof["nozzle_target"],
-            bed_target=prof["bed_target"],
+            nozzle_target=slot_nozzle_target,
+            bed_target=slot_bed_target,
         )
     except HTTPException:
         raise
