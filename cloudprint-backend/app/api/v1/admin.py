@@ -1246,6 +1246,12 @@ async def admin_upload_profile(
         f"🧵 管理員 ({identity}) 上傳 3MF 設定檔 '{prof.profile_id}.3mf' "
         f"(set_active={set_active}, synced={synced})"
     )
+    slot_summary = (
+        f"共 {len(prof.filament_slots)} 槽："
+        + " / ".join(f"{s['label']} {s['filament_type']}" for s in prof.filament_slots)
+        if len(prof.filament_slots) > 1
+        else f"{prof.filament_type}・{prof.filament_name}"
+    )
     return {
         "success": True,
         "active_profile_id": active_id,
@@ -1254,7 +1260,7 @@ async def admin_upload_profile(
         "orca_synced": synced,
         "orca_sync_warning": sync_warning,
         "message": (
-            f"已安全驗證並儲存「{prof.profile_id}.3mf」（{prof.filament_type}・{prof.filament_name}）"
+            f"已安全驗證並儲存「{prof.profile_id}.3mf」（{slot_summary}）"
             + ("，並設為目前預設！" if set_active else "！")
         ),
     }

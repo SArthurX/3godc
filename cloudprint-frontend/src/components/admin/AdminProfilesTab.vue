@@ -301,6 +301,18 @@ function requestDelete(profileId) {
           <div class="flex items-start justify-between gap-3">
             <div class="flex items-center gap-3 min-w-0">
               <div
+                v-if="prof.filament_slots && prof.filament_slots.length > 1"
+                class="w-9 h-9 rounded-full border border-clay overflow-hidden grid grid-cols-2 grid-rows-2 shrink-0 shadow-2xs"
+                :title="`多槽設定檔（共 ${prof.filament_slots.length} 槽）`"
+              >
+                <span
+                  v-for="s in prof.filament_slots.slice(0, 4)"
+                  :key="prof.profile_id + '-sw-' + s.slot"
+                  :style="{ backgroundColor: s.filament_color || '#E8E2D8' }"
+                ></span>
+              </div>
+              <div
+                v-else
                 class="w-9 h-9 rounded-full border border-clay flex items-center justify-center shrink-0 shadow-2xs"
                 :style="{ backgroundColor: prof.filament_color || '#E8E2D8' }"
                 :title="prof.filament_color ? `線材色票 ${prof.filament_color}` : '未指定線材色票'"
@@ -315,7 +327,16 @@ function requestDelete(profileId) {
                   <span class="font-mono text-sm font-semibold text-charcoal truncate">
                     {{ prof.profile_id }}.3mf
                   </span>
-                  <span class="px-2 py-0.5 rounded-full text-[11px] font-medium border border-terracotta/30 bg-terracotta/10 text-terracotta">
+                  <span
+                    v-if="prof.filament_slots && prof.filament_slots.length > 1"
+                    class="px-2 py-0.5 rounded-full text-[11px] font-medium border border-terracotta/30 bg-terracotta/10 text-terracotta"
+                  >
+                    多槽 · {{ prof.filament_slots.length }} 槽耗材
+                  </span>
+                  <span
+                    v-else
+                    class="px-2 py-0.5 rounded-full text-[11px] font-medium border border-terracotta/30 bg-terracotta/10 text-terracotta"
+                  >
                     {{ prof.filament_type || '未標示' }}
                   </span>
                   <span
@@ -325,7 +346,13 @@ function requestDelete(profileId) {
                     ✓ 目前啟用中
                   </span>
                 </div>
-                <p class="text-xs text-charcoal font-medium mt-0.5 truncate" :title="prof.filament_name">
+                <p
+                  v-if="prof.filament_slots && prof.filament_slots.length > 1"
+                  class="text-xs text-warm-gray mt-0.5 truncate"
+                >
+                  {{ prof.filament_slots.map((s) => `${s.label}:${s.filament_type}`).join(' · ') }}
+                </p>
+                <p v-else class="text-xs text-charcoal font-medium mt-0.5 truncate" :title="prof.filament_name">
                   {{ prof.filament_name }}
                   <span v-if="prof.filament_vendor" class="text-warm-gray font-normal">
                     · {{ prof.filament_vendor }}
@@ -358,7 +385,9 @@ function requestDelete(profileId) {
           <!-- Specs Grid -->
           <div class="grid grid-cols-3 gap-2 text-[11px]">
             <div class="rounded bg-cream/90 border border-clay/60 px-2.5 py-2">
-              <span class="block text-light-gray">噴嘴 / 熱床溫度</span>
+              <span class="block text-light-gray">
+                {{ prof.filament_slots && prof.filament_slots.length > 1 ? '槽 1 預設溫度' : '噴嘴 / 熱床溫度' }}
+              </span>
               <span class="font-mono font-medium text-charcoal">
                 {{ prof.nozzle_target }}°C / {{ prof.bed_target }}°C
               </span>
@@ -377,7 +406,44 @@ function requestDelete(profileId) {
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center gap-3 text-[11px] text-warm-gray">
+          <!-- 多槽耗材明細列表（當 3MF 含 2 槽以上時展開各槽完整資訊） -->
+          <div
+            v-if="prof.filament_slots && prof.filament_slots.length > 1"
+            class="rounded-lg border border-clay/70 bg-cream/85 p-3 space-y-2"
+          >
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-medium text-charcoal">內含多槽線材設定（共 {{ prof.filament_slots.length }} 槽）</span>
+              <span class="text-warm-gray">噴嘴 Ø{{ prof.nozzle_diameter ?? '—' }} mm</span>
+            </div>
+            <div class="space-y-1.5">
+              <div
+                v-for="s in prof.filament_slots"
+                :key="prof.profile_id + '-slot-' + s.slot"
+                class="flex flex-wrap items-center justify-between gap-2 rounded border border-clay/60 bg-linen/70 px-2.5 py-1.5 text-[11px]"
+              >
+                <div class="flex items-center gap-2 min-w-0 flex-1">
+                  <span class="font-mono font-semibold text-charcoal shrink-0">{{ s.label }}</span>
+                  <span
+                    class="w-3 h-3 rounded-full border border-charcoal/20 shrink-0"
+                    :style="{ backgroundColor: s.filament_color || '#E8E2D8' }"
+                    :title="s.filament_color || '未指定色票'"
+                  ></span>
+                  <span class="px-1.5 py-0.5 rounded bg-terracotta/10 text-terracotta font-medium text-[10px] shrink-0">
+                    {{ s.filament_type }}
+                  </span>
+                  <span class="text-charcoal truncate" :title="s.filament_name">
+                    {{ s.filament_name }}
+                  </span>
+                </div>
+                <div class="flex items-center gap-2 font-mono text-[10px] text-warm-gray shrink-0">
+                  <span>{{ s.nozzle_target }}°C / {{ s.bed_target }}°C</span>
+                  <span v-if="s.filament_density">· {{ s.filament_density }}g/cm³</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div v-else class="flex flex-wrap items-center gap-3 text-[11px] text-warm-gray">
             <span>噴嘴直徑：Ø{{ prof.nozzle_diameter ?? '—' }} mm</span>
             <span class="text-clay">·</span>
             <span>線材密度：{{ prof.filament_density ?? '—' }} g/cm³</span>
