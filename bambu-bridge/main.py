@@ -14,6 +14,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import ipaddress
+import json
 import logging
 from pathlib import Path
 import re
@@ -277,16 +278,55 @@ async def get_telemetry(target: BambuTarget = Depends(resolve_bambu_target)) -> 
     return client.get_telemetry()
 
 
+def _parse_ams_mapping(raw_mapping: str | None, ams_slot: int | None) -> list[int] | None:
+    """解析 ams_mapping（JSON 陣列或逗號分隔）或單一 ams_slot（0~15）。"""
+    text = (raw_mapping or "").strip()
+    if text:
+        parsed_vals: list[int] = []
+        try:
+            if text.startswith("["):
+                loaded = json.loads(text)
+                if not isinstance(loaded, list):
+                    raise ValueError("ams_mapping 須為整數陣列")
+                parsed_vals = [int(x) for x in loaded]
+            else:
+                parsed_vals = [int(part.strip()) for part in text.split(",") if part.strip()]
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"無效的 ams_mapping 格式: {exc}",
+            )
+        if not parsed_vals or len(parsed_vals) > 16 or any(v < -1 or v > 15 for v in parsed_vals):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="ams_mapping 槽位編號須介於 -1 ~ 15（0=槽1、1=槽2、2=槽3、3=槽4）",
+            )
+        return parsed_vals
+
+    if ams_slot is not None:
+        if ams_slot < 0 or ams_slot > 15:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="ams_slot 槽位編號須介於 0 ~ 15（0=槽1、1=槽2、2=槽3、3=槽4）",
+            )
+        return [ams_slot]
+
+    return None
+
+
 @app.post("/print", summary="上傳 G-code / 3MF 並自動透過 FTPS + MQTT 開印", dependencies=[Depends(require_bridge_auth)])
 async def upload_and_start_print(
     file: UploadFile = File(...),
     use_ams: bool = Form(False),
+    ams_slot: int | None = Form(None),
+    ams_mapping: str | None = Form(None),
     bed_leveling: bool = Form(True),
     timelapse: bool = Form(True),
     subtask_name: str | None = Form(None),
     target: BambuTarget = Depends(resolve_bambu_target),
 ) -> dict[str, Any]:
     _require_serial(target)
+    parsed_ams_mapping = _parse_ams_mapping(ams_mapping, ams_slot)
     raw_name = (file.filename or "print.gcode").strip()
     lower_name = raw_name.lower()
     if not lower_name.endswith((".gcode", ".3mf")):
@@ -343,6 +383,7 @@ async def upload_and_start_print(
         uploaded_name,
         subtask_name=eff_subtask,
         use_ams=use_ams,
+        ams_mapping=parsed_ams_mapping,
         bed_leveling=bed_leveling,
         timelapse=timelapse,
         md5=file_md5,
@@ -357,6 +398,8 @@ async def upload_and_start_print(
         "success": True,
         "remote_filename": uploaded_name,
         "subtask_name": eff_subtask,
+        "use_ams": use_ams,
+        "ams_mapping": parsed_ams_mapping if use_ams else None,
         "size_bytes": len(threemf_bytes),
         "md5": file_md5,
     }

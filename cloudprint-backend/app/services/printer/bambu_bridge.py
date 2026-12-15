@@ -8,6 +8,7 @@ CloudPrint Backend — Bambu Bridge 列印機驅動 (BambuBridgePrinterDriver)
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,57 @@ def _parse_bool_option(raw: str | None, default: bool) -> bool:
     if raw is None or raw == "":
         return default
     return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _parse_ams_slot(raw: Any, default: int = 0) -> int:
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        val = int(str(raw).strip())
+        return val if 0 <= val <= 15 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _sanitize_ams_trays(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw[:16]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            slot = int(item.get("slot", len(out)))
+        except (TypeError, ValueError):
+            continue
+        if not (0 <= slot <= 15):
+            continue
+        tray_id = int(item.get("tray_id", slot % 4))
+        ams_id = int(item.get("ams_id", slot // 4))
+        label = str(item.get("label") or f"A{tray_id + 1}").strip()[:12]
+        material = str(item.get("material") or "").strip()[:32]
+        sub_brand = str(item.get("sub_brand") or "").strip()[:48]
+        color = str(item.get("color") or "").strip()[:16]
+        raw_remain = item.get("remain")
+        remain: int | None = None
+        if isinstance(raw_remain, (int, float)) and 0 <= int(raw_remain) <= 100:
+            remain = int(raw_remain)
+        out.append(
+            {
+                "slot": slot,
+                "ams_id": ams_id,
+                "tray_id": tray_id,
+                "label": label,
+                "material": material,
+                "sub_brand": sub_brand,
+                "color": color,
+                "empty": bool(item.get("empty", not bool(material))),
+                "active": bool(item.get("active", False)),
+                "remain": remain,
+            }
+        )
+    out.sort(key=lambda x: x["slot"])
+    return out
 
 
 class BambuBridgePrinterDriver(PrinterDriver):
@@ -146,6 +198,16 @@ class BambuBridgePrinterDriver(PrinterDriver):
         )
         is_connected = bool(data.get("is_connected", True))
         error_message = str(data.get("error_message") or "").strip()
+        ams_trays = _sanitize_ams_trays(data.get("ams_trays"))
+        raw_tray_now = data.get("ams_tray_now")
+        ams_tray_now: int | None = None
+        if raw_tray_now is not None and str(raw_tray_now).strip() != "":
+            try:
+                parsed_now = int(raw_tray_now)
+                if 0 <= parsed_now <= 15 or parsed_now == 254:
+                    ams_tray_now = parsed_now
+            except (TypeError, ValueError):
+                ams_tray_now = None
 
         return PrinterTelemetry(
             nozzle_temp=round(nozzle_temp, 1),
@@ -158,6 +220,8 @@ class BambuBridgePrinterDriver(PrinterDriver):
             print_duration=print_duration,
             is_connected=is_connected,
             error_message=error_message,
+            ams_trays=ams_trays,
+            ams_tray_now=ams_tray_now,
         )
 
     async def get_telemetry(self) -> PrinterTelemetry:
@@ -195,12 +259,20 @@ class BambuBridgePrinterDriver(PrinterDriver):
     async def test_connection(self) -> dict[str, Any]:
         t = await self.get_telemetry()
         if t.is_connected:
+            ams_note = ""
+            if t.ams_trays:
+                loaded = [f"{tr['label']}:{tr['material']}" for tr in t.ams_trays if not tr.get("empty")]
+                ams_note = f"，AMS 偵測 {len(loaded)}/{len(t.ams_trays)} 槽有線" + (
+                    f"（{' / '.join(loaded)}）" if loaded else ""
+                )
             return {
                 "connected": True,
                 "state": t.state.value,
                 "nozzle_temp": t.nozzle_temp,
                 "bed_temp": t.bed_temp,
-                "message": f"Bambu Bridge 連線成功（狀態：{t.state.value}，噴嘴 {t.nozzle_temp}°C / 熱床 {t.bed_temp}°C）",
+                "ams_trays": t.ams_trays,
+                "ams_tray_now": t.ams_tray_now,
+                "message": f"Bambu Bridge 連線成功（狀態：{t.state.value}，噴嘴 {t.nozzle_temp}°C / 熱床 {t.bed_temp}°C{ams_note}）",
             }
         # 若 /telemetry 顯示 MQTT 尚未連上但 /health 可達，回傳精準診斷訊息
         try:
@@ -230,9 +302,20 @@ class BambuBridgePrinterDriver(PrinterDriver):
 
         opts = self._config.driver_options or {}
         use_ams = _parse_bool_option(opts.get("use_ams"), default=self._config.max_colors > 1)
+        ams_slot = _parse_ams_slot(order.get("ams_slot"), default=_parse_ams_slot(opts.get("ams_slot"), default=0))
         bed_leveling = _parse_bool_option(opts.get("bed_leveling"), default=True)
         timelapse = bool(self._config.timelapse_enabled and settings.timelapse_enabled)
         subtask_name = str(order.get("gcode_filename") or artifact_path.name)
+
+        form_data: dict[str, str] = {
+            "use_ams": str(use_ams).lower(),
+            "bed_leveling": str(bed_leveling).lower(),
+            "timelapse": str(timelapse).lower(),
+            "subtask_name": subtask_name,
+        }
+        if use_ams:
+            form_data["ams_slot"] = str(ams_slot)
+            form_data["ams_mapping"] = json.dumps([ams_slot])
 
         try:
             content = artifact_path.read_bytes()
@@ -240,12 +323,7 @@ class BambuBridgePrinterDriver(PrinterDriver):
             resp = await client.post(
                 "/print",
                 files={"file": (artifact_path.name, content, "application/octet-stream")},
-                data={
-                    "use_ams": str(use_ams).lower(),
-                    "bed_leveling": str(bed_leveling).lower(),
-                    "timelapse": str(timelapse).lower(),
-                    "subtask_name": subtask_name,
-                },
+                data=form_data,
                 timeout=max(self._timeout, 60.0),
             )
             if resp.status_code != 200:
@@ -253,7 +331,10 @@ class BambuBridgePrinterDriver(PrinterDriver):
                     f"❌ Bambu Bridge ({self.printer_id}) 開印失敗 (HTTP {resp.status_code}): {resp.text[:200]}"
                 )
                 return False
-            logger.info(f"🚀 Bambu Bridge ({self.printer_id}) 已上傳並啟動列印: {artifact_path.name}")
+            ams_desc = f"AMS 槽 {ams_slot + 1}" if use_ams else "外掛料架"
+            logger.info(
+                f"🚀 Bambu Bridge ({self.printer_id}) 已上傳並啟動列印 ({ams_desc}): {artifact_path.name}"
+            )
             return True
         except Exception as exc:
             logger.error(f"❌ Bambu Bridge ({self.printer_id}) 派工失敗: {exc}")

@@ -83,6 +83,10 @@ def telemetry_to_dict(t, *, printer_id: str | None = None, driver=None) -> dict:
         "snapshot_url": f"/api/v1/printer/snapshot{suffix}",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    ams_trays = getattr(t, "ams_trays", None)
+    if isinstance(ams_trays, list) and ams_trays:
+        out["ams_trays"] = ams_trays
+        out["ams_tray_now"] = getattr(t, "ams_tray_now", None)
     if driver is not None:
         out["printer_id"] = driver.printer_id
         out["printer_name"] = driver.name

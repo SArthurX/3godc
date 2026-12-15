@@ -70,6 +70,8 @@ const form = reactive({
   bambu_ip: '',
   bambu_serial: '',
   bambu_access_code: '',
+  bambu_use_ams: true,
+  bambu_ams_slot: 0,
   clear_driver_secret: false,
 })
 
@@ -108,6 +110,8 @@ function resetFormForCreate(preset = 'moonraker') {
     bambu_ip: '',
     bambu_serial: '',
     bambu_access_code: '',
+    bambu_use_ams: isBambuBridge,
+    bambu_ams_slot: 0,
     clear_driver_secret: false,
   })
   editorOpen.value = true
@@ -147,6 +151,11 @@ function openEdit(printer) {
     bambu_ip: opts.bambu_ip || '',
     bambu_serial: opts.bambu_serial || '',
     bambu_access_code: '',
+    bambu_use_ams:
+      opts.use_ams !== undefined
+        ? ['1', 'true', 'yes', 'on'].includes(String(opts.use_ams).toLowerCase())
+        : Number(printer.max_colors || 1) > 1,
+    bambu_ams_slot: Math.max(0, Math.min(15, Number.parseInt(String(opts.ams_slot ?? '0'), 10) || 0)),
     clear_driver_secret: false,
   })
   editorOpen.value = true
@@ -225,6 +234,8 @@ function buildPayload() {
     if (form.bambu_ip.trim()) driverOptions.bambu_ip = form.bambu_ip.trim()
     if (form.bambu_serial.trim()) driverOptions.bambu_serial = form.bambu_serial.trim()
     if (form.bambu_access_code.trim()) driverOptions.access_code = form.bambu_access_code.trim()
+    driverOptions.use_ams = form.bambu_use_ams ? 'true' : 'false'
+    driverOptions.ams_slot = String(Math.max(0, Math.min(15, Number(form.bambu_ams_slot) || 0)))
     payload.driver_options = driverOptions
   }
 
@@ -307,6 +318,79 @@ function quickSetDefault(printer) {
       timelapse_enabled: printer.timelapse_enabled !== false,
       use_global_auth: printer.use_global_auth !== false,
       driver_options: printer.driver_options || {},
+    },
+  })
+}
+
+function isPrinterUsingAms(printer) {
+  const raw = printer?.driver_options?.use_ams
+  if (raw !== undefined && raw !== '') {
+    return ['1', 'true', 'yes', 'on'].includes(String(raw).toLowerCase())
+  }
+  return Number(printer?.max_colors || 1) > 1
+}
+
+function getPrinterAmsSlot(printer) {
+  const n = Number.parseInt(String(printer?.driver_options?.ams_slot ?? '0'), 10)
+  return Number.isFinite(n) && n >= 0 && n <= 15 ? n : 0
+}
+
+function formatAmsSlotLabel(slot) {
+  const idx = Number.isFinite(slot) ? Math.max(0, Math.min(15, slot)) : 0
+  const unitChar = String.fromCharCode(65 + Math.floor(idx / 4))
+  return `${unitChar}${(idx % 4) + 1}`
+}
+
+function buildFallbackAmsTrays(liveTrays) {
+  if (Array.isArray(liveTrays) && liveTrays.length > 0) {
+    return liveTrays
+  }
+  return [0, 1, 2, 3].map((slot) => ({
+    slot,
+    label: `A${slot + 1}`,
+    material: '',
+    sub_brand: '',
+    color: '',
+    empty: true,
+    active: false,
+    unprobed: true,
+  }))
+}
+
+const editorAmsTrays = computed(() => {
+  const testTrays = props.draftTestResult?.ams_trays
+  if (Array.isArray(testTrays) && testTrays.length > 0) return testTrays
+  const origTrays = editingOriginal.value?.telemetry?.ams_trays
+  return buildFallbackAmsTrays(origTrays)
+})
+
+function quickSelectAmsSlot(printer, slot, useAms = true) {
+  emit('update', {
+    printerId: printer.id,
+    payload: {
+      id: printer.id,
+      name: printer.name,
+      driver: printer.driver,
+      material_label: printer.material_label || '',
+      enabled: printer.enabled !== false,
+      is_default: Boolean(printer.is_default),
+      artifact_format: printer.artifact_format,
+      max_colors: printer.max_colors,
+      profile_ids: printer.profile_ids || [],
+      tags: printer.tags || [],
+      host: printer.host || '',
+      timeout_sec: printer.timeout_sec || 10,
+      webcam_stream_url: printer.webcam_stream_url || '',
+      webcam_snapshot_url: printer.webcam_snapshot_url || '',
+      camera_flip_vertical: printer.camera_flip_vertical !== false,
+      camera_mirror_horizontal: Boolean(printer.camera_mirror_horizontal),
+      timelapse_enabled: printer.timelapse_enabled !== false,
+      use_global_auth: printer.use_global_auth !== false,
+      driver_options: {
+        ...(printer.driver_options || {}),
+        use_ams: useAms ? 'true' : 'false',
+        ams_slot: String(Math.max(0, Math.min(15, Number(slot) || 0))),
+      },
     },
   })
 }
@@ -588,6 +672,53 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
               </label>
             </div>
           </div>
+          <!-- AMS / AMS Lite 進料設定 -->
+          <div class="pt-2 border-t border-sage/25 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="inline-flex items-center gap-2 cursor-pointer">
+                <input v-model="form.bambu_use_ams" type="checkbox" class="accent-terracotta w-4 h-4" />
+                <span class="font-medium text-charcoal">使用 AMS / AMS Lite 自動進料</span>
+              </label>
+              <span class="text-[11px] text-warm-gray">
+                {{ form.bambu_use_ams ? `目前開印進料槽：${formatAmsSlotLabel(form.bambu_ams_slot)}（槽 ${form.bambu_ams_slot + 1}）` : '已關閉 AMS（改走外掛料架 External Spool）' }}
+              </span>
+            </div>
+
+            <div v-if="form.bambu_use_ams" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <button
+                v-for="tray in editorAmsTrays"
+                :key="'edit-ams-' + tray.slot"
+                type="button"
+                @click="form.bambu_ams_slot = tray.slot"
+                class="p-2.5 rounded-lg border text-left transition-all cursor-pointer space-y-1"
+                :class="
+                  form.bambu_ams_slot === tray.slot
+                    ? 'border-terracotta bg-terracotta/10 ring-1 ring-terracotta/40'
+                    : 'border-clay bg-cream hover:border-stone'
+                "
+              >
+                <div class="flex items-center justify-between gap-1.5">
+                  <span class="font-mono font-semibold text-charcoal text-[11px]">
+                    {{ tray.label }} · 槽 {{ tray.slot + 1 }}
+                  </span>
+                  <span
+                    class="w-3.5 h-3.5 rounded-full border border-charcoal/20 shrink-0"
+                    :style="tray.color ? { backgroundColor: tray.color } : {}"
+                    :class="tray.color ? '' : 'bg-clay/40'"
+                    :title="tray.color || '未回報顏色'"
+                  ></span>
+                </div>
+                <p class="text-[11px] truncate" :class="tray.empty ? 'text-warm-gray' : 'text-charcoal font-medium'">
+                  {{ tray.unprobed ? '待連線偵測' : tray.empty ? '空槽 / 未設定' : (tray.sub_brand || tray.material) }}
+                </p>
+                <div class="flex items-center justify-between text-[10px] text-warm-gray">
+                  <span>{{ tray.active ? '● 目前進料中' : (form.bambu_ams_slot === tray.slot ? '✓ 開印使用此槽' : '點擊選用') }}</span>
+                  <span v-if="tray.remain !== null && tray.remain !== undefined">{{ tray.remain }}%</span>
+                </div>
+              </button>
+            </div>
+          </div>
+
           <p class="text-[11px] text-warm-gray">
             ✦ 鏡頭網址留空時，自動使用 Bambu Bridge 內建的 Port 6000 鏡頭 (<code class="px-1 bg-cream rounded">/camera/stream</code>) 與快照 (<code class="px-1 bg-cream rounded">/camera/snapshot</code>)。
           </p>
@@ -875,6 +1006,65 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
                 <span v-if="p.driver_options?.bambu_serial">序號：{{ p.driver_options.bambu_serial }}</span>
                 <span v-if="p.has_driver_secret" class="text-sage">Access Code ✓</span>
               </p>
+
+              <!-- Bambu AMS / AMS Lite 即時槽位狀態與快速切換 -->
+              <div
+                v-if="p.driver === 'bambu_bridge'"
+                class="pt-2 mt-1.5 border-t border-clay/50 space-y-1.5"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span class="text-warm-gray">
+                    進料來源：
+                    <strong class="text-charcoal">
+                      {{
+                        isPrinterUsingAms(p)
+                          ? `AMS ${formatAmsSlotLabel(getPrinterAmsSlot(p))}（槽 ${getPrinterAmsSlot(p) + 1}）`
+                          : '外掛料架 (External Spool)'
+                      }}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    @click="quickSelectAmsSlot(p, getPrinterAmsSlot(p), !isPrinterUsingAms(p))"
+                    :disabled="saving"
+                    class="text-[10px] px-2 py-0.5 rounded border border-clay bg-linen hover:border-terracotta text-warm-gray hover:text-charcoal cursor-pointer disabled:opacity-40"
+                  >
+                    {{ isPrinterUsingAms(p) ? '改走外掛料架' : '切換使用 AMS' }}
+                  </button>
+                </div>
+
+                <div
+                  v-if="p.telemetry?.ams_trays?.length || isPrinterUsingAms(p)"
+                  class="grid grid-cols-2 sm:grid-cols-4 gap-1.5"
+                >
+                  <button
+                    v-for="tray in buildFallbackAmsTrays(p.telemetry?.ams_trays)"
+                    :key="p.id + '-ams-' + tray.slot"
+                    type="button"
+                    @click="quickSelectAmsSlot(p, tray.slot, true)"
+                    :disabled="saving"
+                    :title="`點擊將下筆開印切換至 AMS ${tray.label}（槽 ${tray.slot + 1}）`"
+                    class="px-2 py-1.5 rounded border text-left transition-colors cursor-pointer disabled:opacity-50"
+                    :class="
+                      isPrinterUsingAms(p) && getPrinterAmsSlot(p) === tray.slot
+                        ? 'border-terracotta bg-terracotta/12 text-charcoal ring-1 ring-terracotta/30'
+                        : 'border-clay/70 bg-linen/80 hover:border-terracotta/60 text-warm-gray'
+                    "
+                  >
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="font-mono text-[10px] font-semibold text-charcoal">{{ tray.label }}</span>
+                      <span
+                        class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
+                        :style="tray.color ? { backgroundColor: tray.color } : {}"
+                        :class="tray.color ? '' : 'bg-clay/40'"
+                      ></span>
+                    </div>
+                    <p class="text-[10px] truncate mt-0.5" :class="tray.empty ? 'text-warm-gray/80' : 'text-charcoal'">
+                      {{ tray.unprobed ? '待回報' : tray.empty ? '空槽' : (tray.sub_brand || tray.material) }}
+                    </p>
+                  </button>
+                </div>
+              </div>
             </template>
             <template v-else>
               <p class="text-charcoal">

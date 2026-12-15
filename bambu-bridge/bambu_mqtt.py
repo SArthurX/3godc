@@ -56,6 +56,76 @@ def _safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
+def _normalize_hex_color(raw: Any) -> str:
+    """將 Bambu 8 碼 RGBA（如 E0B8CDFF）或 6 碼 RGB 轉為標準 #RRGGBB；無效回傳空字串。"""
+    s = str(raw or "").strip().lstrip("#").upper()
+    if len(s) == 8:
+        s = s[:6]
+    if len(s) == 6 and all(ch in "0123456789ABCDEF" for ch in s):
+        return f"#{s}"
+    return ""
+
+
+def parse_ams_trays(raw_print: dict[str, Any]) -> tuple[list[dict[str, Any]], int | None]:
+    """從 Bambu MQTT `print.ams` 區塊解析各 AMS / AMS Lite 槽位耗材與目前進料槽。"""
+    ams_root = raw_print.get("ams")
+    if not isinstance(ams_root, dict):
+        return [], None
+
+    raw_tray_now = ams_root.get("tray_now")
+    tray_now: int | None = None
+    if raw_tray_now is not None and str(raw_tray_now).strip() != "":
+        parsed_now = _safe_int(raw_tray_now, -1)
+        if 0 <= parsed_now <= 15 or parsed_now == 254:
+            tray_now = parsed_now
+
+    ams_units = ams_root.get("ams")
+    if not isinstance(ams_units, list):
+        return [], tray_now
+
+    trays: list[dict[str, Any]] = []
+    for unit_idx, unit in enumerate(ams_units):
+        if not isinstance(unit, dict):
+            continue
+        ams_id = _safe_int(unit.get("id"), unit_idx)
+        raw_trays = unit.get("tray")
+        if not isinstance(raw_trays, list):
+            continue
+        unit_prefix = chr(65 + ams_id) if 0 <= ams_id < 26 else f"M{ams_id}"
+        for tray_idx, tray in enumerate(raw_trays):
+            if not isinstance(tray, dict):
+                continue
+            tray_id = _safe_int(tray.get("id"), tray_idx)
+            slot = ams_id * 4 + tray_id
+            material = str(tray.get("tray_type") or "").strip()
+            sub_brand = str(tray.get("tray_sub_brands") or "").strip()
+            color = _normalize_hex_color(tray.get("tray_color"))
+            raw_remain = tray.get("remain")
+            remain: int | None = None
+            if raw_remain is not None and str(raw_remain).strip() != "":
+                r_val = _safe_int(raw_remain, -1)
+                if 0 <= r_val <= 100:
+                    remain = r_val
+
+            trays.append(
+                {
+                    "slot": slot,
+                    "ams_id": ams_id,
+                    "tray_id": tray_id,
+                    "label": f"{unit_prefix}{tray_id + 1}",
+                    "material": material,
+                    "sub_brand": sub_brand,
+                    "color": color,
+                    "empty": not bool(material),
+                    "active": tray_now == slot,
+                    "remain": remain,
+                }
+            )
+
+    trays.sort(key=lambda item: item["slot"])
+    return trays, tray_now
+
+
 class BambuMQTTClient:
     """線程安全之 Bambu Lab LAN MQTT 客戶端，維護即時增量合併後的遙測狀態。"""
 
@@ -219,9 +289,17 @@ class BambuMQTTClient:
             return
         now = time.time()
         with self._lock:
-            # 僅針對非空狀態更新進行欄位合併（保留未被本封包覆蓋的既數值）
+            # 僅針對非空狀態更新進行欄位合併（保留未被本封包覆蓋的既數值；ams 採巢狀合併避免局部封包洗掉槽位列表）
             for key, value in print_block.items():
-                if value is not None:
+                if value is None:
+                    continue
+                if key == "ams" and isinstance(value, dict) and isinstance(self._raw_print.get("ams"), dict):
+                    merged_ams = dict(self._raw_print["ams"])
+                    for ak, av in value.items():
+                        if av is not None:
+                            merged_ams[ak] = av
+                    self._raw_print["ams"] = merged_ams
+                else:
                     self._raw_print[key] = value
             self._last_report_ts = now
 
@@ -276,6 +354,8 @@ class BambuMQTTClient:
         if not error_message and print_error != 0:
             error_message = f"Bambu print_error: 0x{print_error:08X}"
 
+        ams_trays, ams_tray_now = parse_ams_trays(raw)
+
         return {
             "is_connected": connected,
             "state": state,
@@ -300,6 +380,8 @@ class BambuMQTTClient:
             "total_layer_num": total_layer_num,
             "print_error": print_error,
             "error_message": error_message,
+            "ams_trays": ams_trays,
+            "ams_tray_now": ams_tray_now,
             "last_report_ts": last_report_ts,
         }
 
@@ -334,6 +416,7 @@ class BambuMQTTClient:
         subtask_name: str,
         *,
         use_ams: bool = False,
+        ams_mapping: list[int] | None = None,
         bed_leveling: bool = True,
         timelapse: bool = True,
         md5: str = "",
@@ -342,29 +425,34 @@ class BambuMQTTClient:
         """發送 `project_file` 指令啟動 SD 卡上的 `.gcode.3mf` 列印任務。"""
         clean_file = remote_filename.lstrip("/")
         clean_subtask = (subtask_name or clean_file).strip()[:120]
-        payload = {
-            "print": {
-                "sequence_id": self._next_seq(),
-                "command": "project_file",
-                "param": plate_param,
-                "project_id": "0",
-                "profile_id": "0",
-                "task_id": "0",
-                "subtask_id": "0",
-                "subtask_name": clean_subtask,
-                "file": "",
-                "url": f"ftp:///{clean_file}",
-                "md5": (md5 or "").strip().lower(),
-                "timelapse": bool(timelapse),
-                "bed_type": "auto",
-                "bed_leveling": bool(bed_leveling),
-                "bed_levelling": bool(bed_leveling),
-                "flow_cali": False,
-                "vibration_cali": False,
-                "layer_inspect": False,
-                "use_ams": bool(use_ams),
-            }
+        print_cmd: dict[str, Any] = {
+            "sequence_id": self._next_seq(),
+            "command": "project_file",
+            "param": plate_param,
+            "project_id": "0",
+            "profile_id": "0",
+            "task_id": "0",
+            "subtask_id": "0",
+            "subtask_name": clean_subtask,
+            "file": "",
+            "url": f"ftp:///{clean_file}",
+            "md5": (md5 or "").strip().lower(),
+            "timelapse": bool(timelapse),
+            "bed_type": "auto",
+            "bed_leveling": bool(bed_leveling),
+            "bed_levelling": bool(bed_leveling),
+            "flow_cali": False,
+            "vibration_cali": False,
+            "layer_inspect": False,
+            "use_ams": bool(use_ams),
         }
+        if use_ams:
+            cleaned_mapping = [
+                int(x) for x in (ams_mapping if ams_mapping is not None else [0])
+                if isinstance(x, (int, float)) and -1 <= int(x) <= 15
+            ]
+            print_cmd["ams_mapping"] = cleaned_mapping or [0]
+        payload = {"print": print_cmd}
         return self._publish(payload)
 
     def pause_print(self) -> bool:

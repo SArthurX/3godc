@@ -306,6 +306,91 @@ class TestBambuBridgePrinterDriver(unittest.TestCase):
         self.assertEqual(len(cancel_hits), 2)
         self.assertTrue(all(c[2] == "bridge-secret-123" for c in calls))
 
+    def test_ams_telemetry_and_slot_dispatch(self) -> None:
+        captured_print_bodies: list[bytes] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET" and request.url.path == "/telemetry":
+                return httpx.Response(
+                    200,
+                    json={
+                        "is_connected": True,
+                        "state": "standby",
+                        "nozzle_temp": 32.0,
+                        "bed_temp": 26.0,
+                        "ams_tray_now": 2,
+                        "ams_trays": [
+                            {"slot": 0, "ams_id": 0, "tray_id": 0, "label": "A1", "material": "PLA", "sub_brand": "PLA Matte", "color": "#E0B8CD", "empty": False, "active": False, "remain": 80},
+                            {"slot": 1, "ams_id": 0, "tray_id": 1, "label": "A2", "material": "", "sub_brand": "", "color": "", "empty": True, "active": False, "remain": None},
+                            {"slot": 2, "ams_id": 0, "tray_id": 2, "label": "A3", "material": "PETG", "sub_brand": "PETG Basic", "color": "#111111", "empty": False, "active": True, "remain": 45},
+                            {"slot": 3, "ams_id": 0, "tray_id": 3, "label": "A4", "material": "PLA", "sub_brand": "PLA Basic", "color": "#FFFFFF", "empty": False, "active": False, "remain": 100},
+                        ],
+                    },
+                )
+            if request.method == "POST" and request.url.path == "/print":
+                captured_print_bodies.append(request.content)
+                return httpx.Response(200, json={"success": True, "remote_filename": "job.gcode.3mf", "use_ams": True, "ams_mapping": [2]})
+            return httpx.Response(404)
+
+        async def _run() -> None:
+            cfg = self._make_config(
+                driver_options={
+                    "bambu_ip": "192.168.0.100",
+                    "bambu_serial": "0300CA5B2000084",
+                    "access_code": "12345678",
+                    "use_ams": "true",
+                    "ams_slot": "2",
+                }
+            )
+            drv = BambuBridgePrinterDriver(cfg)
+            mock_client = httpx.AsyncClient(
+                base_url=drv.base_url,
+                headers=drv.effective_headers,
+                transport=httpx.MockTransport(handler),
+            )
+            drv._client = mock_client
+            drv._client_signature = (drv.base_url, drv._timeout, tuple(sorted(drv.effective_headers.items())))
+
+            try:
+                t = await drv.get_telemetry()
+                self.assertEqual(len(t.ams_trays), 4)
+                self.assertEqual(t.ams_tray_now, 2)
+                self.assertEqual(t.ams_trays[0]["color"], "#E0B8CD")
+                self.assertTrue(t.ams_trays[2]["active"])
+
+                conn = await drv.test_connection()
+                self.assertTrue(conn["connected"])
+                self.assertEqual(len(conn["ams_trays"]), 4)
+                self.assertIn("AMS 偵測 3/4 槽有線", conn["message"])
+
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    gcode_file = Path(tmpdir) / "a1m_job.gcode"
+                    gcode_file.write_text("G28\n", encoding="utf-8")
+
+                    ok_default = await drv.dispatch_artifact(
+                        gcode_file,
+                        order={"id": "CP-AMS-1", "gcode_filename": "a1m_job.gcode"},
+                    )
+                    self.assertTrue(ok_default)
+
+                    ok_override = await drv.dispatch_artifact(
+                        gcode_file,
+                        order={"id": "CP-AMS-2", "gcode_filename": "a1m_job.gcode", "ams_slot": 3},
+                    )
+                    self.assertTrue(ok_override)
+            finally:
+                await drv.close()
+
+        asyncio.run(_run())
+        self.assertEqual(len(captured_print_bodies), 2)
+        body0 = captured_print_bodies[0].decode("utf-8", errors="ignore")
+        body1 = captured_print_bodies[1].decode("utf-8", errors="ignore")
+        self.assertIn('name="use_ams"\r\n\r\ntrue', body0)
+        self.assertIn('name="ams_slot"\r\n\r\n2', body0)
+        self.assertIn('name="ams_mapping"\r\n\r\n[2]', body0)
+        self.assertIn('name="ams_slot"\r\n\r\n3', body1)
+        self.assertIn('name="ams_mapping"\r\n\r\n[3]', body1)
+
 
 class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
     """驗證 /api/v1/site-config、/api/v1/slice-estimate 與 /api/v1/commerce/checkout 多機台支援。"""

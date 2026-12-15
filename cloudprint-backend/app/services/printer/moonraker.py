@@ -59,6 +59,10 @@ class PrinterTelemetry:
     is_connected: bool = False
     error_message: str = ""
 
+    # 選填：AMS / AMS Lite 槽位即時耗材狀態（Bambu Bridge 回報）
+    ams_trays: list[dict[str, Any]] = field(default_factory=list)
+    ams_tray_now: int | None = None
+
 
 # ── Moonraker 客戶端 ─────────────────────────────────
 
