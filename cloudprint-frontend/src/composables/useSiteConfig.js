@@ -26,6 +26,7 @@ export const slicerConfig = reactive({
   configHash: '',
   machineName: '',
   processName: '',
+  materialDisplayName: '',
   filamentName: '',
   filamentType: '',
   filamentColor: '',
@@ -37,6 +38,118 @@ export const slicerConfig = reactive({
   bedTarget: null,
   buildVolume: null,
 })
+
+// ── 已啟用之公開列印機台清單（由後端 /api/v1/site-config 動態同步） ──
+export const availablePrinters = reactive([])
+
+function normalizeBuildVolume(bv) {
+  if (
+    bv &&
+    Number.isFinite(Number(bv.x)) &&
+    Number.isFinite(Number(bv.y)) &&
+    Number.isFinite(Number(bv.z)) &&
+    Number(bv.x) > 0 &&
+    Number(bv.y) > 0 &&
+    Number(bv.z) > 0
+  ) {
+    return {
+      x: Number(bv.x),
+      y: Number(bv.y),
+      z: Number(bv.z),
+    }
+  }
+  return null
+}
+
+function normalizeNullableNumber(val) {
+  return val !== undefined && val !== null && val !== '' && Number.isFinite(Number(val))
+    ? Number(val)
+    : null
+}
+
+function normalizePublicPrinter(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const id = String(raw.id || '').trim()
+  if (!id) return null
+  const isDefault = Boolean(raw.isDefault ?? raw.is_default)
+  const profileId = String(raw.profileId ?? raw.profile_id ?? '').trim()
+  const configHash = String(raw.configHash ?? raw.config_hash ?? '').trim()
+  const materialLabel = String(raw.materialLabel ?? raw.material_label ?? '').trim()
+  const filamentType = String(raw.filamentType ?? raw.filament_type ?? '').trim()
+  const filamentName = String(raw.filamentName ?? raw.filament_name ?? '').trim()
+  const filamentColor = String(raw.filamentColor ?? raw.filament_color ?? '').trim()
+  const layerHeight = normalizeNullableNumber(raw.layerHeight ?? raw.layer_height)
+  const infillDensity = String(raw.infillDensity ?? raw.infill_density ?? '').trim()
+  const nozzleDiameter = normalizeNullableNumber(raw.nozzleDiameter ?? raw.nozzle_diameter)
+  const nozzleTarget = normalizeNullableNumber(raw.nozzleTarget ?? raw.nozzle_target)
+  const bedTarget = normalizeNullableNumber(raw.bedTarget ?? raw.bed_target)
+  const buildVolume = normalizeBuildVolume(raw.buildVolume ?? raw.build_volume)
+
+  return {
+    id,
+    name: String(raw.name || id).trim(),
+    driver: String(raw.driver || '').trim(),
+    isDefault,
+    profileId,
+    configHash,
+    materialLabel,
+    filamentType,
+    filamentName,
+    filamentColor,
+    layerHeight,
+    infillDensity,
+    nozzleDiameter,
+    nozzleTarget,
+    bedTarget,
+    buildVolume,
+    // snake_case safety aliases
+    is_default: isDefault,
+    profile_id: profileId,
+    config_hash: configHash,
+    material_label: materialLabel,
+    filament_type: filamentType,
+    filament_name: filamentName,
+    filament_color: filamentColor,
+    layer_height: layerHeight,
+    infill_density: infillDensity,
+    nozzle_diameter: nozzleDiameter,
+    nozzle_target: nozzleTarget,
+    bed_target: bedTarget,
+    build_volume: buildVolume,
+  }
+}
+
+/**
+ * 格式化對外顯示之線材名稱（避免暴露線材廠牌或機型）
+ * 優先順序：機台專屬 materialLabel -> 全站自訂 materialDisplayName -> filamentType（filamentName）
+ */
+export function formatPublicMaterialLabel({
+  materialLabel,
+  materialDisplayName,
+  filamentType,
+  filamentName,
+  material_label,
+  material_display_name,
+  filament_type,
+  filament_name,
+} = {}) {
+  const customPrinterLabel = String(materialLabel ?? material_label ?? '').trim()
+  if (customPrinterLabel) return customPrinterLabel
+
+  const customSiteLabel = String(materialDisplayName ?? material_display_name ?? '').trim()
+  if (customSiteLabel) return customSiteLabel
+
+  const typeText = String(filamentType ?? filament_type ?? '').trim()
+  const nameText = String(filamentName ?? filament_name ?? '').trim()
+
+  if (typeText && nameText) {
+    if (nameText.toLowerCase().startsWith(typeText.toLowerCase())) {
+      return nameText
+    }
+    return `${typeText}（${nameText}）`
+  }
+  return nameText || typeText || ''
+}
 
 // ── 攝影機方向與 WebSocket 端點 ──
 export const cameraConfig = reactive({
@@ -135,52 +248,29 @@ export function applySiteConfigPayload(data) {
     slicerConfig.configHash = s.config_hash || ''
     slicerConfig.machineName = s.machine_name || ''
     slicerConfig.processName = s.process_name || ''
+    slicerConfig.materialDisplayName = String(s.material_display_name || '').trim()
     slicerConfig.filamentName = s.filament_name || ''
     slicerConfig.filamentType = s.filament_type || ''
     slicerConfig.filamentColor = s.filament_color || ''
     slicerConfig.filamentVendor = s.filament_vendor || ''
 
-    if (s.filament_name) {
-      pricingInfo.material = s.filament_type && !s.filament_name.includes(s.filament_type)
-        ? `${s.filament_type} · ${s.filament_name}`
-        : s.filament_name
-    } else if (s.filament_type) {
-      pricingInfo.material = s.filament_type
-    } else {
-      pricingInfo.material = ''
-    }
+    pricingInfo.material = formatPublicMaterialLabel({
+      materialDisplayName: slicerConfig.materialDisplayName,
+      filamentType: s.filament_type,
+      filamentName: s.filament_name,
+    })
 
-    slicerConfig.layerHeight = Number.isFinite(Number(s.layer_height)) && s.layer_height !== null
-      ? Number(s.layer_height)
-      : null
+    slicerConfig.layerHeight = normalizeNullableNumber(s.layer_height)
     slicerConfig.infillDensity = s.infill_density ? String(s.infill_density) : ''
-    slicerConfig.nozzleDiameter = Number.isFinite(Number(s.nozzle_diameter)) && s.nozzle_diameter !== null
-      ? Number(s.nozzle_diameter)
-      : null
-    slicerConfig.nozzleTarget = Number.isFinite(Number(s.nozzle_target)) && s.nozzle_target !== null
-      ? Number(s.nozzle_target)
-      : null
-    slicerConfig.bedTarget = Number.isFinite(Number(s.bed_target)) && s.bed_target !== null
-      ? Number(s.bed_target)
-      : null
+    slicerConfig.nozzleDiameter = normalizeNullableNumber(s.nozzle_diameter)
+    slicerConfig.nozzleTarget = normalizeNullableNumber(s.nozzle_target)
+    slicerConfig.bedTarget = normalizeNullableNumber(s.bed_target)
+    slicerConfig.buildVolume = normalizeBuildVolume(s.build_volume)
+  }
 
-    if (
-      s.build_volume &&
-      Number.isFinite(Number(s.build_volume.x)) &&
-      Number.isFinite(Number(s.build_volume.y)) &&
-      Number.isFinite(Number(s.build_volume.z)) &&
-      Number(s.build_volume.x) > 0 &&
-      Number(s.build_volume.y) > 0 &&
-      Number(s.build_volume.z) > 0
-    ) {
-      slicerConfig.buildVolume = {
-        x: Number(s.build_volume.x),
-        y: Number(s.build_volume.y),
-        z: Number(s.build_volume.z),
-      }
-    } else {
-      slicerConfig.buildVolume = null
-    }
+  if (Array.isArray(data.printers)) {
+    const normalized = data.printers.map(normalizePublicPrinter).filter(Boolean)
+    availablePrinters.splice(0, availablePrinters.length, ...normalized)
   }
 
   if (data.operations && typeof data.operations === 'object') {

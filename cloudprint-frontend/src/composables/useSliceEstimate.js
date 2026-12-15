@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { pricingInfo, siteMeta, slicerConfig } from './useSiteConfig.js'
+import { availablePrinters, pricingInfo, siteMeta, slicerConfig } from './useSiteConfig.js'
 
 function normalizeFilesInput(fileOrFiles) {
   if (!fileOrFiles) return []
@@ -7,17 +7,38 @@ function normalizeFilesInput(fileOrFiles) {
   return [fileOrFiles]
 }
 
+function normalizeSliceExtra(extra = {}) {
+  const printerId = String(extra?.printerId ?? extra?.printer_id ?? '').trim()
+  const profileId = String(extra?.profileId ?? extra?.profile_id ?? '').trim()
+  return { printerId, profileId }
+}
+
 /**
- * 快取鍵產生器：結合單檔或多檔指紋、縮放、擺放策略、強度檔位與目前啟用設定檔／費率雜湊
+ * 快取鍵產生器：結合單檔或多檔指紋、縮放、擺放策略、強度檔位、選定機台／設定檔與費率雜湊
  */
-export function getSliceCacheKey(fileOrFiles, scale = 100, orientation = 'original', strength = 'standard') {
+export function getSliceCacheKey(
+  fileOrFiles,
+  scale = 100,
+  orientation = 'original',
+  strength = 'standard',
+  extra = {}
+) {
   const files = normalizeFilesInput(fileOrFiles)
   if (files.length === 0) return ''
   const fileTags = files
     .map((f) => `${f.name}_${f.size}_${f.lastModified || ''}`)
     .sort()
     .join('|')
-  const cfgTag = `${slicerConfig.activeProfileId || 'def'}_${slicerConfig.configHash || 'h'}_${pricingInfo.pricePerGram}_${pricingInfo.minPrintFee}_${pricingInfo.cvsShippingFee}_${pricingInfo.freeShippingThreshold}`
+  const { printerId, profileId } = normalizeSliceExtra(extra)
+  const matchedPrinter = printerId
+    ? availablePrinters.find((p) => p.id === printerId)
+    : profileId
+      ? availablePrinters.find((p) => p.profileId === profileId)
+      : null
+  const effectiveProfileId = profileId || matchedPrinter?.profileId || slicerConfig.activeProfileId || 'def'
+  const effectiveConfigHash = matchedPrinter?.configHash || slicerConfig.configHash || 'h'
+  const printerTag = printerId || 'default_printer'
+  const cfgTag = `${printerTag}_${effectiveProfileId}_${effectiveConfigHash}_${pricingInfo.pricePerGram}_${pricingInfo.pricePerHour}_${pricingInfo.minPrintFee}_${pricingInfo.cvsShippingFee}_${pricingInfo.freeShippingThreshold}`
   return `${fileTags}_${Math.round(scale)}_${orientation}_${strength || 'standard'}_${cfgTag}`
 }
 
@@ -39,16 +60,16 @@ export function useSliceEstimate() {
   /**
    * 檢查當前組合是否已有本機快取
    */
-  const hasCache = (file, scale = 100, orientation = 'original', strength = 'standard') => {
-    const key = getSliceCacheKey(file, scale, orientation, strength)
+  const hasCache = (file, scale = 100, orientation = 'original', strength = 'standard', extra = {}) => {
+    const key = getSliceCacheKey(file, scale, orientation, strength, extra)
     return Boolean(key && estimateCache.has(key))
   }
 
   /**
    * 取得指定組合的快取結果
    */
-  const getCached = (file, scale = 100, orientation = 'original', strength = 'standard') => {
-    const key = getSliceCacheKey(file, scale, orientation, strength)
+  const getCached = (file, scale = 100, orientation = 'original', strength = 'standard', extra = {}) => {
+    const key = getSliceCacheKey(file, scale, orientation, strength, extra)
     return key ? estimateCache.get(key) || null : null
   }
 
@@ -77,9 +98,10 @@ export function useSliceEstimate() {
    * @param {number} [scale=100] - 等比例縮放百分比
    * @param {string} [orientation='original'] - 擺放策略: original | ground_largest | algorithm_best
    * @param {string} [strength='standard'] - 強度預設檔: standard | durable | strong
+   * @param {Object} [extra={}] - 選填 { printerId, profileId }
    * @returns {Promise<Object|null>} Slice estimate result or null on failure
    */
-  const estimate = async (fileOrFiles, scale = 100, orientation = 'original', strength = 'standard') => {
+  const estimate = async (fileOrFiles, scale = 100, orientation = 'original', strength = 'standard', extra = {}) => {
     const files = normalizeFilesInput(fileOrFiles)
     if (files.length === 0) {
       error.value = '請選擇有效的 STL 或 3MF 檔案'
@@ -87,7 +109,8 @@ export function useSliceEstimate() {
     }
 
     const effectiveStrength = strength || 'standard'
-    const key = getSliceCacheKey(files, scale, orientation, effectiveStrength)
+    const { printerId, profileId } = normalizeSliceExtra(extra)
+    const key = getSliceCacheKey(files, scale, orientation, effectiveStrength, { printerId, profileId })
 
     // 1. 命中快取：直接秒回，中止先前可能正在發送的請求
     if (key && estimateCache.has(key)) {
@@ -123,6 +146,12 @@ export function useSliceEstimate() {
       formData.append('scale', String(scale))
       formData.append('orientation', orientation)
       formData.append('strength', effectiveStrength)
+      if (printerId) {
+        formData.append('printer_id', printerId)
+      }
+      if (profileId) {
+        formData.append('profile_id', profileId)
+      }
 
       const response = await fetch('/api/v1/slice-estimate', {
         method: 'POST',
@@ -169,13 +198,19 @@ export function useSliceEstimate() {
       const data = await response.json()
       if (seq !== requestSeq) return null
 
-      // 儲存至記憶體快取
-      if (key) {
-        estimateCache.set(key, data)
+      const enriched = {
+        ...data,
+        printer_id: data.printer_id || printerId || '',
+        profile_id: data.profile_id || profileId || '',
       }
 
-      result.value = data
-      return data
+      // 儲存至記憶體快取
+      if (key) {
+        estimateCache.set(key, enriched)
+      }
+
+      result.value = enriched
+      return enriched
     } catch (err) {
       if (err?.name === 'AbortError' || seq !== requestSeq) return null
       error.value = '伺服器連線錯誤，請稍後再試'

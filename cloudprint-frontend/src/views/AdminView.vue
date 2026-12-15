@@ -339,7 +339,7 @@ async function createPrinter({ payload, onDone }) {
     if (data.printer?.id) selectedPrinterId.value = data.printer.id
     showBanner(data.message || `已新增列印機 ${payload.name}`)
     if (typeof onDone === 'function') onDone()
-    await Promise.all([fetchDashboard(true), fetchConfig()])
+    await Promise.all([fetchDashboard(true), fetchConfig(), loadSiteConfig(true)])
   } finally {
     savingPrinter.value = false
   }
@@ -362,7 +362,7 @@ async function updatePrinter({ printerId, payload, onDone }) {
     defaultPrinterId.value = data.default_printer_id || defaultPrinterId.value
     showBanner(data.message || `已更新列印機 ${payload.name}`)
     if (typeof onDone === 'function') onDone()
-    await Promise.all([fetchDashboard(true), fetchConfig()])
+    await Promise.all([fetchDashboard(true), fetchConfig(), loadSiteConfig(true)])
   } finally {
     savingPrinter.value = false
   }
@@ -387,7 +387,7 @@ async function deletePrinter(target) {
       selectedPrinterId.value = defaultPrinterId.value || printers.value[0]?.id || ''
     }
     showBanner(data.message || `已移除列印機 ${target.id}`)
-    await Promise.all([fetchDashboard(true), fetchConfig()])
+    await Promise.all([fetchDashboard(true), fetchConfig(), loadSiteConfig(true)])
   } finally {
     savingPrinter.value = false
   }

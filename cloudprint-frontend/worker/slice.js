@@ -40,6 +40,21 @@ function computeDynamicPricing(weightG, timeSec, pricingCfg, env) {
   }
 }
 
+async function fetchProfileConfigHash(env, profileId) {
+  if (!profileId || !env.REMOTE_SLICER_URL) return null
+  try {
+    const base = env.REMOTE_SLICER_URL.replace(/\/slice\/?$/, '')
+    const endpoint = `${base}/config-hash?profile_id=${encodeURIComponent(profileId)}`
+    const headers = env.ORCA_API_KEY ? { Authorization: `Bearer ${env.ORCA_API_KEY}` } : {}
+    const resp = await fetch(endpoint, { headers, signal: AbortSignal.timeout(2000) })
+    if (resp.ok) {
+      const data = await resp.json()
+      if (data?.config_hash) return data.config_hash
+    }
+  } catch (_) {}
+  return null
+}
+
 async function getRuntimeContext(env) {
   const now = Date.now()
   if (cachedRuntimeCfg && now - lastRuntimeFetch < 15000) {
@@ -50,6 +65,7 @@ async function getRuntimeContext(env) {
   let configHash = null
   let pricing = null
   let maxUploadMb = 50
+  let printers = []
 
   if (env.TUNNEL_BACKEND_URL) {
     try {
@@ -65,6 +81,9 @@ async function getRuntimeContext(env) {
         profileId = data?.slicer?.active_profile_id || null
         configHash = data?.slicer?.config_hash || null
         pricing = data?.pricing || null
+        if (Array.isArray(data?.printers)) {
+          printers = data.printers
+        }
         if (Number(data?.operations?.max_upload_size_mb) > 0) {
           maxUploadMb = Number(data.operations.max_upload_size_mb)
         }
@@ -89,8 +108,8 @@ async function getRuntimeContext(env) {
     } catch (_) {}
   }
 
-  const next = { profileId, configHash, pricing, maxUploadMb }
-  if (configHash || pricing) {
+  const next = { profileId, configHash, pricing, maxUploadMb, printers }
+  if (configHash || pricing || printers.length > 0) {
     cachedRuntimeCfg = next
     lastRuntimeFetch = now
   }
@@ -179,7 +198,61 @@ export async function handleSliceEstimate(request, env, ctx) {
           ? `${allNames[0]} + ${allNames[1]}`
           : `${allNames[0]} 等 ${allNames.length} 件模型`
 
-    let configHash = runtimeCtx.configHash
+    const requestedPrinterId = String(formData.get('printer_id') || '').trim()
+    const requestedProfileId = String(formData.get('profile_id') || '').trim()
+    const cachedPrinters = Array.isArray(runtimeCtx.printers) ? runtimeCtx.printers : []
+
+    let resolvedPrinterId = requestedPrinterId || ''
+    let effectiveProfileId = requestedProfileId || runtimeCtx.profileId || ''
+    let configHash = runtimeCtx.configHash || null
+    let fallbackToBackend = false
+
+    if (requestedPrinterId) {
+      const matched = cachedPrinters.find((p) => p && p.id === requestedPrinterId)
+      if (!matched) {
+        fallbackToBackend = true
+      } else {
+        effectiveProfileId = requestedProfileId || matched.profile_id || runtimeCtx.profileId || ''
+        if (requestedProfileId && matched.profile_id && requestedProfileId !== matched.profile_id) {
+          const byProfile = cachedPrinters.find((p) => p && p.profile_id === requestedProfileId)
+          configHash =
+            byProfile?.config_hash ||
+            (requestedProfileId === runtimeCtx.profileId ? runtimeCtx.configHash : null)
+        } else {
+          configHash =
+            matched.config_hash ||
+            (effectiveProfileId === runtimeCtx.profileId ? runtimeCtx.configHash : null)
+        }
+      }
+    } else if (requestedProfileId) {
+      const matched = cachedPrinters.find((p) => p && p.profile_id === requestedProfileId)
+      if (matched) {
+        resolvedPrinterId = matched.id || ''
+        configHash = matched.config_hash || null
+      } else if (requestedProfileId === runtimeCtx.profileId) {
+        configHash = runtimeCtx.configHash || null
+      } else {
+        configHash = null
+      }
+    } else {
+      const defaultPrinter = cachedPrinters.find((p) => p && p.is_default)
+      if (defaultPrinter?.id) {
+        resolvedPrinterId = defaultPrinter.id
+      }
+    }
+
+    if (fallbackToBackend) {
+      const quota = await checkAndRecordSliceQuota(request, env, ctx)
+      if (!quota.allowed) {
+        return jsonResponse({ error: 'RATE_LIMITED', detail: quota.detail }, 429)
+      }
+      return handleBackendProxy(buildFallbackRequest(request, formData), new URL(request.url), env, ctx)
+    }
+
+    if (!configHash && effectiveProfileId) {
+      configHash = await fetchProfileConfigHash(env, effectiveProfileId)
+    }
+
     let jobId = null
     if (configHash) {
       const jobKeyBuf = new TextEncoder().encode(
@@ -210,6 +283,8 @@ export async function handleSliceEstimate(request, env, ctx) {
               filename: row.stl_filename || filename,
               orientation: row.orientation,
               strength,
+              printerId: resolvedPrinterId || null,
+              profileId: effectiveProfileId || null,
             })
           )
         }
@@ -246,6 +321,8 @@ export async function handleSliceEstimate(request, env, ctx) {
             filename,
             orientation,
             strength,
+            printerId: resolvedPrinterId || null,
+            profileId: effectiveProfileId || meta.profileId || null,
           })
         )
       }
@@ -272,8 +349,8 @@ export async function handleSliceEstimate(request, env, ctx) {
     sliceFormData.append('scale', String(scale))
     sliceFormData.append('orientation', orientation)
     sliceFormData.append('strength', strength)
-    if (runtimeCtx.profileId) {
-      sliceFormData.append('profile_id', runtimeCtx.profileId)
+    if (effectiveProfileId) {
+      sliceFormData.append('profile_id', effectiveProfileId)
     }
 
     const sliceHeaders = {}
@@ -303,8 +380,11 @@ export async function handleSliceEstimate(request, env, ctx) {
     if (!configHash && sliceData.config_hash) {
       configHash = sliceData.config_hash
     }
+    if (!effectiveProfileId && sliceData.profile_id) {
+      effectiveProfileId = sliceData.profile_id
+    }
     if (!jobId) {
-      const effectiveHash = configHash || sliceData.job_id || 'dynamic'
+      const effectiveHash = configHash || effectiveProfileId || sliceData.job_id || 'dynamic'
       const jobKeyBuf = new TextEncoder().encode(
         `${contentHash}_${scale}_${orientation}${strengthSuffix}_${effectiveHash}`
       )
@@ -365,6 +445,8 @@ export async function handleSliceEstimate(request, env, ctx) {
               bedTarget: String(bedTarget),
               strength,
               remoteJobId,
+              ...(resolvedPrinterId ? { printerId: resolvedPrinterId } : {}),
+              ...(effectiveProfileId ? { profileId: effectiveProfileId } : {}),
             },
           })
           console.log(`[R2] G-code ${jobId}.gcode 成功存入 R2`)
@@ -422,6 +504,8 @@ export async function handleSliceEstimate(request, env, ctx) {
         filename,
         orientation,
         strength,
+        printerId: resolvedPrinterId || null,
+        profileId: effectiveProfileId || null,
       })
     )
   } catch (err) {

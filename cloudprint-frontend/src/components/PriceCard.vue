@@ -12,9 +12,21 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  printerMeta: {
+    type: Object,
+    default: null,
+  },
 })
 
 const router = useRouter()
+
+const displayMaterialLabel = computed(() => {
+  return String(props.printerMeta?.materialLabel || props.result?.material_label || '').trim()
+})
+
+const displayFilamentColor = computed(() => {
+  return String(props.printerMeta?.filamentColor || props.result?.filament_color || '').trim()
+})
 
 const STRENGTH_LABELS = {
   standard: '日常擺飾',
@@ -62,7 +74,18 @@ function handleCheckout() {
   if (!props.result) return
 
   try {
-    const serialized = JSON.stringify(props.result)
+    const payload = {
+      ...props.result,
+      printer_id: props.printerMeta?.printerId || props.result?.printer_id || null,
+      profile_id: props.printerMeta?.profileId || props.result?.profile_id || null,
+      printer_name: props.printerMeta?.printerName || props.result?.printer_name || '',
+      material_label: displayMaterialLabel.value || '',
+      filament_color: displayFilamentColor.value || '',
+      build_volume: props.printerMeta?.buildVolume || props.result?.build_volume || null,
+      layer_height: props.printerMeta?.layerHeight ?? props.result?.layer_height ?? null,
+      infill_density: props.printerMeta?.infillDensity || props.result?.infill_density || '',
+    }
+    const serialized = JSON.stringify(payload)
     sessionStorage.setItem('cloudprint_estimate', serialized)
     sessionStorage.setItem('slice_estimate', serialized)
   } catch (err) {
@@ -145,6 +168,20 @@ function handleCheckout() {
 
         <!-- Line items with Japanese editorial dotted leaders -->
         <div class="space-y-3.5 mb-6">
+          <!-- Material -->
+          <div v-if="displayMaterialLabel" class="flex items-baseline justify-between text-sm">
+            <span class="text-xs tracking-[0.1em] text-warm-gray shrink-0">列印線材</span>
+            <span class="flex-1 mx-3 border-b border-dotted border-clay/80"></span>
+            <span class="inline-flex items-center gap-1.5 text-charcoal font-medium font-body text-right">
+              <span
+                v-if="displayFilamentColor"
+                class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
+                :style="{ backgroundColor: displayFilamentColor }"
+              ></span>
+              <span>{{ displayMaterialLabel }}</span>
+            </span>
+          </div>
+
           <!-- Print Strength -->
           <div class="flex items-baseline justify-between text-sm">
             <span class="text-xs tracking-[0.1em] text-warm-gray">列印強度</span>

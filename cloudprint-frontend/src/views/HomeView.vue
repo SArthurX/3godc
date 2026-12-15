@@ -6,7 +6,13 @@ import StlPreview from '../components/StlPreview.vue'
 import GcodePreview from '../components/GcodePreview.vue'
 import PriceCard from '../components/PriceCard.vue'
 import { useSliceEstimate } from '../composables/useSliceEstimate.js'
-import { loadSiteConfig, siteMeta, slicerConfig } from '../composables/useSiteConfig.js'
+import {
+  availablePrinters,
+  formatPublicMaterialLabel,
+  loadSiteConfig,
+  siteMeta,
+  slicerConfig,
+} from '../composables/useSiteConfig.js'
 import { useOnceHint } from '../composables/useOnceHint.js'
 import { useOnboardingGuide } from '../composables/useOnboardingGuide.js'
 
@@ -135,15 +141,113 @@ const strength = ref('standard')
 const currentStrengthOption = computed(
   () => STRENGTH_OPTIONS.find((opt) => opt.value === strength.value) || STRENGTH_OPTIONS[0]
 )
+// ── 多機台與線材選擇（同步後端 /api/v1/site-config） ──
+const selectedPrinterId = ref('')
+
+watch(
+  () => availablePrinters.map((p) => `${p.id}:${p.isDefault ? '1' : '0'}`).join('|'),
+  () => {
+    if (availablePrinters.length === 0) {
+      selectedPrinterId.value = ''
+      return
+    }
+    if (!selectedPrinterId.value || !availablePrinters.some((p) => p.id === selectedPrinterId.value)) {
+      const def = availablePrinters.find((p) => p.isDefault) || availablePrinters[0]
+      selectedPrinterId.value = def?.id || ''
+    }
+  },
+  { immediate: true }
+)
+
+const hasMultiplePrinters = computed(() => availablePrinters.length > 1)
+const isPrinterConfigured = computed(() => availablePrinters.length > 0 || slicerConfig.configured)
+
+const activePrinterSpec = computed(() => {
+  if (availablePrinters.length > 0) {
+    return (
+      availablePrinters.find((p) => p.id === selectedPrinterId.value) ||
+      availablePrinters.find((p) => p.isDefault) ||
+      availablePrinters[0]
+    )
+  }
+  return {
+    id: '',
+    name: slicerConfig.machineName || '',
+    driver: '',
+    isDefault: true,
+    profileId: slicerConfig.activeProfileId || '',
+    configHash: slicerConfig.configHash || '',
+    materialLabel: '',
+    filamentType: slicerConfig.filamentType || '',
+    filamentName: slicerConfig.filamentName || '',
+    filamentColor: slicerConfig.filamentColor || '',
+    layerHeight: slicerConfig.layerHeight,
+    infillDensity: slicerConfig.infillDensity || '',
+    nozzleDiameter: slicerConfig.nozzleDiameter,
+    nozzleTarget: slicerConfig.nozzleTarget,
+    bedTarget: slicerConfig.bedTarget,
+    buildVolume: slicerConfig.buildVolume || null,
+  }
+})
+
+function getPrinterMaterialLabel(printer) {
+  if (!printer) {
+    return formatPublicMaterialLabel({
+      materialDisplayName: slicerConfig.materialDisplayName,
+      filamentType: slicerConfig.filamentType,
+      filamentName: slicerConfig.filamentName,
+    })
+  }
+  const useGlobalFallback =
+    availablePrinters.length <= 1 ||
+    printer.isDefault ||
+    (printer.profileId && printer.profileId === slicerConfig.activeProfileId)
+  return formatPublicMaterialLabel({
+    materialLabel: printer.materialLabel,
+    materialDisplayName: useGlobalFallback ? slicerConfig.materialDisplayName : '',
+    filamentType: printer.filamentType,
+    filamentName: printer.filamentName,
+  })
+}
+
+const activeMaterialLabel = computed(() =>
+  getPrinterMaterialLabel(availablePrinters.length > 0 ? activePrinterSpec.value : null)
+)
+const activeFilamentColor = computed(
+  () => activePrinterSpec.value?.filamentColor || slicerConfig.filamentColor || ''
+)
+const activeLayerHeight = computed(
+  () => activePrinterSpec.value?.layerHeight ?? slicerConfig.layerHeight
+)
+const activeInfillDensity = computed(
+  () => activePrinterSpec.value?.infillDensity || slicerConfig.infillDensity || ''
+)
+const activeSliceOptions = computed(() => ({
+  printerId: activePrinterSpec.value?.id || '',
+  profileId: activePrinterSpec.value?.profileId || '',
+}))
+
+// 成型範圍 (mm)，優先採用當前選定機台之成型尺寸，未設定時降級全域 3MF 設定檔
+const buildVolume = computed(() => activePrinterSpec.value?.buildVolume || slicerConfig.buildVolume || null)
+
+const activePrinterMeta = computed(() => ({
+  printerId: activePrinterSpec.value?.id || '',
+  profileId: activePrinterSpec.value?.profileId || '',
+  printerName: activePrinterSpec.value?.name || '',
+  materialLabel: activeMaterialLabel.value,
+  filamentColor: activeFilamentColor.value,
+  buildVolume: buildVolume.value,
+  layerHeight: activeLayerHeight.value,
+  infillDensity: activeInfillDensity.value,
+}))
+
 const activeStrengthSpecText = computed(() => {
   const opt = currentStrengthOption.value
-  const infillText = opt.infill || slicerConfig.infillDensity || '10%'
-  const layerText = slicerConfig.layerHeight ? `${slicerConfig.layerHeight}mm 層高 · ` : ''
+  const infillText = opt.infill || activeInfillDensity.value || '10%'
+  const layerText = activeLayerHeight.value ? `${activeLayerHeight.value}mm 層高 · ` : ''
   return `${layerText}${opt.walls} 層外牆 · ${infillText} 填充 · 自動樹狀支撐`
 })
 
-// 成型範圍 (mm)，同步後端當前啟用 3MF 設定檔內嵌成型尺寸（未啟用時為 null）
-const buildVolume = computed(() => slicerConfig.buildVolume || null)
 const SLICE_DEBOUNCE_MS = 600
 const baseDims = ref(null)
 const SCALE_MIN = 10
@@ -168,10 +272,11 @@ function onBaseDimensions(dims) {
 function triggerSliceEstimate() {
   clearTimeout(sliceTimer)
   if (scaledOversize.value || expandedFiles.value.length === 0) return
+  const opts = activeSliceOptions.value
 
-  // 1. 若前端已有此 (files, scale, orientation, strength) 組合的快取，立即套用，不等待防抖
-  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value, strength.value)) {
-    estimate(expandedFiles.value, scalePercent.value, orientation.value, strength.value)
+  // 1. 若前端已有此 (files, scale, orientation, strength, printer) 組合的快取，立即套用，不等待防抖
+  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value, strength.value, opts)) {
+    estimate(expandedFiles.value, scalePercent.value, orientation.value, strength.value, opts)
     if (gcodeReady.value && !userPickedTab.value) {
       previewTab.value = 'gcode'
     }
@@ -182,7 +287,7 @@ function triggerSliceEstimate() {
   resetPreview()
   reset()
   sliceTimer = setTimeout(() => {
-    estimate(expandedFiles.value, scalePercent.value, orientation.value, strength.value)
+    estimate(expandedFiles.value, scalePercent.value, orientation.value, strength.value, activeSliceOptions.value)
   }, SLICE_DEBOUNCE_MS)
 }
 
@@ -197,8 +302,9 @@ watch(jobId, (newId, oldId) => {
 function onScaleDrag() {
   clearTimeout(sliceTimer)
   if (scaledOversize.value || expandedFiles.value.length === 0) return
-  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value, strength.value)) {
-    estimate(expandedFiles.value, scalePercent.value, orientation.value, strength.value)
+  const opts = activeSliceOptions.value
+  if (hasCache(expandedFiles.value, scalePercent.value, orientation.value, strength.value, opts)) {
+    estimate(expandedFiles.value, scalePercent.value, orientation.value, strength.value, opts)
     return
   }
   if (previewTab.value === 'gcode') {
@@ -207,6 +313,19 @@ function onScaleDrag() {
 }
 
 function onScaleInput() {
+  triggerSliceEstimate()
+}
+
+function selectPrinter(printerId) {
+  if (!printerId || selectedPrinterId.value === printerId) return
+  selectedPrinterId.value = printerId
+  if (expandedFiles.value.length === 0) return
+  if (scaledOversize.value) {
+    clearTimeout(sliceTimer)
+    resetPreview()
+    reset()
+    return
+  }
   triggerSliceEstimate()
 }
 
@@ -319,7 +438,7 @@ function onFilesSelected(files) {
   showOrientationTip.value = false
   resetPreview()
   reset()
-  estimate(expandedFiles.value, 100, 'original', 'standard')
+  estimate(expandedFiles.value, 100, 'original', 'standard', activeSliceOptions.value)
 }
 
 function triggerAddMoreFiles() {
@@ -435,26 +554,80 @@ function onReset() {
             <span class="w-1.5 h-1.5 rounded-full bg-terracotta mt-1.5 shrink-0"></span>
             <span>{{ siteMeta.announcement }}</span>
           </div>
-          <div class="mt-4 inline-flex flex-wrap items-center justify-center lg:justify-start gap-2 text-[11px] text-warm-gray">
+          <!-- 多機台與材質選擇列（多台啟用機台時顯示） -->
+          <div v-if="hasMultiplePrinters" class="mt-5 max-w-md mx-auto lg:mx-0 text-left">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] tracking-[0.14em] uppercase text-warm-gray font-medium">
+                機台與材質選擇
+              </span>
+              <span v-if="activeMaterialLabel" class="text-[11px] text-terracotta font-medium">
+                {{ activeMaterialLabel }}
+              </span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="機台與材質選擇">
+              <button
+                v-for="printer in availablePrinters"
+                :key="printer.id"
+                type="button"
+                role="radio"
+                :aria-checked="activePrinterSpec.id === printer.id"
+                @click="selectPrinter(printer.id)"
+                class="rounded-lg border px-3 py-2.5 text-left transition-all duration-200 cursor-pointer"
+                :class="
+                  activePrinterSpec.id === printer.id
+                    ? 'border-terracotta bg-terracotta/10 text-charcoal shadow-2xs'
+                    : 'border-clay/80 bg-linen/75 text-warm-gray hover:border-stone hover:text-charcoal'
+                "
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-medium text-charcoal truncate">{{ printer.name }}</span>
+                  <span
+                    v-if="activePrinterSpec.id === printer.id"
+                    class="w-1.5 h-1.5 rounded-full bg-terracotta shrink-0"
+                  ></span>
+                </div>
+                <div class="mt-1 flex items-center gap-1.5 text-[11px] text-charcoal/90">
+                  <span
+                    v-if="printer.filamentColor"
+                    class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
+                    :style="{ backgroundColor: printer.filamentColor }"
+                  ></span>
+                  <span class="truncate">{{ getPrinterMaterialLabel(printer) || '標準線材' }}</span>
+                </div>
+                <div
+                  v-if="printer.buildVolume"
+                  class="mt-1 text-[10px] font-mono text-warm-gray"
+                >
+                  {{ printer.buildVolume.x }}×{{ printer.buildVolume.y }}×{{ printer.buildVolume.z }}mm
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- 單機台線材與尺寸標籤 -->
+          <div
+            v-else
+            class="mt-4 inline-flex flex-wrap items-center justify-center lg:justify-start gap-2 text-[11px] text-warm-gray"
+          >
             <span
-              v-if="slicerConfig.configured && (slicerConfig.filamentType || slicerConfig.filamentName)"
+              v-if="isPrinterConfigured && activeMaterialLabel"
               class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-linen border border-clay/70"
             >
               <span
-                v-if="slicerConfig.filamentColor"
+                v-if="activeFilamentColor"
                 class="w-2.5 h-2.5 rounded-full border border-charcoal/20"
-                :style="{ backgroundColor: slicerConfig.filamentColor }"
+                :style="{ backgroundColor: activeFilamentColor }"
               ></span>
-              目前線材：{{ slicerConfig.filamentType }}<template v-if="slicerConfig.filamentName">（{{ slicerConfig.filamentName }}）</template>
+              目前線材：{{ activeMaterialLabel }}
             </span>
             <span
-              v-if="slicerConfig.configured && buildVolume"
+              v-if="isPrinterConfigured && buildVolume"
               class="px-2.5 py-1 rounded-full bg-linen border border-clay/70 font-mono"
             >
               {{ buildVolume.x }}×{{ buildVolume.y }}×{{ buildVolume.z }}mm
             </span>
             <span
-              v-if="!slicerConfig.configured"
+              v-if="!isPrinterConfigured"
               class="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-900"
             >
               尚未啟用 3MF 設定檔（請由管理後台上傳並啟用）
@@ -552,7 +725,7 @@ function onReset() {
               :active="previewTab === 'gcode'"
               :job-id="jobId"
               :build-volume="buildVolume"
-              :filament-color="slicerConfig.filament_color || ''"
+              :filament-color="activeFilamentColor"
               @loaded="onGcodeLoaded"
               @error="onGcodeError"
             />
@@ -833,6 +1006,69 @@ function onReset() {
         <div class="lg:col-span-2 animate-fade-in" style="animation-delay: 150ms">
           <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-4">報價試算</p>
 
+          <!-- 機台與材質選擇（多機台時可即時切換重切；單機台顯示目前線材） -->
+          <div v-if="hasMultiplePrinters" class="mb-4 rounded-lg border border-clay bg-cream/80 p-3.5">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <span class="text-[11px] tracking-[0.14em] uppercase text-warm-gray font-medium">
+                機台與材質
+              </span>
+              <span v-if="activeMaterialLabel" class="inline-flex items-center gap-1.5 text-[11px] text-terracotta font-medium truncate">
+                <span
+                  v-if="activeFilamentColor"
+                  class="w-2 h-2 rounded-full border border-charcoal/20 shrink-0"
+                  :style="{ backgroundColor: activeFilamentColor }"
+                ></span>
+                <span class="truncate">{{ activeMaterialLabel }}</span>
+              </span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5" role="radiogroup" aria-label="列印機台選擇">
+              <button
+                v-for="printer in availablePrinters"
+                :key="printer.id"
+                type="button"
+                role="radio"
+                :aria-checked="activePrinterSpec.id === printer.id"
+                @click="selectPrinter(printer.id)"
+                class="rounded-md border px-2.5 py-2 text-left transition-all duration-200 cursor-pointer"
+                :class="
+                  activePrinterSpec.id === printer.id
+                    ? 'border-terracotta bg-terracotta/10 text-charcoal shadow-2xs'
+                    : 'border-clay/80 bg-linen/50 text-warm-gray hover:border-stone hover:text-charcoal'
+                "
+              >
+                <span class="block text-xs font-medium leading-tight text-charcoal truncate">{{ printer.name }}</span>
+                <span class="mt-1 flex items-center gap-1.5 text-[11px] leading-tight text-charcoal/85">
+                  <span
+                    v-if="printer.filamentColor"
+                    class="w-2 h-2 rounded-full border border-charcoal/20 shrink-0"
+                    :style="{ backgroundColor: printer.filamentColor }"
+                  ></span>
+                  <span class="truncate">{{ getPrinterMaterialLabel(printer) || '標準線材' }}</span>
+                </span>
+                <span v-if="printer.buildVolume" class="mt-0.5 block text-[10px] font-mono opacity-75">
+                  {{ printer.buildVolume.x }}×{{ printer.buildVolume.y }}×{{ printer.buildVolume.z }}mm
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-else-if="isPrinterConfigured && activeMaterialLabel"
+            class="mb-4 rounded-lg border border-clay/80 bg-linen/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span class="inline-flex items-center gap-1.5 text-charcoal font-medium">
+              <span
+                v-if="activeFilamentColor"
+                class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
+                :style="{ backgroundColor: activeFilamentColor }"
+              ></span>
+              目前線材：{{ activeMaterialLabel }}
+            </span>
+            <span v-if="buildVolume" class="text-[11px] font-mono text-warm-gray">
+              {{ buildVolume.x }}×{{ buildVolume.y }}×{{ buildVolume.z }}mm
+            </span>
+          </div>
+
           <!-- 列印強度 3 檔選擇（日常擺飾 / 加強耐用 / 高強度） -->
           <div class="mb-4 rounded-lg border border-clay bg-cream/80 p-3.5">
             <div class="flex items-center justify-between mb-2">
@@ -869,7 +1105,7 @@ function onReset() {
             <button
               v-if="!scaledOversize"
               type="button"
-              @click="estimate(expandedFiles, scalePercent, orientation, strength)"
+              @click="estimate(expandedFiles, scalePercent, orientation, strength, activeSliceOptions)"
               class="mt-3 text-xs text-warm-gray hover:text-charcoal underline underline-offset-4 transition-colors cursor-pointer"
             >
               重新嘗試
@@ -879,7 +1115,7 @@ function onReset() {
             <p class="text-rose text-sm">目前縮放比例會超出成型範圍，請拉動左側拉桿縮小後再報價。</p>
           </div>
 
-          <PriceCard :result="result" :loading="loading" />
+          <PriceCard :result="result" :loading="loading" :printer-meta="activePrinterMeta" />
         </div>
       </div>
     </section>

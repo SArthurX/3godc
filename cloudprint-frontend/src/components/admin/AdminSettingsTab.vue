@@ -500,7 +500,7 @@ function handleSubmit() {
           />
         </label>
 
-        <label class="block space-y-1.5">
+        <label class="block space-y-1.5 sm:col-span-2">
           <span class="text-warm-gray">對外顯示機台名稱（留空自動讀取 3MF）</span>
           <input
             v-model="draft.site.printer_display_name"
@@ -510,12 +510,15 @@ function handleSubmit() {
           />
         </label>
 
-        <label class="block space-y-1.5">
-          <span class="text-warm-gray">對外顯示線材名稱（留空自動讀取 3MF）</span>
+        <label class="block space-y-1.5 sm:col-span-2">
+          <span class="text-warm-gray">
+            首頁「目前線材」自訂顯示名稱（選填）—— 填入後將直接取代 3MF 內的線材廠牌與機型（例如填「霧面純白 PETG」，首頁即只顯示「目前線材：霧面純白 PETG」）
+          </span>
           <input
             v-model="draft.site.material_display_name"
             type="text"
-            placeholder="自動帶入 .3mf 線材名稱"
+            maxlength="80"
+            placeholder="例：霧面純白 PETG（留空則自動讀取 3MF 內線材名稱；若個別機台已設定專屬線材名稱，以機台設定優先）"
             class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
           />
         </label>

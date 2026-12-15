@@ -3,7 +3,14 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import CheckoutForm from '../components/CheckoutForm.vue'
 import StoreSelector from '../components/StoreSelector.vue'
-import { calculateOrderShipping, commerceConfig, loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
+import {
+  availablePrinters,
+  calculateOrderShipping,
+  commerceConfig,
+  formatPublicMaterialLabel,
+  loadSiteConfig,
+  slicerConfig,
+} from '../composables/useSiteConfig.js'
 import { rememberOrderToken, submitGatewayPostForm } from '../utils/paymentForm.js'
 
 const router = useRouter()
@@ -96,6 +103,48 @@ function cancelPromoCode() {
 
 // ── 動態費用試算（與後端 runtime_config 完全同步）─────────
 const materialCost = computed(() => Number(pricingData.value?.material_cost || 0))
+
+const selectedPrinterMeta = computed(() => {
+  const pid = String(pricingData.value?.printer_id || '').trim()
+  const profId = String(pricingData.value?.profile_id || '').trim()
+  if (pid) {
+    const byId = availablePrinters.find((p) => p.id === pid)
+    if (byId) return byId
+  }
+  if (profId) {
+    const byProfile = availablePrinters.find((p) => p.profileId === profId)
+    if (byProfile) return byProfile
+  }
+  return availablePrinters.find((p) => p.isDefault) || availablePrinters[0] || null
+})
+
+const displayMaterialLabel = computed(() => {
+  const storedLabel = String(pricingData.value?.material_label || '').trim()
+  if (storedLabel) return storedLabel
+  const p = selectedPrinterMeta.value
+  const useGlobalFallback =
+    !p || availablePrinters.length <= 1 || p.isDefault || (p.profileId && p.profileId === slicerConfig.activeProfileId)
+  return formatPublicMaterialLabel({
+    materialLabel: p?.materialLabel || '',
+    materialDisplayName: useGlobalFallback ? slicerConfig.materialDisplayName : '',
+    filamentType: p?.filamentType || slicerConfig.filamentType,
+    filamentName: p?.filamentName || slicerConfig.filamentName,
+  })
+})
+
+const displayFilamentColor = computed(
+  () =>
+    String(
+      pricingData.value?.filament_color ||
+        selectedPrinterMeta.value?.filamentColor ||
+        slicerConfig.filamentColor ||
+        ''
+    ).trim()
+)
+
+const displayPrinterName = computed(() =>
+  String(pricingData.value?.printer_name || selectedPrinterMeta.value?.name || '').trim()
+)
 
 const shippingCalc = computed(() => calculateOrderShipping(materialCost.value))
 const shippingFee = computed(() => shippingCalc.value.shippingFee)
@@ -206,6 +255,8 @@ async function handleFormSubmit(formData) {
       },
       body: JSON.stringify({
         gcode_filename: gcodeFile,
+        printer_id: pricingData.value?.printer_id || null,
+        profile_id: pricingData.value?.profile_id || null,
         shipping_method: 'cvs',
         customer_name: formData.name,
         customer_phone: formData.phone,
@@ -245,12 +296,17 @@ async function handleFormSubmit(formData) {
     const serverDiscount = printResult?.pricing?.discount ?? discountAmount.value
     const serverTotal = printResult?.pricing?.total_price ?? finalTotal.value
 
-    const materialLabel = [slicerConfig.filamentType, slicerConfig.filamentName].filter(Boolean).join(' · ') || '—'
-    const layerHeightLabel = slicerConfig.layerHeight ? `${slicerConfig.layerHeight}mm 標準層高` : '—'
-    const infillLabel = slicerConfig.infillDensity ? `${slicerConfig.infillDensity} 幾何填充` : '—'
-    const bv = slicerConfig.buildVolume
+    const materialLabel = displayMaterialLabel.value || '—'
+    const layerHeightVal =
+      pricingData.value?.layer_height ?? selectedPrinterMeta.value?.layerHeight ?? slicerConfig.layerHeight
+    const infillVal =
+      pricingData.value?.infill_density || selectedPrinterMeta.value?.infillDensity || slicerConfig.infillDensity
+    const layerHeightLabel = layerHeightVal ? `${layerHeightVal}mm 標準層高` : '—'
+    const infillLabel = infillVal ? `${infillVal} 幾何填充` : '—'
+    const bv = pricingData.value?.build_volume || selectedPrinterMeta.value?.buildVolume || slicerConfig.buildVolume
     const buildVolumeLabel = bv && bv.x && bv.y && bv.z ? ` (${bv.x}×${bv.y}×${bv.z}mm)` : ''
-    const printerModelLabel = slicerConfig.machineName ? `${slicerConfig.machineName}${buildVolumeLabel}` : '—'
+    const machineLabel = displayPrinterName.value || slicerConfig.machineName
+    const printerModelLabel = machineLabel ? `${machineLabel}${buildVolumeLabel}` : '—'
 
     const orderData = {
       orderId: finalOrderId,
@@ -462,8 +518,33 @@ onMounted(() => {
               </span>
             </div>
 
-            <!-- 模型克重與印製時間資訊 -->
+            <!-- 模型克重、線材與印製時間資訊 -->
             <div class="bg-cream/70 border border-clay/60 rounded p-4 mb-6 space-y-2.5">
+              <div v-if="availablePrinters.length > 1 && displayPrinterName" class="flex items-center justify-between text-xs text-warm-gray">
+                <span class="flex items-center gap-2 font-light">
+                  <svg class="w-3.5 h-3.5 text-stone shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
+                  </svg>
+                  指定列印機台
+                </span>
+                <span class="font-medium text-charcoal">
+                  {{ displayPrinterName }}
+                </span>
+              </div>
+
+              <div v-if="displayMaterialLabel" class="flex items-center justify-between text-xs text-warm-gray">
+                <span class="flex items-center gap-2 font-light">
+                  <span
+                    class="w-3 h-3 rounded-full border border-charcoal/20 shrink-0"
+                    :style="{ backgroundColor: displayFilamentColor || '#D9D2C7' }"
+                  ></span>
+                  列印線材
+                </span>
+                <span class="font-medium text-charcoal text-right">
+                  {{ displayMaterialLabel }}
+                </span>
+              </div>
+
               <div class="flex items-center justify-between text-xs text-warm-gray">
                 <span class="flex items-center gap-2 font-light">
                   <svg class="w-3.5 h-3.5 text-stone shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">

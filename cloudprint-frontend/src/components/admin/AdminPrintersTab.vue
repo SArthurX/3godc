@@ -47,6 +47,7 @@ const form = reactive({
   id: '',
   name: '',
   driver: 'moonraker',
+  material_label: '',
   enabled: true,
   is_default: false,
   artifact_format: 'gcode',
@@ -75,16 +76,18 @@ function resetFormForCreate(preset = 'moonraker') {
   emit('clear-test-result')
 
   const isManual = preset === 'manual'
+  const isBambuBridge = preset === 'bambu_bridge'
   Object.assign(form, {
     id: '',
     name: '',
     driver: preset,
+    material_label: '',
     enabled: true,
     is_default: props.printers.length === 0,
     artifact_format: isManual ? '3mf' : 'gcode',
     max_colors: isManual ? 4 : 1,
     profile_ids: [],
-    tagsText: isManual ? '' : 'klipper',
+    tagsText: isManual ? '' : isBambuBridge ? 'bambu, a1-mini' : 'klipper',
     host: '',
     timeout_sec: 10,
     webcam_stream_url: '',
@@ -112,6 +115,7 @@ function openEdit(printer) {
     id: printer.id || '',
     name: printer.name || '',
     driver: printer.driver || 'moonraker',
+    material_label: printer.material_label || '',
     enabled: printer.enabled !== false,
     is_default: Boolean(printer.is_default),
     artifact_format: printer.artifact_format || (printer.driver === 'manual' ? '3mf' : 'gcode'),
@@ -147,9 +151,19 @@ function onDriverChange() {
       form.artifact_format = '3mf'
       form.timelapse_enabled = false
       if (form.max_colors === 1) form.max_colors = 4
+    } else if (form.driver === 'bambu_bridge') {
+      form.artifact_format = 'gcode'
+      form.timelapse_enabled = true
+      form.max_colors = 1
+      if (!form.tagsText.trim() || form.tagsText.trim() === 'klipper') {
+        form.tagsText = 'bambu, a1-mini'
+      }
     } else {
       form.artifact_format = 'gcode'
       form.timelapse_enabled = true
+      if (!form.tagsText.trim() || form.tagsText.trim() === 'bambu, a1-mini') {
+        form.tagsText = 'klipper'
+      }
     }
   }
 }
@@ -173,6 +187,7 @@ function buildPayload() {
     id: form.id.trim().toLowerCase(),
     name: form.name.trim(),
     driver: form.driver,
+    material_label: form.material_label.trim(),
     enabled: Boolean(form.enabled),
     is_default: Boolean(form.is_default),
     artifact_format: form.artifact_format,
@@ -214,6 +229,10 @@ function validateBeforeAction(requireId = true) {
     formError.value = 'Moonraker / Klipper 機台必須填寫主機網址（例如 http://192.168.0.156:7125）'
     return false
   }
+  if (form.driver === 'bambu_bridge' && !form.host.trim()) {
+    formError.value = 'Bambu LAN 橋接機台必須填寫 Bambu Bridge 網址（例如 https://bambu.quantumiceball.com）'
+    return false
+  }
   return true
 }
 
@@ -250,6 +269,7 @@ function quickSetDefault(printer) {
       id: printer.id,
       name: printer.name,
       driver: printer.driver,
+      material_label: printer.material_label || '',
       enabled: true,
       is_default: true,
       artifact_format: printer.artifact_format,
@@ -270,6 +290,7 @@ function quickSetDefault(printer) {
 
 const driverLabel = (drv) => {
   if (drv === 'moonraker') return 'Moonraker / Klipper'
+  if (drv === 'bambu_bridge') return 'Bambu LAN 橋接 (A1 Mini / P1 / X1)'
   if (drv === 'manual') return '手動 / 檔案匯出履約'
   return drv || 'unknown'
 }
@@ -308,6 +329,13 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
         </button>
         <button
           type="button"
+          @click="resetFormForCreate('bambu_bridge')"
+          class="px-3.5 py-2 rounded border border-sage/60 bg-sage/15 text-charcoal hover:bg-sage/25 text-xs font-medium cursor-pointer"
+        >
+          + 新增 Bambu A1 Mini (Bridge)
+        </button>
+        <button
+          type="button"
           @click="resetFormForCreate('moonraker')"
           class="px-4 py-2 rounded bg-terracotta text-cream hover:bg-copper text-xs font-medium cursor-pointer"
         >
@@ -328,7 +356,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             {{ isEditing ? `編輯列印機：${form.name} (${form.id})` : '新增列印機至群組' }}
           </h4>
           <p class="text-[11px] text-warm-gray mt-0.5">
-            支援 Klipper/Moonraker 網路自動化機台與手動履約機台（如 Bambu A1 Mini AMS）；未來升級 Bambu LAN Mode 可直接切換驅動。
+            支援 Klipper / Moonraker、Bambu LAN 橋接 (A1 Mini / P1 / X1) 與手動履約機台，可依機台各自設定對外顯示線材名稱。
           </p>
         </div>
         <button
@@ -378,6 +406,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             class="w-full border border-clay rounded px-3 py-2 bg-linen text-charcoal"
           >
             <option value="moonraker">moonraker · Klipper 網路自動化機台</option>
+            <option value="bambu_bridge">bambu_bridge · Bambu LAN 橋接 (A1 Mini / P1 / X1)</option>
             <option value="manual">manual · 手動下載履約（如 Bambu AMS）</option>
           </select>
         </label>
@@ -409,9 +438,23 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
           <input
             v-model="form.tagsText"
             type="text"
-            placeholder="例：bambu_ams, multicolor 或 klipper, pla"
+            placeholder="例：bambu, a1-mini 或 klipper, pla"
             class="w-full border border-clay rounded px-3 py-2 bg-linen text-charcoal font-mono"
           />
+        </label>
+
+        <label class="block space-y-1.5 sm:col-span-2 lg:col-span-3">
+          <span class="text-warm-gray">對外顯示線材名稱 (選填)</span>
+          <input
+            v-model="form.material_label"
+            type="text"
+            maxlength="80"
+            placeholder="例：霧面象牙白 PLA（留空則用 3MF 預設名稱，不暴露線材廠牌或機型）"
+            class="w-full border border-clay rounded px-3 py-2 bg-linen text-charcoal"
+          />
+          <span class="block text-[11px] text-warm-gray/85">
+            填入後，首頁與結帳頁將直接顯示此自訂文字（優先於全站預設與 3MF 內的線材廠牌／機型名稱）。
+          </span>
         </label>
       </div>
 
@@ -424,12 +467,20 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
           <label class="block space-y-1.5 sm:col-span-2">
             <span class="text-warm-gray">
-              主機網址 (Host URL){{ form.driver === 'moonraker' ? ' *必填' : '（手動機台可留空）' }}
+              {{
+                form.driver === 'bambu_bridge'
+                  ? 'Bambu Bridge 網址 (例：https://bambu.quantumiceball.com) *必填'
+                  : `主機網址 (Host URL)${form.driver === 'moonraker' ? ' *必填' : '（手動機台可留空）'}`
+              }}
             </span>
             <input
               v-model="form.host"
               type="url"
-              placeholder="http://192.168.0.156:7125 或 https://printer.example.com"
+              :placeholder="
+                form.driver === 'bambu_bridge'
+                  ? 'https://bambu.quantumiceball.com'
+                  : 'http://192.168.0.156:7125 或 https://printer.example.com'
+              "
               class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
             />
           </label>
@@ -450,7 +501,11 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             <input
               v-model="form.webcam_stream_url"
               type="url"
-              placeholder="http://192.168.0.156/webcam/?action=stream"
+              :placeholder="
+                form.driver === 'bambu_bridge'
+                  ? '留空自動使用 Bridge 內建 /camera/stream'
+                  : 'http://192.168.0.156/webcam/?action=stream'
+              "
               class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
             />
           </label>
@@ -460,11 +515,22 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             <input
               v-model="form.webcam_snapshot_url"
               type="url"
-              placeholder="http://192.168.0.156/webcam/?action=snapshot"
+              :placeholder="
+                form.driver === 'bambu_bridge'
+                  ? '留空自動使用 Bridge 內建 /camera/snapshot'
+                  : 'http://192.168.0.156/webcam/?action=snapshot'
+              "
               class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
             />
           </label>
         </div>
+
+        <p
+          v-if="form.driver === 'bambu_bridge'"
+          class="text-[11px] text-charcoal bg-sage/12 border border-sage/35 rounded px-3 py-2"
+        >
+          ✦ 提示：留空時自動使用 Bambu Bridge 內建的 Port 6000 鏡頭 (<code class="px-1 bg-cream rounded">/camera/stream</code>) 與快照 (<code class="px-1 bg-cream rounded">/camera/snapshot</code>)。
+        </p>
 
         <div class="flex flex-wrap gap-4 text-xs">
           <label class="inline-flex items-center gap-2 cursor-pointer">
@@ -475,9 +541,18 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             <input v-model="form.camera_mirror_horizontal" type="checkbox" class="accent-terracotta w-4 h-4" />
             <span class="text-charcoal">鏡頭左右鏡像</span>
           </label>
-          <label v-if="form.driver === 'moonraker'" class="inline-flex items-center gap-2 cursor-pointer">
+          <label
+            v-if="form.driver === 'moonraker' || form.driver === 'bambu_bridge'"
+            class="inline-flex items-center gap-2 cursor-pointer"
+          >
             <input v-model="form.timelapse_enabled" type="checkbox" class="accent-terracotta w-4 h-4" />
-            <span class="text-charcoal">完工通知自動夾帶縮時攝影 (moonraker-timelapse)</span>
+            <span class="text-charcoal">
+              {{
+                form.driver === 'bambu_bridge'
+                  ? '完工通知自動夾帶縮時攝影 (Bambu Bridge 縮時)'
+                  : '完工通知自動夾帶縮時攝影 (moonraker-timelapse)'
+              }}
+            </span>
           </label>
           <label class="inline-flex items-center gap-2 cursor-pointer">
             <input v-model="form.enabled" type="checkbox" class="accent-terracotta w-4 h-4" />
@@ -509,7 +584,9 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
         <div v-if="!form.use_global_auth" class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           <div class="space-y-1">
             <div class="flex items-center justify-between">
-              <span class="text-warm-gray">Moonraker API Key</span>
+              <span class="text-warm-gray">
+                {{ form.driver === 'bambu_bridge' ? 'Bridge API Key (X-Api-Key)' : 'Moonraker API Key' }}
+              </span>
               <span v-if="editingOriginal?.has_api_key" class="text-[10px] text-sage">✓ 已儲存</span>
             </div>
             <input
@@ -640,7 +717,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
       <p class="text-xs text-warm-gray max-w-md mx-auto">
         不需編輯伺服器 .env，直接點擊下方按鈕填入 Klipper Moonraker IP 或新增手動履約機台（如 Bambu A1 Mini AMS）即可開始使用。
       </p>
-      <div class="flex justify-center gap-2 pt-1">
+      <div class="flex flex-wrap justify-center gap-2 pt-1">
         <button
           type="button"
           @click="resetFormForCreate('moonraker')"
@@ -650,10 +727,17 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
         </button>
         <button
           type="button"
+          @click="resetFormForCreate('bambu_bridge')"
+          class="px-4 py-2 rounded border border-sage/60 bg-sage/15 hover:bg-sage/25 text-xs text-charcoal font-medium cursor-pointer"
+        >
+          + 新增 Bambu A1 Mini (Bridge)
+        </button>
+        <button
+          type="button"
           @click="resetFormForCreate('manual')"
           class="px-4 py-2 rounded border border-clay bg-cream hover:border-terracotta text-xs text-charcoal cursor-pointer"
         >
-          + 新增手動／Bambu 機台
+          + 新增手動履約機台
         </button>
       </div>
     </div>
@@ -738,7 +822,9 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
 
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-warm-gray pt-0.5">
               <span>鏡頭：{{ p.capabilities?.supports_camera ? '✓ 已設定' : '未設定' }}</span>
-              <span v-if="p.driver === 'moonraker'">縮時：{{ p.capabilities?.supports_timelapse ? '✓ 啟用' : '停用' }}</span>
+              <span v-if="p.driver === 'moonraker' || p.driver === 'bambu_bridge'">
+                縮時：{{ p.capabilities?.supports_timelapse ? '✓ 啟用' : '停用' }}
+              </span>
               <span>
                 憑證：{{
                   p.use_global_auth
@@ -749,8 +835,17 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             </div>
           </div>
 
-          <!-- 綁定 Profiles 與 Tags -->
-          <div v-if="(p.profile_ids && p.profile_ids.length) || (p.tags && p.tags.length)" class="flex flex-wrap gap-1.5 text-[10px]">
+          <!-- 對外顯示線材、綁定 Profiles 與 Tags -->
+          <div
+            v-if="p.material_label || (p.profile_ids && p.profile_ids.length) || (p.tags && p.tags.length)"
+            class="flex flex-wrap gap-1.5 text-[10px]"
+          >
+            <span
+              v-if="p.material_label"
+              class="px-2 py-0.5 rounded bg-terracotta/12 border border-terracotta/30 text-charcoal font-medium"
+            >
+              ✦ 對外線材：{{ p.material_label }}
+            </span>
             <span
               v-for="pid in p.profile_ids || []"
               :key="'prof-' + pid"

@@ -29,6 +29,8 @@ export function buildSliceEstimatePayload({
   filename,
   orientation,
   strength = 'standard',
+  printerId = null,
+  profileId = null,
 }) {
   return {
     model_weight_g: weightG,
@@ -47,6 +49,8 @@ export function buildSliceEstimatePayload({
     gcode_filename: `${jobId}.gcode`,
     orientation,
     strength,
+    printer_id: printerId || null,
+    profile_id: profileId || null,
   }
 }
 
