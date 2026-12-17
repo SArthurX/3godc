@@ -580,8 +580,26 @@ export function useGcodeViewer() {
 
   const fitCamera = ({ min, max }) => {
     if (!camera || !controls) return
-    const center = new THREE.Vector3((min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2)
-    const maxDim = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2], 32)
+    const valid =
+      Array.isArray(min) &&
+      Array.isArray(max) &&
+      min.length >= 3 &&
+      max.length >= 3 &&
+      min.slice(0, 3).every(Number.isFinite) &&
+      max.slice(0, 3).every(Number.isFinite)
+    const safeMin = valid ? min : [-20, 0, -20]
+    const safeMax = valid ? max : [20, 20, 20]
+    const center = new THREE.Vector3(
+      (safeMin[0] + safeMax[0]) / 2,
+      (safeMin[1] + safeMax[1]) / 2,
+      (safeMin[2] + safeMax[2]) / 2
+    )
+    const maxDim = Math.max(
+      safeMax[0] - safeMin[0],
+      safeMax[1] - safeMin[1],
+      safeMax[2] - safeMin[2],
+      32
+    )
     const fov = camera.fov * (Math.PI / 180)
     const distance = Math.max(((maxDim / 2) / Math.tan(fov / 2)) * 1.55, 52)
 

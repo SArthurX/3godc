@@ -196,16 +196,24 @@ function parseGcode(text, [cx, cy]) {
     const raw = lines[i]
     const first = raw.charCodeAt(0)
 
-    // ── 註解行：層變更、高度、路徑類型 ──
+    // ── 註解行：層變更、高度、路徑類型（相容 Klipper/Marlin 與 Bambu Lab 註解格式） ──
     if (first === 59 /* ; */) {
-      if (raw.startsWith(';LAYER_CHANGE')) {
+      if (raw.startsWith(';LAYER_CHANGE') || raw.startsWith('; CHANGE_LAYER')) {
         if (layerIdx >= 0) layerEnds[layerIdx] = segCount
         layerIdx++
         layerZ[layerIdx] = z
       } else if (raw.startsWith(';Z:')) {
-        if (layerIdx >= 0) layerZ[layerIdx] = parseFloat(raw.slice(3))
+        const parsedZ = parseFloat(raw.slice(3))
+        if (layerIdx >= 0 && Number.isFinite(parsedZ)) layerZ[layerIdx] = parsedZ
+      } else if (raw.startsWith('; Z_HEIGHT:')) {
+        const parsedZ = parseFloat(raw.slice(11))
+        if (layerIdx >= 0 && Number.isFinite(parsedZ)) layerZ[layerIdx] = parsedZ
       } else if (raw.startsWith(';TYPE:')) {
-        currentType = getTypeIndex(raw.slice(6).trim())
+        const name = raw.slice(6).trim()
+        if (name) currentType = getTypeIndex(name)
+      } else if (raw.startsWith('; FEATURE:')) {
+        const name = raw.slice(10).trim()
+        if (name) currentType = getTypeIndex(name)
       }
       continue
     }
@@ -287,6 +295,22 @@ function parseGcode(text, [cx, cy]) {
 
   if (segCount === 0) {
     throw new Error('檔案中找不到任何擠出路徑，請確認這是有效的 G-code 檔案')
+  }
+
+  // 若 G-code 缺乏層標記（layerIdx < 0）導致 bounds 未更新，改從所有已解析線段計算有效外框，避免鏡頭座標變 NaN
+  if (!Number.isFinite(min[0]) || !Number.isFinite(max[0])) {
+    for (let i = 0; i < segCount; i++) {
+      const o = i * 6
+      const bx = positions[o + 3]
+      const by = positions[o + 4]
+      const bz = positions[o + 5]
+      if (bx < min[0]) min[0] = bx
+      if (by < min[1]) min[1] = by
+      if (bz < min[2]) min[2] = bz
+      if (bx > max[0]) max[0] = bx
+      if (by > max[1]) max[1] = by
+      if (bz > max[2]) max[2] = bz
+    }
   }
 
   const finalLayerZ = Float32Array.from(layerZ)
