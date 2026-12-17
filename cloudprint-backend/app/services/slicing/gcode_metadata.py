@@ -37,11 +37,12 @@ class SliceResult:
     bed_target: float | None = None  # 熱床準備/目標溫度（°C）
 
 
-# OrcaSlicer 在 gcode 尾部寫入的註解格式（支援單槽與多色逗號分隔格式）：
+# OrcaSlicer 在 gcode 寫入的註解格式（支援單槽／多色與 Klipper / Bambu Lab 格式）：
 #   ; filament used [g] = 23.45
 #   ; filament used [g] = 18.2, 42.5, 15.1, 6.4
 #   ; total filament used [g] = 82.2
-#   ; estimated printing time (normal mode) = 1h 30m 15s
+#   ; estimated printing time (normal mode) = 1h 30m 15s          (Klipper / Marlin 尾部)
+#   ; model printing time: 7m 47s; total estimated time: 13m 27s  (Bambu Lab 標頭)
 TOTAL_WEIGHT_PATTERN = re.compile(
     r"^;\s*total filament used \[g\]\s*=\s*(?P<weight>\d+(?:\.\d+)?)",
     re.MULTILINE,
@@ -51,7 +52,16 @@ WEIGHT_PATTERN = re.compile(
     re.MULTILINE,
 )
 TIME_PATTERN = re.compile(
-    r";\s*estimated printing time \(normal mode\)\s*=\s*(?P<time>.+)"
+    r"^;\s*estimated printing time \(normal mode\)\s*=\s*(?P<time>[^\n\r]+)",
+    re.MULTILINE | re.IGNORECASE,
+)
+BAMBU_TOTAL_TIME_PATTERN = re.compile(
+    r"^;[^\n\r]*\btotal estimated time\s*[:=]\s*(?P<time>[^;\n\r]+)",
+    re.MULTILINE | re.IGNORECASE,
+)
+FALLBACK_TIME_PATTERNS = (
+    re.compile(r"^;\s*estimated printing time\s*[:=]\s*(?P<time>[^\n\r]+)", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"^;\s*model printing time\s*[:=]\s*(?P<time>[^;\n\r]+)", re.MULTILINE | re.IGNORECASE),
 )
 
 
@@ -115,15 +125,23 @@ def format_time_human(seconds: int) -> str:
 
 
 def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
-    """從 gcode 檔案尾部解析克重與列印時間（讀取最後 32KB，支援多槽耗材克重加總）。"""
+    """從 gcode 檔案標頭與尾部解析克重與列印時間（相容 Klipper/Marlin 尾部與 Bambu Lab 標頭格式）。"""
     try:
         file_size = gcode_path.stat().st_size
-        read_size = min(file_size, 32 * 1024)
+        head_size = min(file_size, 16 * 1024)
+        tail_size = min(file_size, 64 * 1024)
 
-        with open(gcode_path, "r", encoding="utf-8", errors="ignore") as f:
-            if file_size > read_size:
-                f.seek(file_size - read_size)
-            tail = f.read()
+        with open(gcode_path, "rb") as f:
+            head = f.read(head_size).decode("utf-8", errors="ignore")
+            if file_size <= tail_size:
+                if file_size == head_size:
+                    tail = head
+                else:
+                    f.seek(0)
+                    tail = f.read().decode("utf-8", errors="ignore")
+            else:
+                f.seek(file_size - tail_size)
+                tail = f.read(tail_size).decode("utf-8", errors="ignore")
     except OSError as e:
         raise GcodeParseError(f"無法讀取 gcode 檔案: {e}")
 
@@ -154,14 +172,26 @@ def parse_gcode_metadata(gcode_path: Path) -> tuple[float, int]:
             "可能 OrcaSlicer 輸出格式已變更。"
         )
 
-    time_match = TIME_PATTERN.search(tail)
-    if not time_match:
+    time_str = ""
+    print_time_sec = 0
+    for pattern in (TIME_PATTERN, BAMBU_TOTAL_TIME_PATTERN, *FALLBACK_TIME_PATTERNS):
+        for section in (tail, head):
+            match = pattern.search(section)
+            if match:
+                candidate_str = match.group("time").strip()
+                candidate_sec = parse_time_string(candidate_str)
+                time_str = candidate_str
+                if candidate_sec > 0:
+                    print_time_sec = candidate_sec
+                    break
+        if print_time_sec > 0:
+            break
+
+    if not time_str:
         raise GcodeParseError(
-            "無法從 gcode 解析預估列印時間 (estimated printing time)。"
+            "無法從 gcode 解析預估列印時間 (estimated printing time / total estimated time)。"
             "可能 OrcaSlicer 輸出格式已變更。"
         )
-    time_str = time_match.group("time").strip()
-    print_time_sec = parse_time_string(time_str)
 
     if print_time_sec == 0:
         raise GcodeParseError(
