@@ -42,3 +42,23 @@ class OrderEmailPayload(BaseModel):
 class TestEmailRequest(BaseModel):
     to_email: str = Field(..., min_length=3, max_length=254)
     brand_name: str = Field(default="", max_length=80)
+
+
+class ContactInquiryPayload(BaseModel):
+    to_email: str = Field(..., min_length=3, max_length=254)
+    sender_name: str = Field(..., min_length=1, max_length=64)
+    sender_email: str = Field(..., min_length=3, max_length=254)
+    subject: str = Field(default="", max_length=120)
+    message: str = Field(..., min_length=1, max_length=2000)
+    brand_name: str = Field(default="", max_length=80)
+
+
+class OrderFeedbackNotifyPayload(BaseModel):
+    to_email: str = Field(..., min_length=3, max_length=254)
+    order_id: str = Field(..., min_length=1, max_length=64)
+    customer_name: str = Field(default="", max_length=64)
+    rating: int = Field(..., ge=1, le=5)
+    comment: str = Field(default="", max_length=1000)
+    tags: list[str] = Field(default_factory=list, max_length=16)
+    brand_name: str = Field(default="", max_length=80)
+    admin_url: str = Field(default="", max_length=512)

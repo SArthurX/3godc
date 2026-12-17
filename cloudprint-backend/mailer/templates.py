@@ -7,7 +7,7 @@ from __future__ import annotations
 import html
 
 from .config import MailerConfig, sanitize_header_text, sanitize_http_url
-from .schemas import OrderEmailPayload
+from .schemas import ContactInquiryPayload, OrderEmailPayload, OrderFeedbackNotifyPayload
 
 
 def _render_shell(
@@ -456,3 +456,105 @@ def render_test_email(brand_name: str, cfg: MailerConfig) -> tuple[str, str, str
     )
     text_body = f"【{brand}】Email 微服務測試成功（provider={cfg.provider}）。"
     return subject, html_body, text_body
+
+
+def render_contact_inquiry_email(payload: ContactInquiryPayload, cfg: MailerConfig) -> tuple[str, str, str]:
+    brand = sanitize_header_text(payload.brand_name or cfg.from_name or "CloudPrint 3D", 80)
+    sender_name = sanitize_header_text(payload.sender_name, 64)
+    sender_email = sanitize_header_text(payload.sender_email, 254)
+    raw_subject = sanitize_header_text(payload.subject, 120)
+    display_subject = raw_subject or "網站聯絡表單諮詢"
+    clean_message = (payload.message or "").strip()
+
+    rows = [
+        _info_row("寄件人姓名", sender_name),
+        _info_row("回覆信箱", sender_email),
+        _info_row("來信主旨", display_subject),
+    ]
+    escaped_msg = html.escape(clean_message).replace("\n", "<br/>")
+    message_box_html = (
+        '<div style="margin-top:16px;padding:16px 18px;background:#F3EDE2;border-left:3px solid #C4714A;border-radius:6px;">'
+        '<div style="font-size:13px;font-weight:700;color:#2C2623;margin-bottom:8px;">✉️ 訊息內容</div>'
+        f'<div style="font-size:14px;line-height:1.75;color:#3D3530;word-break:break-word;">{escaped_msg}</div>'
+        "</div>"
+    )
+
+    subject = sanitize_header_text(f"【{brand} 聯絡我們】{display_subject} — {sender_name}")
+    html_body = _render_shell(
+        brand_name=brand,
+        eyebrow="CONTACT INQUIRY",
+        title=f"收到來自 {sender_name} 的聯絡表單訊息",
+        intro="以下為訪客透過網站「聯絡我們」表單提交的訊息。直接回覆此信即可寄送到對方的聯絡信箱。",
+        body_html=_info_card(rows) + message_box_html,
+        cta_url="",
+        cta_label="",
+        contact_email="",
+    )
+
+    text_lines = [
+        f"【{brand} 聯絡我們】{display_subject}",
+        "",
+        f"- 寄件人姓名：{sender_name}",
+        f"- 回覆信箱：{sender_email}",
+        f"- 來信主旨：{display_subject}",
+        "",
+        "訊息內容：",
+        clean_message,
+    ]
+    return subject, html_body, "\n".join(text_lines)
+
+
+def render_order_feedback_email(payload: OrderFeedbackNotifyPayload, cfg: MailerConfig) -> tuple[str, str, str]:
+    brand = sanitize_header_text(payload.brand_name or cfg.from_name or "CloudPrint 3D", 80)
+    oid = sanitize_header_text(payload.order_id, 64)
+    customer_name = (payload.customer_name or "貴賓").strip()
+    rating = max(1, min(5, int(payload.rating)))
+    stars = "★" * rating + "☆" * (5 - rating)
+    clean_tags = [str(t).strip()[:24] for t in (payload.tags or []) if str(t).strip()][:8]
+    comment = (payload.comment or "").strip()
+    admin_url = sanitize_http_url(payload.admin_url)
+
+    rows = [
+        _info_row("訂單編號", oid),
+        _info_row("顧客稱呼", customer_name),
+        _info_row("滿意度評分", f"{stars}（{rating} / 5）"),
+    ]
+    if clean_tags:
+        rows.append(_info_row("評價標籤", "、".join(clean_tags)))
+
+    comment_box_html = ""
+    if comment:
+        escaped_comment = html.escape(comment).replace("\n", "<br/>")
+        comment_box_html = (
+            '<div style="margin-top:16px;padding:16px 18px;background:#F3EDE2;border-left:3px solid #C4714A;border-radius:6px;">'
+            '<div style="font-size:13px;font-weight:700;color:#2C2623;margin-bottom:8px;">💬 顧客留言內容</div>'
+            f'<div style="font-size:14px;line-height:1.75;color:#3D3530;word-break:break-word;">{escaped_comment}</div>'
+            "</div>"
+        )
+
+    subject = sanitize_header_text(f"【{brand}】顧客成品回饋（{rating} 星）— #{oid}")
+    html_body = _render_shell(
+        brand_name=brand,
+        eyebrow="ORDER FEEDBACK",
+        title=f"訂單 #{oid} 收到新的顧客成品回饋",
+        intro=f"顧客 {customer_name} 剛為已完成列印的作品留下評分與回饋，歡迎前往後台檢視詳情。",
+        body_html=_info_card(rows) + comment_box_html,
+        cta_url=admin_url,
+        cta_label="前往管理後台查看",
+        contact_email="",
+    )
+
+    text_lines = [
+        f"【{brand}】訂單 #{oid} 收到顧客成品回饋",
+        "",
+        f"- 訂單編號：{oid}",
+        f"- 顧客稱呼：{customer_name}",
+        f"- 滿意度評分：{stars}（{rating} / 5）",
+    ]
+    if clean_tags:
+        text_lines.append(f"- 評價標籤：{'、'.join(clean_tags)}")
+    if comment:
+        text_lines.extend(["", "顧客留言內容：", comment])
+    if admin_url:
+        text_lines.extend(["", f"管理後台連結：{admin_url}"])
+    return subject, html_body, "\n".join(text_lines)

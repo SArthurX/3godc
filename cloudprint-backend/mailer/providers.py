@@ -31,6 +31,7 @@ async def _send_via_resend(
     subject: str,
     html_body: str,
     text_body: str,
+    reply_to: str | None = None,
 ) -> str:
     if not cfg.resend_api_key or not cfg.from_email:
         raise PermanentDeliveryError("Resend 驅動未設定 RESEND_API_KEY 或 MAILER_FROM_EMAIL")
@@ -47,8 +48,9 @@ async def _send_via_resend(
         "html": html_body,
         "text": text_body,
     }
-    if cfg.reply_to:
-        body["reply_to"] = cfg.reply_to
+    effective_reply_to = (sanitize_header_text(reply_to, 254) if reply_to else "") or cfg.reply_to
+    if effective_reply_to:
+        body["reply_to"] = effective_reply_to
 
     async with httpx.AsyncClient(timeout=12.0) as client:
         resp = await client.post(
@@ -76,6 +78,7 @@ def _send_via_smtp_sync(
     subject: str,
     html_body: str,
     text_body: str,
+    reply_to: str | None = None,
 ) -> str:
     if not cfg.smtp_host or not cfg.from_email:
         raise PermanentDeliveryError("SMTP 驅動未設定 SMTP_HOST 或 MAILER_FROM_EMAIL")
@@ -88,8 +91,9 @@ def _send_via_smtp_sync(
         else cfg.from_email
     )
     msg["To"] = to_email
-    if cfg.reply_to:
-        msg["Reply-To"] = cfg.reply_to
+    effective_reply_to = (sanitize_header_text(reply_to, 254) if reply_to else "") or cfg.reply_to
+    if effective_reply_to:
+        msg["Reply-To"] = effective_reply_to
 
     msg.set_content(text_body, subtype="plain", charset="utf-8")
     msg.add_alternative(html_body, subtype="html", charset="utf-8")
@@ -127,6 +131,7 @@ async def dispatch_email(
     subject: str,
     html_body: str,
     text_body: str,
+    reply_to: str | None = None,
 ) -> tuple[str, str]:
     """依目前 MAILER_PROVIDER 寄送郵件，並對暫時性錯誤自動重試最多 3 次。"""
     if cfg.provider == "mock":
@@ -145,6 +150,7 @@ async def dispatch_email(
                     subject=subject,
                     html_body=html_body,
                     text_body=text_body,
+                    reply_to=reply_to,
                 )
             elif cfg.provider == "smtp":
                 msg_id = await asyncio.to_thread(
@@ -154,6 +160,7 @@ async def dispatch_email(
                     subject=subject,
                     html_body=html_body,
                     text_body=text_body,
+                    reply_to=reply_to,
                 )
             else:
                 raise PermanentDeliveryError(f"不支援的發信驅動: {cfg.provider}")

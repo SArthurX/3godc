@@ -38,10 +38,17 @@ from .log_stream import (
     parse_level_floor,
 )
 from .providers import PermanentDeliveryError, dispatch_email
-from .schemas import OrderEmailPayload, TestEmailRequest
+from .schemas import (
+    ContactInquiryPayload,
+    OrderEmailPayload,
+    OrderFeedbackNotifyPayload,
+    TestEmailRequest,
+)
 from .templates import (
+    render_contact_inquiry_email,
     render_order_completed_email,
     render_order_confirmed_email,
+    render_order_feedback_email,
     render_order_printing_email,
     render_order_shipped_email,
     render_payment_info_email,
@@ -219,6 +226,73 @@ async def send_test_email(req: TestEmailRequest):
     return {
         "success": True,
         "event": "test",
+        "provider": provider,
+        "message_id": message_id,
+    }
+
+
+@app.post("/send/contact-inquiry", dependencies=[Depends(verify_mailer_auth)])
+async def send_contact_inquiry(payload: ContactInquiryPayload):
+    cfg = get_config()
+    try:
+        to_email = validate_email_address(payload.to_email)
+        sender_email = validate_email_address(payload.sender_email)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
+
+    subject, html_body, text_body = render_contact_inquiry_email(payload, cfg)
+    try:
+        provider, message_id = await dispatch_email(
+            cfg,
+            to_email=to_email,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+            reply_to=sender_email,
+        )
+    except PermanentDeliveryError as e:
+        logger.error(f"❌ 聯絡我們通知信寄送設定錯誤: {e}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+    except Exception as e:
+        logger.error(f"❌ 聯絡我們通知信寄送失敗: {e}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+
+    return {
+        "success": True,
+        "event": "contact_inquiry",
+        "provider": provider,
+        "message_id": message_id,
+    }
+
+
+@app.post("/send/order-feedback", dependencies=[Depends(verify_mailer_auth)])
+async def send_order_feedback(payload: OrderFeedbackNotifyPayload):
+    cfg = get_config()
+    try:
+        to_email = validate_email_address(payload.to_email)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
+
+    subject, html_body, text_body = render_order_feedback_email(payload, cfg)
+    try:
+        provider, message_id = await dispatch_email(
+            cfg,
+            to_email=to_email,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+        )
+    except PermanentDeliveryError as e:
+        logger.error(f"❌ 成品回饋通知信寄送設定錯誤 ({payload.order_id}): {e}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+    except Exception as e:
+        logger.error(f"❌ 成品回饋通知信寄送失敗 ({payload.order_id}): {e}")
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
+
+    return {
+        "success": True,
+        "event": "order_feedback",
+        "order_id": payload.order_id,
         "provider": provider,
         "message_id": message_id,
     }

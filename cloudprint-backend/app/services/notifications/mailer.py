@@ -62,6 +62,20 @@ def _extract_customer_email(order: dict[str, Any]) -> str:
     return email if ("@" in email and "\r" not in email and "\n" not in email) else ""
 
 
+def _resolve_service_email() -> str:
+    """解析工作室客服收件信箱：優先使用後台網站設定，其次使用 CF_ACCESS_ALLOWED_EMAILS 第一筆有效信箱。"""
+    site_cfg = runtime_config.get_site()
+    candidates = [site_cfg.get("contact_email"), site_cfg.get("email")]
+    allowed_raw = str(settings.cf_access_allowed_emails or "")
+    candidates.extend(part.strip() for part in allowed_raw.split(",") if part.strip())
+
+    for cand in candidates:
+        email = str(cand or "").strip()
+        if "@" in email and "\r" not in email and "\n" not in email and " " not in email:
+            return email
+    return ""
+
+
 def _format_payment_label(order: dict[str, Any]) -> str:
     payment_provider = str(order.get("payment_provider") or "none").strip().lower()
     payment_type = str(order.get("payment_type") or "").strip().lower()
@@ -669,6 +683,98 @@ async def send_test_email(to_email: str) -> dict[str, Any]:
     return resp.json()
 
 
+async def send_contact_inquiry_email(
+    *,
+    sender_name: str,
+    sender_email: str,
+    subject: str,
+    message: str,
+) -> tuple[bool, str]:
+    """將「聯絡我們」表單內容轉發至 mailer 微服務寄送給工作室客服信箱。"""
+    base_url = _mailer_base_url()
+    if not base_url:
+        return False, "尚未設定 MAILER_URL"
+    to_email = _resolve_service_email()
+    if not to_email:
+        return False, "尚未設定客服收件信箱"
+
+    brand_name = (settings.mailer_brand_name or "CloudPrint 3D").strip()
+    payload = {
+        "to_email": to_email,
+        "sender_name": sender_name.strip(),
+        "sender_email": sender_email.strip(),
+        "subject": subject.strip(),
+        "message": message.strip(),
+        "brand_name": brand_name,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{base_url}/send/contact-inquiry",
+                headers=_mailer_headers(),
+                json=payload,
+            )
+        if resp.status_code >= 400:
+            detail = resp.text[:200]
+            try:
+                detail = str(resp.json().get("detail") or detail)
+            except Exception:
+                pass
+            err = f"Email 微服務回傳錯誤 (HTTP {resp.status_code}): {detail}"
+            logger.warning(f"⚠️ 聯絡我們通知信寄送失敗: {err}")
+            return False, err
+        logger.info("📧 已寄出聯絡我們表單通知信")
+        return True, ""
+    except Exception as e:
+        err = str(e)[:200]
+        logger.warning(f"⚠️ 聯絡我們通知信連線異常: {e}")
+        return False, err
+
+
+async def send_order_feedback_email(order_id: str, feedback: dict[str, Any]) -> dict[str, Any]:
+    """呼叫 mailer 微服務寄送「顧客成品回饋通知」給工作室客服信箱。"""
+    base_url = _mailer_base_url()
+    if not base_url:
+        return _log_skip(order_id, "成品回饋通知信", "MAILER_URL not configured")
+    to_email = _resolve_service_email()
+    if not to_email:
+        return _log_skip(order_id, "成品回饋通知信", "service_email not configured")
+
+    order = order_store.get(order_id) or {}
+    customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
+    frontend_base = (settings.public_frontend_url or "").strip().rstrip("/")
+    admin_url = f"{frontend_base}/admin" if frontend_base else ""
+
+    payload = {
+        "to_email": to_email,
+        "order_id": str(order.get("external_order_id") or order_id),
+        "customer_name": str(customer.get("name") or order.get("customer_name") or "貴賓"),
+        "rating": int(feedback.get("rating") or 5),
+        "comment": str(feedback.get("comment") or ""),
+        "tags": list(feedback.get("tags") or []),
+        "brand_name": str(order.get("brand_name") or settings.mailer_brand_name or "CloudPrint 3D").strip(),
+        "admin_url": admin_url,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{base_url}/send/order-feedback",
+                headers=_mailer_headers(),
+                json=payload,
+            )
+        if resp.status_code >= 400:
+            err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            logger.warning(f"⚠️ 訂單 {order_id} 成品回饋通知信寄送失敗: {err}")
+            return {"success": False, "error": err}
+        data = resp.json()
+        logger.info(f"📧 已寄出成品回饋通知信: {order_id} (provider={data.get('provider')})")
+        return {"success": True, **data}
+    except Exception as e:
+        err = str(e)[:200]
+        logger.warning(f"⚠️ 訂單 {order_id} 成品回饋通知信連線異常: {e}")
+        return {"success": False, "error": err}
+
+
 def _schedule_coro(coro: Any) -> asyncio.Task[Any] | None:
     try:
         loop = asyncio.get_running_loop()
@@ -713,3 +819,10 @@ def schedule_order_completed_email(order_id: str) -> asyncio.Task[Any] | None:
 def schedule_order_shipped_email(order_id: str) -> asyncio.Task[Any] | None:
     """於背景排程寄送已出貨通知信（含物流單號與訂單連結）。"""
     return _schedule_email(order_id, "出貨通知信", send_order_shipped_email)
+
+
+def schedule_order_feedback_email(order_id: str, feedback: dict[str, Any]) -> asyncio.Task[Any] | None:
+    """於背景排程寄送顧客成品回饋通知信（若未設定 MAILER_URL 或客服信箱則靜默略過）。"""
+    if not order_id or not _mailer_base_url() or not _resolve_service_email():
+        return None
+    return _schedule_coro(send_order_feedback_email(order_id, feedback))
