@@ -508,8 +508,6 @@ def render_order_feedback_email(payload: OrderFeedbackNotifyPayload, cfg: Mailer
     brand = sanitize_header_text(payload.brand_name or cfg.from_name or "CloudPrint 3D", 80)
     oid = sanitize_header_text(payload.order_id, 64)
     customer_name = (payload.customer_name or "貴賓").strip()
-    rating = max(1, min(5, int(payload.rating)))
-    stars = "★" * rating + "☆" * (5 - rating)
     clean_tags = [str(t).strip()[:24] for t in (payload.tags or []) if str(t).strip()][:8]
     comment = (payload.comment or "").strip()
     admin_url = sanitize_http_url(payload.admin_url)
@@ -517,10 +515,9 @@ def render_order_feedback_email(payload: OrderFeedbackNotifyPayload, cfg: Mailer
     rows = [
         _info_row("訂單編號", oid),
         _info_row("顧客稱呼", customer_name),
-        _info_row("滿意度評分", f"{stars}（{rating} / 5）"),
     ]
     if clean_tags:
-        rows.append(_info_row("評價標籤", "、".join(clean_tags)))
+        rows.append(_info_row("回饋標籤", "、".join(clean_tags)))
 
     comment_box_html = ""
     if comment:
@@ -532,12 +529,12 @@ def render_order_feedback_email(payload: OrderFeedbackNotifyPayload, cfg: Mailer
             "</div>"
         )
 
-    subject = sanitize_header_text(f"【{brand}】顧客成品回饋（{rating} 星）— #{oid}")
+    subject = sanitize_header_text(f"【{brand}】顧客成品回饋 — #{oid}")
     html_body = _render_shell(
         brand_name=brand,
         eyebrow="ORDER FEEDBACK",
         title=f"訂單 #{oid} 收到新的顧客成品回饋",
-        intro=f"顧客 {customer_name} 剛為已完成列印的作品留下評分與回饋，歡迎前往後台檢視詳情。",
+        intro=f"顧客 {customer_name} 剛為已完成列印的作品留下回饋，歡迎前往後台檢視詳情。",
         body_html=_info_card(rows) + comment_box_html,
         cta_url=admin_url,
         cta_label="前往管理後台查看",
@@ -549,10 +546,9 @@ def render_order_feedback_email(payload: OrderFeedbackNotifyPayload, cfg: Mailer
         "",
         f"- 訂單編號：{oid}",
         f"- 顧客稱呼：{customer_name}",
-        f"- 滿意度評分：{stars}（{rating} / 5）",
     ]
     if clean_tags:
-        text_lines.append(f"- 評價標籤：{'、'.join(clean_tags)}")
+        text_lines.append(f"- 回饋標籤：{'、'.join(clean_tags)}")
     if comment:
         text_lines.extend(["", "顧客留言內容：", comment])
     if admin_url:

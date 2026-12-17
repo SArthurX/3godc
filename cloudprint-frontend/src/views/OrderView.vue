@@ -192,9 +192,8 @@ async function submitShippingUpdate() {
   }
 }
 
-// ── 完工評價與回饋 ────────────────────────────────────
+// ── 完工回饋 ──────────────────────────────────────────
 const FEEDBACK_TAGS = ['列印精緻', '包裝用心', '尺寸準確', '支撐好拆', '成品有瑕疵需協助']
-const feedbackRating = ref(5)
 const feedbackTags = ref([])
 const feedbackComment = ref('')
 const feedbackEditing = ref(false)
@@ -204,15 +203,17 @@ const feedbackSuccess = ref(false)
 
 const existingFeedback = computed(() => {
   const fb = orderData.value?.feedback
-  return fb && typeof fb === 'object' && fb.rating ? fb : null
+  if (!fb || typeof fb !== 'object') return null
+  const hasContent =
+    Boolean(fb.submitted_at) ||
+    Boolean(fb.updated_at) ||
+    Boolean(String(fb.comment || '').trim()) ||
+    (Array.isArray(fb.tags) && fb.tags.length > 0)
+  return hasContent ? fb : null
 })
 
 function syncFeedbackFromOrder(fb) {
   if (!fb || typeof fb !== 'object') return
-  const r = Number(fb.rating)
-  if (Number.isFinite(r) && r >= 1 && r <= 5) {
-    feedbackRating.value = r
-  }
   feedbackTags.value = Array.isArray(fb.tags) ? [...fb.tags] : []
   feedbackComment.value = String(fb.comment || '')
 }
@@ -259,6 +260,12 @@ async function submitFeedback() {
   const oid = activeOrderId.value
   if (!oid || oid === 'search') return
 
+  const trimmedComment = feedbackComment.value.trim()
+  if (!trimmedComment && feedbackTags.value.length === 0) {
+    feedbackError.value = '請至少選擇一個快速標籤或填寫回饋內容。'
+    return
+  }
+
   feedbackSubmitting.value = true
   try {
     const resp = await fetch(`/api/v1/orders/${encodeURIComponent(oid)}/feedback`, {
@@ -271,9 +278,8 @@ async function submitFeedback() {
       body: JSON.stringify({
         token: orderToken.value || undefined,
         phone: verifiedPhone.value || undefined,
-        rating: feedbackRating.value,
         tags: feedbackTags.value,
-        comment: feedbackComment.value.trim(),
+        comment: trimmedComment,
       }),
     })
     const data = await resp.json().catch(() => ({}))
@@ -283,9 +289,8 @@ async function submitFeedback() {
     }
 
     const savedFeedback = data?.feedback || {
-      rating: feedbackRating.value,
       tags: [...feedbackTags.value],
-      comment: feedbackComment.value.trim(),
+      comment: trimmedComment,
       updated_at: new Date().toISOString(),
     }
     if (data?.order && typeof data.order === 'object') {
@@ -1332,7 +1337,7 @@ onUnmounted(() => {
         <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-clay/60 mb-5">
           <div>
             <p class="text-[10px] tracking-[0.2em] uppercase text-warm-gray mb-0.5">Order Feedback</p>
-            <h2 class="font-heading text-xl text-charcoal font-medium">成品驗收與滿意度回饋</h2>
+            <h2 class="font-heading text-xl text-charcoal font-medium">成品驗收與回饋</h2>
           </div>
           <span
             v-if="existingFeedback && !feedbackEditing"
@@ -1347,23 +1352,22 @@ onUnmounted(() => {
           class="mb-4 rounded-lg border border-sage/40 bg-sage/15 px-4 py-3 text-xs text-charcoal"
           role="status"
         >
-          感謝您的寶貴評價！您的回饋能幫助我們持續精進工藝品質。
+          感謝您的寶貴回饋！您的意見能幫助我們持續精進工藝品質。
         </div>
 
         <!-- 已送出回饋摘要檢視 -->
         <div v-if="existingFeedback && !feedbackEditing" class="space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex items-center gap-1.5" aria-label="評分星等">
+            <div v-if="existingFeedback.tags && existingFeedback.tags.length > 0" class="flex flex-wrap gap-2">
               <span
-                v-for="star in 5"
-                :key="'summary-star-' + star"
-                class="text-xl leading-none"
-                :class="star <= existingFeedback.rating ? 'text-terracotta' : 'text-clay'"
+                v-for="tag in existingFeedback.tags"
+                :key="'summary-tag-' + tag"
+                class="px-2.5 py-1 rounded-full bg-terracotta/10 border border-terracotta/30 text-xs text-charcoal"
               >
-                ★
+                {{ tag }}
               </span>
-              <span class="ml-2 text-xs text-warm-gray font-medium">{{ existingFeedback.rating }} / 5 顆星</span>
             </div>
+            <span v-else class="text-xs text-warm-gray">已收到您的回饋留言</span>
 
             <button
               type="button"
@@ -1372,16 +1376,6 @@ onUnmounted(() => {
             >
               修改回饋
             </button>
-          </div>
-
-          <div v-if="existingFeedback.tags && existingFeedback.tags.length > 0" class="flex flex-wrap gap-2">
-            <span
-              v-for="tag in existingFeedback.tags"
-              :key="'summary-tag-' + tag"
-              class="px-2.5 py-1 rounded-full bg-terracotta/10 border border-terracotta/30 text-xs text-charcoal"
-            >
-              {{ tag }}
-            </span>
           </div>
 
           <p
@@ -1394,24 +1388,6 @@ onUnmounted(() => {
 
         <!-- 填寫／編輯回饋表單 -->
         <form v-else @submit.prevent="submitFeedback" class="space-y-5">
-          <div>
-            <p class="text-xs tracking-[0.12em] uppercase text-warm-gray mb-2">整體評分</p>
-            <div class="flex items-center gap-2">
-              <button
-                v-for="star in 5"
-                :key="'input-star-' + star"
-                type="button"
-                @click="feedbackRating = star"
-                :aria-label="`評分 ${star} 顆星`"
-                class="text-2xl sm:text-3xl leading-none transition-transform hover:scale-110 cursor-pointer"
-                :class="star <= feedbackRating ? 'text-terracotta' : 'text-clay hover:text-stone'"
-              >
-                ★
-              </button>
-              <span class="ml-2 text-xs text-warm-gray">{{ feedbackRating }} / 5</span>
-            </div>
-          </div>
-
           <div>
             <p class="text-xs tracking-[0.12em] uppercase text-warm-gray mb-2">快速標籤（可複選）</p>
             <div class="flex flex-wrap gap-2">
@@ -1434,7 +1410,7 @@ onUnmounted(() => {
 
           <div>
             <label for="order-feedback-comment" class="block text-xs tracking-[0.12em] uppercase text-warm-gray mb-2">
-              補充說明（選填）
+              回饋內容
             </label>
             <textarea
               id="order-feedback-comment"

@@ -102,7 +102,6 @@ class TestMailerContactAndFeedbackEndpoints(unittest.TestCase):
                 "to_email": "studio@example.com",
                 "order_id": "CP20261201-fb01",
                 "customer_name": "林小美<script>",
-                "rating": 5,
                 "comment": "表面超細緻！<script>alert(2)</script>",
                 "tags": ["做工精細", "包裝完整"],
                 "brand_name": "Craft3D",
@@ -121,9 +120,9 @@ class TestMailerContactAndFeedbackEndpoints(unittest.TestCase):
                 mailer_schemas.OrderFeedbackNotifyPayload.model_validate(feedback_payload),
                 cfg,
             )
-            self.assertIn("5 星", fb_subj)
+            self.assertIn("顧客成品回饋", fb_subj)
+            self.assertIn("CP20261201-fb01", fb_subj)
             self.assertNotIn("<script>", fb_html)
-            self.assertIn("★★★★★", fb_html)
             self.assertIn("做工精細", fb_html)
             self.assertIn("https://shop.example.com/admin", fb_html)
             self.assertIn("CP20261201-fb01", fb_text)
@@ -373,7 +372,7 @@ class TestOrderFeedbackAndShippingApi(unittest.TestCase):
         wrong_resp = self.client.post(
             "/api/v1/orders/CP-DONE/feedback",
             headers={"X-CloudPrint-Client": "1", "X-Order-Token": "wrong-token"},
-            json={"rating": 5, "comment": "很棒"},
+            json={"comment": "很棒"},
         )
         self.assertEqual(wrong_resp.status_code, 404)
 
@@ -381,9 +380,17 @@ class TestOrderFeedbackAndShippingApi(unittest.TestCase):
         queued_resp = self.client.post(
             "/api/v1/orders/CP-QUEUED/feedback",
             headers={"X-CloudPrint-Client": "1", "X-Order-Token": "tok-queued-123456"},
-            json={"rating": 5, "comment": "還沒印好"},
+            json={"comment": "還沒印好"},
         )
         self.assertEqual(queued_resp.status_code, 409)
+
+        # 標籤與留言皆為空 -> 422
+        empty_resp = self.client.post(
+            "/api/v1/orders/CP-DONE/feedback",
+            headers={"X-CloudPrint-Client": "1", "X-Order-Token": "tok-done-123456"},
+            json={"comment": "   ", "tags": []},
+        )
+        self.assertEqual(empty_resp.status_code, 422)
 
         # completed 狀態可回饋並持久化
         with mock.patch("app.api.v1.orders.schedule_order_feedback_email") as spy_sched:
@@ -391,7 +398,6 @@ class TestOrderFeedbackAndShippingApi(unittest.TestCase):
                 "/api/v1/orders/CP-DONE/feedback",
                 headers={"X-CloudPrint-Client": "1", "X-Order-Token": "tok-done-123456"},
                 json={
-                    "rating": 5,
                     "comment": "  層紋非常細緻，公差精準！  ",
                     "tags": ["做工精細", "做工精細", "出貨迅速", "", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8", "tag9"],
                 },
@@ -400,7 +406,7 @@ class TestOrderFeedbackAndShippingApi(unittest.TestCase):
             body = ok_resp.json()
             self.assertTrue(body["success"])
             fb = body["feedback"]
-            self.assertEqual(fb["rating"], 5)
+            self.assertNotIn("rating", fb)
             self.assertEqual(fb["comment"], "層紋非常細緻，公差精準！")
             self.assertEqual(len(fb["tags"]), 8)
             self.assertEqual(fb["tags"][0], "做工精細")
@@ -413,7 +419,7 @@ class TestOrderFeedbackAndShippingApi(unittest.TestCase):
             shipped_resp = self.client.post(
                 "/api/v1/orders/CP-SHIPPED/feedback",
                 headers={"X-CloudPrint-Client": "1"},
-                json={"rating": 4, "comment": "包裝用心", "token": "tok-shipped-123456"},
+                json={"comment": "包裝用心", "token": "tok-shipped-123456"},
             )
             self.assertEqual(shipped_resp.status_code, 200, shipped_resp.text)
             first_sub = shipped_resp.json()["feedback"]["submitted_at"]
@@ -421,7 +427,7 @@ class TestOrderFeedbackAndShippingApi(unittest.TestCase):
             shipped_resp2 = self.client.post(
                 "/api/v1/orders/CP-SHIPPED/feedback",
                 headers={"X-CloudPrint-Client": "1"},
-                json={"rating": 5, "comment": "補充：實際組裝完美！", "phone": "0933445566"},
+                json={"comment": "補充：實際組裝完美！", "phone": "0933445566"},
             )
             self.assertEqual(shipped_resp2.status_code, 200, shipped_resp2.text)
             self.assertEqual(shipped_resp2.json()["feedback"]["submitted_at"], first_sub)

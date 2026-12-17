@@ -1519,21 +1519,13 @@ onUnmounted(() => {
                 <span v-if="o.payment_error" class="text-rose break-words">備註 / 錯誤：{{ o.payment_error }}</span>
               </div>
 
-              <!-- 顧客回饋評價 -->
+              <!-- 顧客取件回饋 -->
               <div
-                v-if="o.feedback?.rating"
+                v-if="o.feedback && (o.feedback.submitted_at || o.feedback.comment || (Array.isArray(o.feedback.tags) && o.feedback.tags.length))"
                 class="rounded-lg border border-sage/35 bg-cream/90 px-3 py-2 text-xs space-y-1.5 min-w-0"
               >
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="text-terracotta tracking-wider font-medium" :aria-label="`評分 ${o.feedback.rating} 顆星`">
-                      {{
-                        '★'.repeat(Math.max(0, Math.min(5, Number(o.feedback.rating) || 0))) +
-                        '☆'.repeat(5 - Math.max(0, Math.min(5, Number(o.feedback.rating) || 0)))
-                      }}
-                    </span>
-                    <span class="text-[11px] font-medium text-charcoal">顧客取件回饋</span>
-                  </div>
+                  <span class="text-[11px] font-medium text-charcoal">💬 顧客取件回饋</span>
                   <span class="text-[10px] text-warm-gray font-mono">
                     {{ formatTime(o.feedback.updated_at || o.feedback.submitted_at) }}
                   </span>

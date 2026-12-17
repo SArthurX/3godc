@@ -35,9 +35,8 @@ class OrderLookupRequest(BaseModel):
 
 
 class OrderFeedbackRequest(BaseModel):
-    rating: int = Field(..., ge=1, le=5, description="滿意度評分 (1-5)")
     comment: str = Field(default="", max_length=1000, description="成品回饋文字")
-    tags: list[str] = Field(default_factory=list, description="評價標籤")
+    tags: list[str] = Field(default_factory=list, description="回饋標籤")
     token: Optional[str] = Field(default=None, max_length=128, description="訂單專屬存取權杖")
     phone: Optional[str] = Field(default=None, max_length=32, description="訂購人聯絡電話")
 
@@ -270,7 +269,7 @@ async def get_order_by_id(
 
 @router.post(
     "/{order_id}/feedback",
-    summary="送出已完成訂單之成品回饋與評分",
+    summary="送出已完成訂單之成品回饋",
     tags=["訂單"],
 )
 async def submit_order_feedback(
@@ -302,12 +301,18 @@ async def submit_order_feedback(
         if len(clean_tags) >= 8:
             break
 
+    clean_comment = req.comment.strip()
+    if not clean_comment and not clean_tags:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="請至少選擇一個標籤或填寫回饋內容。",
+        )
+
     now_iso = datetime.now(timezone.utc).isoformat()
     existing_fb = order.get("feedback") if isinstance(order.get("feedback"), dict) else {}
     existing_ts = str(existing_fb.get("submitted_at") or "").strip()
     feedback = {
-        "rating": req.rating,
-        "comment": req.comment.strip(),
+        "comment": clean_comment,
         "tags": clean_tags,
         "submitted_at": existing_ts or now_iso,
         "updated_at": now_iso,

@@ -749,7 +749,6 @@ async def send_order_feedback_email(order_id: str, feedback: dict[str, Any]) -> 
         "to_email": to_email,
         "order_id": str(order.get("external_order_id") or order_id),
         "customer_name": str(customer.get("name") or order.get("customer_name") or "貴賓"),
-        "rating": int(feedback.get("rating") or 5),
         "comment": str(feedback.get("comment") or ""),
         "tags": list(feedback.get("tags") or []),
         "brand_name": str(order.get("brand_name") or settings.mailer_brand_name or "CloudPrint 3D").strip(),
