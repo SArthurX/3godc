@@ -521,7 +521,7 @@ function buildSemanticFallbackHtml(seo, origin) {
       <li><strong>材質耐溫與安全</strong>：PLA 熱變形溫度約 50°C–55°C，未經食品容器或醫療器材認證。</li>
       <li><strong>違禁品拒印原則</strong>：嚴禁槍砲零件、管制刀械與違法物件。</li>
       <li><strong>客製化退換貨須知</strong>：進入排程後恕不取消，除運送嚴重毀損或明顯不符外不適用七日無條件退貨。</li>
-      <li><strong>建模結構風險</strong>：若因模型本身懸空、壁厚過薄等結構問題導致列印失敗，因工時與線材已耗損恕不退款。</li>
+      <li><strong>建模結構風險</strong>：若因模型本身懸空、壁厚過薄等結構問題導致列印瑕疵，因工時與線材已耗損恕不退款。</li>
     </ol>
   </section>
   <nav style="margin-top:2rem;font-size:0.9rem"><a href="${escapeHtml(origin)}/" style="color:#C4956A">返回 CloudPrint 3D 列印即時報價首頁</a></nav>
@@ -774,7 +774,7 @@ export async function handleLlmsTxt(url, env, { full = false } = {}) {
       '3. PLA 耐溫與安全：PLA 熱變形溫度約 50°C–55°C，請避開高溫環境；未經食品容器或醫療器材認證。',
       '4. 違禁品拒印：嚴禁槍砲零件、管制刀械、危險物品與違法物件。',
       '5. 客製化退換貨：屬依消費者要求之客製化給付，進入排程後恕不取消，不適用七日無條件退貨。',
-      '6. 結構風險：因模型本身懸空、壁厚過薄等建模缺陷導致列印失敗時，因工時與耗材已損耗恕不退款，成品仍會妥善包裝寄出。',
+      '6. 結構風險：因模型本身懸空、壁厚過薄等建模缺陷導致列印蝦疵時，因工時與耗材已損耗恕不退款，成品仍會妥善包裝寄出。',
       ''
     )
   }

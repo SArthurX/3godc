@@ -5,6 +5,7 @@ import PrintablesImport from '../components/PrintablesImport.vue'
 import StlPreview from '../components/StlPreview.vue'
 import GcodePreview from '../components/GcodePreview.vue'
 import PriceCard from '../components/PriceCard.vue'
+import PrinterSelector from '../components/PrinterSelector.vue'
 import { useSliceEstimate } from '../composables/useSliceEstimate.js'
 import {
   availablePrinters,
@@ -168,7 +169,6 @@ watch(
   { immediate: true }
 )
 
-const hasMultiplePrinters = computed(() => availablePrinters.length > 1)
 const hasAnyEnabledPrinter = computed(() =>
   availablePrinters.length === 0
     ? slicerConfig.configured
@@ -647,170 +647,24 @@ function onReset() {
             <span class="w-1.5 h-1.5 rounded-full bg-terracotta mt-1.5 shrink-0"></span>
             <span>{{ siteMeta.announcement }}</span>
           </div>
-          <!-- 多機台與材質選擇列（多台啟用機台時顯示） -->
-          <div v-if="hasMultiplePrinters" class="mt-5 max-w-md mx-auto lg:mx-0 text-left">
-            <div class="flex items-center justify-between mb-2">
-              <span class="text-[11px] tracking-[0.14em] uppercase text-warm-gray font-medium">
-                機台與材質選擇
-              </span>
-              <span v-if="activeMaterialLabel" class="text-[11px] text-terracotta font-medium">
-                {{ activeMaterialLabel }}
-              </span>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="機台與材質選擇">
-              <button
-                v-for="printer in availablePrinters"
-                :key="printer.id"
-                type="button"
-                role="radio"
-                :disabled="printer.enabled === false"
-                :aria-checked="printer.enabled !== false && activePrinterSpec?.id === printer.id"
-                @click="selectPrinter(printer.id)"
-                class="rounded-lg border px-3 py-2.5 text-left transition-all duration-200"
-                :class="
-                  printer.enabled === false
-                    ? 'opacity-50 grayscale cursor-not-allowed bg-clay/20 border-clay/60 text-warm-gray'
-                    : activePrinterSpec?.id === printer.id
-                      ? 'border-terracotta bg-terracotta/10 text-charcoal shadow-2xs cursor-pointer'
-                      : 'border-clay/80 bg-linen/75 text-warm-gray hover:border-stone hover:text-charcoal cursor-pointer'
-                "
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-medium text-charcoal truncate">{{ printer.name }}</span>
-                  <span
-                    v-if="printer.enabled === false"
-                    class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/15 border border-amber-600/30 text-amber-900 shrink-0"
-                  >
-                    維護中 · 暫停接單
-                  </span>
-                  <span
-                    v-else-if="activePrinterSpec?.id === printer.id"
-                    class="w-1.5 h-1.5 rounded-full bg-terracotta shrink-0"
-                  ></span>
-                </div>
-                <div class="mt-1 flex items-center gap-1.5 text-[11px] text-charcoal/90">
-                  <template v-if="printer.filamentSlots && printer.filamentSlots.length > 1">
-                    <span class="inline-flex items-center -space-x-1 shrink-0">
-                      <span
-                        v-for="s in printer.filamentSlots.slice(0, 4)"
-                        :key="printer.id + '-dot-' + s.slot"
-                        class="w-2.5 h-2.5 rounded-full border border-cream ring-1 ring-charcoal/15"
-                        :style="{ backgroundColor: s.filamentColor || '#d4ccc2' }"
-                      ></span>
-                    </span>
-                  </template>
-                  <span
-                    v-else-if="printer.filamentColor"
-                    class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
-                    :style="{ backgroundColor: printer.filamentColor }"
-                  ></span>
-                  <span class="truncate">{{ getPrinterMaterialLabel(printer) || '標準線材' }}</span>
-                </div>
-                <div
-                  v-if="printer.buildVolume"
-                  class="mt-1 text-[10px] font-mono text-warm-gray"
-                >
-                  {{ printer.buildVolume.x }}×{{ printer.buildVolume.y }}×{{ printer.buildVolume.z }}mm
-                </div>
-              </button>
-            </div>
-
-            <!-- 多槽線材／顏色快速挑選（當選定機台綁定多槽 .3mf 時顯示） -->
-            <div v-if="hasMultipleFilamentSlots" class="mt-3">
-              <p class="text-[10px] tracking-[0.14em] uppercase text-warm-gray mb-1.5">線材與顏色</p>
-              <div class="flex flex-wrap gap-1.5" role="radiogroup" aria-label="線材與顏色選擇">
-                <button
-                  v-for="slotItem in activePrinterSlots"
-                  :key="'hero-slot-' + slotItem.slot"
-                  type="button"
-                  role="radio"
-                  :aria-checked="selectedFilamentSlot === slotItem.slot"
-                  @click="selectFilamentSlot(slotItem.slot)"
-                  class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[11px] transition-all cursor-pointer"
-                  :class="
-                    selectedFilamentSlot === slotItem.slot
-                      ? 'border-terracotta bg-terracotta/12 text-charcoal font-medium shadow-2xs'
-                      : 'border-clay/80 bg-linen/75 text-warm-gray hover:border-stone hover:text-charcoal'
-                  "
-                >
-                  <span
-                    class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
-                    :style="{ backgroundColor: slotItem.filamentColor || '#d4ccc2' }"
-                  ></span>
-                  <span>{{ formatSlotDisplayLabel(slotItem) }}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 單機台線材與尺寸標籤（若為多槽 3MF 亦提供顏色／材質挑選） -->
-          <div
-            v-else
-            class="mt-4 space-y-2.5"
-          >
-            <div class="inline-flex flex-wrap items-center justify-center lg:justify-start gap-2 text-[11px] text-warm-gray">
-              <span
-                v-if="isPrinterConfigured && activeMaterialLabel"
-                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-linen border border-clay/70"
-              >
-                <span
-                  v-if="activeFilamentColor"
-                  class="w-2.5 h-2.5 rounded-full border border-charcoal/20"
-                  :style="{ backgroundColor: activeFilamentColor }"
-                ></span>
-                目前線材：{{ activeMaterialLabel }}
-              </span>
-              <span
-                v-if="isPrinterConfigured && buildVolume"
-                class="px-2.5 py-1 rounded-full bg-linen border border-clay/70 font-mono"
-              >
-                {{ buildVolume.x }}×{{ buildVolume.y }}×{{ buildVolume.z }}mm
-              </span>
-              <span
-                v-if="!isPrinterConfigured"
-                class="px-2.5 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-900"
-              >
-                尚未啟用 3MF 設定檔（請由管理後台上傳並啟用）
-              </span>
-            </div>
-            <div
-              v-if="hasMultipleFilamentSlots"
-              class="flex flex-wrap items-center justify-center lg:justify-start gap-1.5"
-              role="radiogroup"
-              aria-label="線材與顏色選擇"
-            >
-              <button
-                v-for="slotItem in activePrinterSlots"
-                :key="'single-hero-slot-' + slotItem.slot"
-                type="button"
-                role="radio"
-                :aria-checked="selectedFilamentSlot === slotItem.slot"
-                @click="selectFilamentSlot(slotItem.slot)"
-                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] transition-all cursor-pointer"
-                :class="
-                  selectedFilamentSlot === slotItem.slot
-                    ? 'border-terracotta bg-terracotta/12 text-charcoal font-medium'
-                    : 'border-clay/80 bg-linen/75 text-warm-gray hover:border-stone hover:text-charcoal'
-                "
-              >
-                <span
-                  class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
-                  :style="{ backgroundColor: slotItem.filamentColor || '#d4ccc2' }"
-                ></span>
-                <span>{{ formatSlotDisplayLabel(slotItem) }}</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- 全機台維護中提示橫幅 -->
-          <div
-            v-if="!hasAnyEnabledPrinter && availablePrinters.length > 0"
-            class="mt-4 max-w-md mx-auto lg:mx-0 rounded-lg border border-amber-600/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2 text-left"
-            role="status"
-          >
-            <span class="w-2 h-2 rounded-full bg-amber-600 shrink-0"></span>
-            <span>所有機台目前暫停接單維護中，請稍後再試</span>
-          </div>
+          <!-- 機台與線材選擇（緊湊列＋彈出小方格） -->
+          <PrinterSelector
+            variant="hero"
+            class="mt-5"
+            :printers="availablePrinters"
+            :active-printer="activePrinterSpec"
+            :active-slots="activePrinterSlots"
+            :selected-slot="selectedFilamentSlot"
+            :active-material-label="activeMaterialLabel"
+            :active-filament-color="activeFilamentColor"
+            :build-volume="buildVolume"
+            :has-any-enabled-printer="hasAnyEnabledPrinter"
+            :is-configured="isPrinterConfigured"
+            :get-printer-material-label="getPrinterMaterialLabel"
+            :format-slot-label="formatSlotDisplayLabel"
+            @select-printer="selectPrinter"
+            @select-slot="selectFilamentSlot"
+          />
         </div>
 
         <!-- Right: Dropzone & Printables Input (middle on mobile, right column on desktop) -->
@@ -1077,6 +931,25 @@ function onReset() {
             </div>
           </div>
 
+          <!-- 機台與線材選擇（置於 3D 預覽下方，不擠壓右側報價明細） -->
+          <PrinterSelector
+            variant="workspace"
+            class="mt-4"
+            :printers="availablePrinters"
+            :active-printer="activePrinterSpec"
+            :active-slots="activePrinterSlots"
+            :selected-slot="selectedFilamentSlot"
+            :active-material-label="activeMaterialLabel"
+            :active-filament-color="activeFilamentColor"
+            :build-volume="buildVolume"
+            :has-any-enabled-printer="hasAnyEnabledPrinter"
+            :is-configured="isPrinterConfigured"
+            :get-printer-material-label="getPrinterMaterialLabel"
+            :format-slot-label="formatSlotDisplayLabel"
+            @select-printer="selectPrinter"
+            @select-slot="selectFilamentSlot"
+          />
+
           <!-- 同盤列印模型清單（支援追加其他 STL/3MF 與調整單件列印份數） -->
           <div class="mt-4 rounded-lg border border-clay bg-cream/60 px-4 py-3.5">
             <input
@@ -1180,163 +1053,30 @@ function onReset() {
           </div>
         </div>
 
-        <!-- Right: Pricing -->
+        <!-- Right: Pricing (報價明細置頂不位移，列印強度移至下方) -->
         <div class="lg:col-span-2 animate-fade-in" style="animation-delay: 150ms">
           <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-4">報價試算</p>
 
-          <!-- 全機台維護中提示橫幅 -->
-          <div
-            v-if="!hasAnyEnabledPrinter && availablePrinters.length > 0"
-            class="mb-4 rounded-lg border border-amber-600/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2"
-            role="status"
-          >
-            <span class="w-2 h-2 rounded-full bg-amber-600 shrink-0"></span>
-            <span>所有機台目前暫停接單維護中，請稍後再試</span>
-          </div>
-
-          <!-- 機台與材質選擇（多機台時可即時切換重切；單機台顯示目前線材） -->
-          <div v-if="hasMultiplePrinters" class="mb-4 rounded-lg border border-clay bg-cream/80 p-3.5">
-            <div class="flex items-center justify-between gap-2 mb-2">
-              <span class="text-[11px] tracking-[0.14em] uppercase text-warm-gray font-medium">
-                機台與材質
-              </span>
-              <span v-if="activeMaterialLabel" class="inline-flex items-center gap-1.5 text-[11px] text-terracotta font-medium truncate">
-                <span
-                  v-if="activeFilamentColor"
-                  class="w-2 h-2 rounded-full border border-charcoal/20 shrink-0"
-                  :style="{ backgroundColor: activeFilamentColor }"
-                ></span>
-                <span class="truncate">{{ activeMaterialLabel }}</span>
-              </span>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5" role="radiogroup" aria-label="列印機台選擇">
-              <button
-                v-for="printer in availablePrinters"
-                :key="printer.id"
-                type="button"
-                role="radio"
-                :disabled="printer.enabled === false"
-                :aria-checked="printer.enabled !== false && activePrinterSpec?.id === printer.id"
-                @click="selectPrinter(printer.id)"
-                class="rounded-md border px-2.5 py-2 text-left transition-all duration-200"
-                :class="
-                  printer.enabled === false
-                    ? 'opacity-50 grayscale cursor-not-allowed bg-clay/20 border-clay/60 text-warm-gray'
-                    : activePrinterSpec?.id === printer.id
-                      ? 'border-terracotta bg-terracotta/10 text-charcoal shadow-2xs cursor-pointer'
-                      : 'border-clay/80 bg-linen/50 text-warm-gray hover:border-stone hover:text-charcoal cursor-pointer'
-                "
-              >
-                <span class="flex items-center justify-between gap-1.5">
-                  <span class="text-xs font-medium leading-tight text-charcoal truncate">{{ printer.name }}</span>
-                  <span
-                    v-if="printer.enabled === false"
-                    class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-amber-500/15 border border-amber-600/30 text-amber-900 shrink-0"
-                  >
-                    維護中 · 暫停接單
-                  </span>
-                </span>
-                <span class="mt-1 flex items-center gap-1.5 text-[11px] leading-tight text-charcoal/85">
-                  <template v-if="printer.filamentSlots && printer.filamentSlots.length > 1">
-                    <span class="inline-flex items-center -space-x-1 shrink-0">
-                      <span
-                        v-for="s in printer.filamentSlots.slice(0, 4)"
-                        :key="printer.id + '-wsdot-' + s.slot"
-                        class="w-2 h-2 rounded-full border border-cream ring-1 ring-charcoal/15"
-                        :style="{ backgroundColor: s.filamentColor || '#d4ccc2' }"
-                      ></span>
-                    </span>
-                  </template>
-                  <span
-                    v-else-if="printer.filamentColor"
-                    class="w-2 h-2 rounded-full border border-charcoal/20 shrink-0"
-                    :style="{ backgroundColor: printer.filamentColor }"
-                  ></span>
-                  <span class="truncate">{{ getPrinterMaterialLabel(printer) || '標準線材' }}</span>
-                </span>
-                <span v-if="printer.buildVolume" class="mt-0.5 block text-[10px] font-mono opacity-75">
-                  {{ printer.buildVolume.x }}×{{ printer.buildVolume.y }}×{{ printer.buildVolume.z }}mm
-                </span>
-              </button>
-            </div>
-
-            <!-- 多槽線材與顏色切換（切換即重切對應溫度與密度） -->
-            <div v-if="hasMultipleFilamentSlots" class="mt-3 pt-2.5 border-t border-clay/60">
-              <p class="text-[10px] tracking-[0.14em] uppercase text-warm-gray mb-1.5">選擇線材與顏色</p>
-              <div class="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="線材與顏色選擇">
-                <button
-                  v-for="slotItem in activePrinterSlots"
-                  :key="'ws-slot-' + slotItem.slot"
-                  type="button"
-                  role="radio"
-                  :aria-checked="selectedFilamentSlot === slotItem.slot"
-                  @click="selectFilamentSlot(slotItem.slot)"
-                  class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-left text-[11px] transition-all cursor-pointer"
-                  :class="
-                    selectedFilamentSlot === slotItem.slot
-                      ? 'border-terracotta bg-terracotta/12 text-charcoal font-medium shadow-2xs'
-                      : 'border-clay/80 bg-linen/50 text-warm-gray hover:border-stone hover:text-charcoal'
-                  "
-                >
-                  <span
-                    class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
-                    :style="{ backgroundColor: slotItem.filamentColor || '#d4ccc2' }"
-                  ></span>
-                  <span class="truncate flex-1">{{ formatSlotDisplayLabel(slotItem) }}</span>
-                  <span v-if="slotItem.filamentType" class="text-[9px] font-mono opacity-70 shrink-0">{{ slotItem.filamentType }}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div
-            v-else-if="isPrinterConfigured && (activeMaterialLabel || hasMultipleFilamentSlots)"
-            class="mb-4 rounded-lg border border-clay/80 bg-linen/70 px-3.5 py-2.5 space-y-2 text-xs"
-          >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="inline-flex items-center gap-1.5 text-charcoal font-medium">
-                <span
-                  v-if="activeFilamentColor"
-                  class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
-                  :style="{ backgroundColor: activeFilamentColor }"
-                ></span>
-                目前線材：{{ activeMaterialLabel }}
-              </span>
-              <span v-if="buildVolume" class="text-[11px] font-mono text-warm-gray">
-                {{ buildVolume.x }}×{{ buildVolume.y }}×{{ buildVolume.z }}mm
-              </span>
-            </div>
-            <div
-              v-if="hasMultipleFilamentSlots"
-              class="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-clay/50"
-              role="radiogroup"
-              aria-label="線材與顏色選擇"
+          <!-- Error -->
+          <div v-if="error" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
+            <p class="text-rose text-sm">{{ error }}</p>
+            <button
+              v-if="!scaledOversize"
+              type="button"
+              @click="estimate(expandedFiles, scalePercent, orientation, strength, activeSliceOptions)"
+              class="mt-3 text-xs text-warm-gray hover:text-charcoal underline underline-offset-4 transition-colors cursor-pointer"
             >
-              <button
-                v-for="slotItem in activePrinterSlots"
-                :key="'ws-single-slot-' + slotItem.slot"
-                type="button"
-                role="radio"
-                :aria-checked="selectedFilamentSlot === slotItem.slot"
-                @click="selectFilamentSlot(slotItem.slot)"
-                class="flex items-center gap-1.5 px-2 py-1.5 rounded-md border text-left text-[11px] transition-all cursor-pointer"
-                :class="
-                  selectedFilamentSlot === slotItem.slot
-                    ? 'border-terracotta bg-terracotta/12 text-charcoal font-medium'
-                    : 'border-clay/80 bg-cream/70 text-warm-gray hover:border-stone hover:text-charcoal'
-                "
-              >
-                <span
-                  class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
-                  :style="{ backgroundColor: slotItem.filamentColor || '#d4ccc2' }"
-                ></span>
-                <span class="truncate flex-1">{{ formatSlotDisplayLabel(slotItem) }}</span>
-              </button>
-            </div>
+              重新嘗試
+            </button>
+          </div>
+          <div v-else-if="scaledOversize" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
+            <p class="text-rose text-sm">目前縮放比例會超出成型範圍，請拉動左側拉桿縮小後再報價。</p>
           </div>
 
-          <!-- 列印強度 3 檔選擇（日常擺飾 / 加強耐用 / 高強度） -->
-          <div class="mb-4 rounded-lg border border-clay bg-cream/80 p-3.5">
+          <PriceCard :result="result" :loading="loading" :printer-meta="activePrinterMeta" />
+
+          <!-- 列印強度 3 檔選擇（置於報價明細下方：日常擺飾 / 加強耐用 / 高強度） -->
+          <div class="mt-4 rounded-lg border border-clay bg-cream/80 p-3.5">
             <div class="flex items-center justify-between mb-2">
               <span class="text-[11px] tracking-[0.14em] uppercase text-warm-gray font-medium">列印強度</span>
               <span class="text-[11px] text-terracotta font-medium">{{ currentStrengthOption.label }}</span>
@@ -1364,24 +1104,6 @@ function onReset() {
               {{ activeStrengthSpecText }}
             </p>
           </div>
-
-          <!-- Error -->
-          <div v-if="error" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
-            <p class="text-rose text-sm">{{ error }}</p>
-            <button
-              v-if="!scaledOversize"
-              type="button"
-              @click="estimate(expandedFiles, scalePercent, orientation, strength, activeSliceOptions)"
-              class="mt-3 text-xs text-warm-gray hover:text-charcoal underline underline-offset-4 transition-colors cursor-pointer"
-            >
-              重新嘗試
-            </button>
-          </div>
-          <div v-else-if="scaledOversize" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
-            <p class="text-rose text-sm">目前縮放比例會超出成型範圍，請拉動左側拉桿縮小後再報價。</p>
-          </div>
-
-          <PriceCard :result="result" :loading="loading" :printer-meta="activePrinterMeta" />
         </div>
       </div>
     </section>
