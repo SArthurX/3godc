@@ -90,6 +90,7 @@ async function getRuntimeContext(env) {
   let pricing = null
   let maxUploadMb = 50
   let printers = []
+  let materials = []
 
   if (env.TUNNEL_BACKEND_URL) {
     try {
@@ -107,6 +108,9 @@ async function getRuntimeContext(env) {
         pricing = data?.pricing || null
         if (Array.isArray(data?.printers)) {
           printers = data.printers
+        }
+        if (Array.isArray(data?.materials)) {
+          materials = data.materials
         }
         if (Number(data?.operations?.max_upload_size_mb) > 0) {
           maxUploadMb = Number(data.operations.max_upload_size_mb)
@@ -132,8 +136,8 @@ async function getRuntimeContext(env) {
     } catch (_) {}
   }
 
-  const next = { profileId, configHash, pricing, maxUploadMb, printers }
-  if (configHash || pricing || printers.length > 0) {
+  const next = { profileId, configHash, pricing, maxUploadMb, printers, materials }
+  if (configHash || pricing || printers.length > 0 || materials.length > 0) {
     cachedRuntimeCfg = next
     lastRuntimeFetch = now
   }
@@ -233,6 +237,7 @@ export async function handleSliceEstimate(request, env, ctx) {
 
     const requestedPrinterId = String(formData.get('printer_id') || '').trim()
     const requestedProfileId = String(formData.get('profile_id') || '').trim()
+    const requestedMaterialKey = String(formData.get('material_key') || '').trim()
     const rawSlot = formData.get('filament_slot')
     let filamentSlot = null
     if (rawSlot !== null && rawSlot !== '') {
@@ -242,15 +247,30 @@ export async function handleSliceEstimate(request, env, ctx) {
       }
       filamentSlot = parsedSlot
     }
-    const slotSuffix = filamentSlot === null ? '' : `_s${filamentSlot}`
     const cachedPrinters = Array.isArray(runtimeCtx.printers) ? runtimeCtx.printers : []
+    const cachedMaterials = Array.isArray(runtimeCtx.materials) ? runtimeCtx.materials : []
 
     let resolvedPrinterId = requestedPrinterId || ''
     let effectiveProfileId = requestedProfileId || runtimeCtx.profileId || ''
     let configHash = runtimeCtx.configHash || null
     let fallbackToBackend = false
 
-    if (requestedPrinterId) {
+    if (requestedMaterialKey && !requestedPrinterId) {
+      const mat = cachedMaterials.find((m) => m && m.key === requestedMaterialKey)
+      const cands = Array.isArray(mat?.candidates) ? mat.candidates : []
+      if (cands.length === 1) {
+        const only = cands[0]
+        resolvedPrinterId = only.printer_id || ''
+        effectiveProfileId = only.profile_id || effectiveProfileId
+        configHash = only.config_hash || configHash
+        if (filamentSlot === null && only.filament_slot !== null && only.filament_slot !== undefined) {
+          filamentSlot = Number(only.filament_slot)
+        }
+      } else {
+        // 多機台共用同材質或未知材質：交由主後端解析真實模型尺寸與即時閒置負載自動派工
+        fallbackToBackend = true
+      }
+    } else if (requestedPrinterId) {
       const matched = cachedPrinters.find((p) => p && p.id === requestedPrinterId)
       if (!matched || matched.enabled === false) {
         fallbackToBackend = true
@@ -287,6 +307,7 @@ export async function handleSliceEstimate(request, env, ctx) {
         resolvedPrinterId = defaultPrinter.id
       }
     }
+    const slotSuffix = filamentSlot === null ? '' : `_s${filamentSlot}`
 
     if (fallbackToBackend) {
       const quota = await checkAndRecordSliceQuota(request, env, ctx)

@@ -25,6 +25,7 @@ from app.services.core.admin_auth import require_admin
 from app.services.core.r2_storage import is_r2_upload_configured, upload_source_model_bytes
 from app.services.core.runtime_config import runtime_config
 from app.services.printer.registry import printer_registry
+from app.services.printer.selector import find_material_entry, select_candidate_for_material
 from app.services.slicing.stl_utils import StlParseError, scale_stl, stl_dimensions
 from app.services.slicing.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
 from app.services.slicing.slicer import (
@@ -214,6 +215,7 @@ async def slice_estimate(
     printer_id: str | None = Form(None, description="目標列印機 ID（選填，多機台模式下指定）"),
     profile_id: str | None = Form(None, description="目標 3MF 設定檔 ID（選填，須為啟用機台已綁定或預設設定檔）"),
     filament_slot: int | None = Form(None, ge=0, le=15, description="多槽 3MF 指定使用的單色耗材槽位 (0-based)"),
+    material_key: str | None = Form(None, max_length=32, description="公開材質／顏色代號（未指定機台時自動依尺寸與閒置負載派工）"),
 ):
     """上傳一或多個 STL/3MF 檔案，執行 OrcaSlicer 自動排盤切片試算。"""
     # ── 0. 檢查單 IP 切片速率限制與 Content-Length 標頭 ──
@@ -312,18 +314,46 @@ async def slice_estimate(
                 },
             )
 
-    # ── 2.2 嚴格解析目標 3MF 設定檔（僅允許啟用機台綁定或目前預設設定檔）────
-    try:
-        profile, resolved_printer_id = _resolve_target_profile(printer_id, profile_id)
-        if filament_slot is not None:
-            profile.get_slot(filament_slot)
-    except SlicerProfileError as e:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"error": e.code, "detail": str(e)},
-        )
+    # ── 2.2 解析目標設定檔：支援「材質優先自動派工 (material_key)」或既有明確指定 (printer_id/profile_id) ────
+    clean_material_key = (material_key or "").strip()
+    use_material_dispatch = bool(clean_material_key and not (printer_id or "").strip())
+    material_entry: dict | None = None
+    profile = None
+    resolved_printer_id: str | None = None
+    effective_filament_slot: int | None = filament_slot
 
-    build_limits = profile.build_volume
+    if use_material_dispatch:
+        site_cfg = runtime_config.get_site()
+        default_prof = None
+        try:
+            default_prof = load_3mf_profile(profile_manager.get_active_profile_id())
+        except SlicerProfileError:
+            pass
+        material_entry = find_material_entry(
+            clean_material_key,
+            site_cfg=site_cfg,
+            default_prof=default_prof,
+            profile_loader=load_3mf_profile,
+        )
+        if not material_entry:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error": "MATERIAL_NOT_AVAILABLE",
+                    "detail": "所選材質或顏色目前無啟用機台可提供，請改選其他材質。",
+                },
+            )
+    else:
+        try:
+            profile, resolved_printer_id = _resolve_target_profile(printer_id, profile_id)
+            if effective_filament_slot is not None:
+                profile.get_slot(effective_filament_slot)
+        except SlicerProfileError as e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={"error": e.code, "detail": str(e)},
+            )
+
     processed_models: list[tuple[str, str, bytes]] = []  # (part_hash, filename, stl_bytes)
     raw_archives: list[tuple[bytes, str, str, str]] = []  # (raw_bytes, key, r2_key, safe_filename)
     max_dims = (0.0, 0.0, 0.0)
@@ -359,8 +389,9 @@ async def slice_estimate(
                     detail={"error": "INVALID_STL", "detail": f"{fname}: {e}"},
                 )
 
-            if any(d > limit for d, limit in zip(dims, build_limits)):
-                raise _oversize_error(dims, build_limits)
+            if profile is not None:
+                if any(d > limit for d, limit in zip(dims, profile.build_volume)):
+                    raise _oversize_error(dims, profile.build_volume)
 
             max_dims = (
                 max(max_dims[0], dims[0]),
@@ -370,6 +401,26 @@ async def slice_estimate(
             part_hash = hashlib.sha256(content).hexdigest()[:16]
             processed_models.append((part_hash, fname, content))
             raw_archives.append((raw_content, raw_key, raw_r2_key, safe_orig_name))
+
+    if use_material_dispatch and material_entry is not None:
+        chosen, largest_limits = select_candidate_for_material(material_entry, dims=max_dims)
+        if chosen is None:
+            fallback_limits = largest_limits or (220.0, 220.0, 240.0)
+            raise _oversize_error(max_dims, fallback_limits)
+        try:
+            profile = load_3mf_profile(chosen["profile_id"])
+            resolved_printer_id = chosen["printer_id"] or None
+            effective_filament_slot = chosen["filament_slot"]
+            if effective_filament_slot is not None:
+                profile.get_slot(effective_filament_slot)
+        except SlicerProfileError as e:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={"error": e.code, "detail": str(e)},
+            )
+
+    assert profile is not None
+    build_limits = profile.build_volume
 
     source_models: list[dict[str, str]] = []
     for raw_bytes, raw_key, raw_r2_key, safe_orig_name in raw_archives:
@@ -401,7 +452,7 @@ async def slice_estimate(
 
     config_hash = profile.config_hash
     strength_suffix = "" if strength == "standard" else f"_{strength}"
-    slot_suffix = "" if filament_slot is None else f"_s{filament_slot}"
+    slot_suffix = "" if effective_filament_slot is None else f"_s{effective_filament_slot}"
     job_id = hashlib.sha256(
         f"{content_hash}_{round(scale, 2)}_{orientation}{strength_suffix}{slot_suffix}_{config_hash}".encode()
     ).hexdigest()[:12]
@@ -452,7 +503,7 @@ async def slice_estimate(
             profile_id=profile.profile_id,
             job_id=job_id,
             strength=strength,
-            filament_slot=filament_slot,
+            filament_slot=effective_filament_slot,
         )
     except SlicerProfileError as e:
         for p in stl_paths:
@@ -551,7 +602,7 @@ async def slice_estimate(
         strength=strength,
         profile_id=profile.profile_id,
         printer_id=resolved_printer_id,
-        filament_slot=filament_slot,
+        filament_slot=effective_filament_slot,
         source_models=source_models,
     )
 

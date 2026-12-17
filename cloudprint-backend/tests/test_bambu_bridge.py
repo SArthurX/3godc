@@ -1026,5 +1026,211 @@ class TestSourceModelArchiveAndAdminDownload(unittest.TestCase):
                     self.assertEqual({zf.read(n) for n in names}, {stl_a, stl_b})
 
 
+class TestMaterialFirstAutoDispatch(unittest.TestCase):
+    """驗證公開材質目錄去重、即時機台閒置摘要與依尺寸／負載自動派工選機。"""
+
+    def test_fleet_status_material_dedup_size_and_idle_dispatch(self) -> None:
+        from app.services.printer import selector as selector_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            profiles_dir = root / "profiles"
+            gcodes_dir = root / "gcodes"
+            uploads_dir = root / "uploads"
+            source_models_dir = root / "source_models"
+            profiles_dir.mkdir()
+            gcodes_dir.mkdir()
+            uploads_dir.mkdir()
+            source_models_dir.mkdir()
+
+            rc_store = RuntimeConfigStore(root / "runtime_config.json")
+            o_store = LocalOrderStore()
+            o_store._orders = {}
+            o_store._tokens = {}
+            o_store._save = lambda: None  # type: ignore[method-assign]
+
+            # 兩台不同熱床尺寸的機台共用同一材質（PLA 霧面黑 #222222），另加一台停用機台
+            (profiles_dir / "big_black.3mf").write_bytes(
+                _make_valid_profile_3mf(
+                    machine_name="Big Printer",
+                    filament_name="Matte PLA Black",
+                    filament_type="PLA",
+                    filament_color="#222222",
+                    bed_x=220,
+                    bed_y=220,
+                    bed_z=240,
+                )
+            )
+            (profiles_dir / "small_black.3mf").write_bytes(
+                _make_valid_profile_3mf(
+                    machine_name="Small Printer",
+                    filament_name="Matte PLA Black",
+                    filament_type="PLA",
+                    filament_color="#222222",
+                    bed_x=180,
+                    bed_y=180,
+                    bed_z=180,
+                )
+            )
+            (profiles_dir / "disabled_red.3mf").write_bytes(
+                _make_valid_profile_3mf(
+                    machine_name="Offline Printer",
+                    filament_name="Red ABS",
+                    filament_type="ABS",
+                    filament_color="#FF0000",
+                    bed_x=250,
+                    bed_y=250,
+                    bed_z=250,
+                )
+            )
+
+            rc_store.set_active_profile_id("big_black")
+            rc_store.upsert_printer(
+                {
+                    "id": "printer_big",
+                    "name": "Big Brand X",
+                    "driver": "moonraker",
+                    "host": "http://192.168.0.156:7125",
+                    "material_label": "霧面黑 PLA",
+                    "profile_ids": ["big_black"],
+                    "is_default": True,
+                },
+                is_create=True,
+            )
+            rc_store.upsert_printer(
+                {
+                    "id": "printer_small",
+                    "name": "Small Brand Y",
+                    "driver": "bambu_bridge",
+                    "host": "https://bambu.example.com",
+                    "material_label": "霧面黑 PLA",
+                    "profile_ids": ["small_black"],
+                },
+                is_create=True,
+            )
+            rc_store.upsert_printer(
+                {
+                    "id": "printer_off",
+                    "name": "Offline Brand Z",
+                    "driver": "manual",
+                    "enabled": False,
+                    "material_label": "紅色 ABS",
+                    "profile_ids": ["disabled_red"],
+                },
+                is_create=True,
+            )
+
+            pm = ProfileManager()
+
+            with ExitStack() as stack:
+                for cm in (
+                    mock.patch.object(settings, "custom_profiles_dir", str(profiles_dir)),
+                    mock.patch("app.services.core.runtime_config.runtime_config", rc_store),
+                    mock.patch("app.services.slicing.profiles.runtime_config", rc_store),
+                    mock.patch.object(v1_router_mod, "runtime_config", rc_store),
+                    mock.patch.object(slice_router_mod, "runtime_config", rc_store),
+                    mock.patch.object(selector_mod, "order_store", o_store),
+                    mock.patch("app.services.slicing.profiles.profile_manager", pm),
+                    mock.patch("app.services.slicing.slicer.profile_manager", pm),
+                    mock.patch.object(v1_router_mod, "profile_manager", pm),
+                    mock.patch.object(slice_router_mod, "profile_manager", pm),
+                    mock.patch("app.services.slicing.slicer.load_3mf_profile", side_effect=pm.get_profile),
+                    mock.patch.object(v1_router_mod, "load_3mf_profile", side_effect=pm.get_profile),
+                    mock.patch.object(slice_router_mod, "load_3mf_profile", side_effect=pm.get_profile),
+                    mock.patch.object(settings, "mock_slicer", True),
+                    mock.patch.object(settings, "gcode_dir", str(gcodes_dir)),
+                    mock.patch.object(settings, "upload_dir", str(uploads_dir)),
+                    mock.patch.object(slice_router_mod, "SOURCE_MODELS_DIR", source_models_dir),
+                ):
+                    stack.enter_context(cm)
+
+                slice_router_mod._slice_ip_history.clear()
+                printer_registry.reload()
+                client = TestClient(backend_app)
+                web_headers = {"X-CloudPrint-Client": "1"}
+
+                # 1. /api/v1/site-config：兩台相同材質合併為 1 筆 material、排除停用機台、不揭露機台名稱
+                sc = client.get("/api/v1/site-config")
+                self.assertEqual(sc.status_code, 200, sc.text)
+                body = sc.json()
+                self.assertEqual(
+                    body["fleet_status"],
+                    {"total_enabled": 2, "idle_count": 2, "busy_count": 0, "queued_orders": 0},
+                )
+                mats = body["materials"]
+                self.assertEqual(len(mats), 1)
+                mat = mats[0]
+                self.assertEqual(mat["label"], "霧面黑 PLA")
+                self.assertEqual(mat["printer_count"], 2)
+                self.assertEqual(mat["idle_count"], 2)
+                self.assertEqual(mat["max_build_volume"], {"x": 220.0, "y": 220.0, "z": 240.0})
+                for cand in mat["candidates"]:
+                    self.assertNotIn("name", cand)
+                mat_key = mat["key"]
+
+                # 2. 兩台皆閒置時：小模型 (20mm) 優先分配至貼合尺寸的 180mm 機台（保留 220mm 給大件）
+                stl_small = _make_minimal_binary_stl(20.0)
+                r1 = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files={"file": ("small.stl", stl_small, "application/octet-stream")},
+                    data={"material_key": mat_key},
+                )
+                self.assertEqual(r1.status_code, 200, r1.text)
+                self.assertEqual(r1.json()["printer_id"], "printer_small")
+
+                # 3. 大模型 (200mm) 超出 180mm：自動分配至 220mm 機台
+                stl_big = _make_minimal_binary_stl(200.0)
+                r2 = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files={"file": ("big.stl", stl_big, "application/octet-stream")},
+                    data={"material_key": mat_key},
+                )
+                self.assertEqual(r2.status_code, 200, r2.text)
+                self.assertEqual(r2.json()["printer_id"], "printer_big")
+
+                # 4. 當 180mm 機台開始忙碌（有 printing 訂單）：小模型自動改派給閒置的 220mm 機台
+                o_store.create({
+                    "id": "CP-BUSY-1",
+                    "orderId": "CP-BUSY-1",
+                    "status": "printing",
+                    "printer_id": "printer_small",
+                })
+                sc2 = client.get("/api/v1/site-config").json()
+                self.assertEqual(sc2["fleet_status"]["idle_count"], 1)
+                self.assertEqual(sc2["fleet_status"]["busy_count"], 1)
+
+                r3 = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files={"file": ("small2.stl", stl_small, "application/octet-stream")},
+                    data={"material_key": mat_key},
+                )
+                self.assertEqual(r3.status_code, 200, r3.text)
+                self.assertEqual(r3.json()["printer_id"], "printer_big")
+
+                # 5. 超過該材質所有候選機台上限 (260mm > 220mm) -> 422 MODEL_OVERSIZE
+                stl_huge = _make_minimal_binary_stl(260.0)
+                r_over = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files={"file": ("huge.stl", stl_huge, "application/octet-stream")},
+                    data={"material_key": mat_key},
+                )
+                self.assertEqual(r_over.status_code, 422, r_over.text)
+                self.assertEqual(r_over.json()["detail"]["error"], "MODEL_OVERSIZE")
+
+                # 6. 無效材質代號 -> 400 MATERIAL_NOT_AVAILABLE
+                r_bad = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files={"file": ("small3.stl", stl_small, "application/octet-stream")},
+                    data={"material_key": "mat_nonexistent"},
+                )
+                self.assertEqual(r_bad.status_code, 400, r_bad.text)
+                self.assertEqual(r_bad.json()["detail"]["error"], "MATERIAL_NOT_AVAILABLE")
+
+
 if __name__ == "__main__":
     unittest.main()
