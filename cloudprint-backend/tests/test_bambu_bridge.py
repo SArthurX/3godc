@@ -57,6 +57,15 @@ def _load_threemf_pack_module():
     return mod
 
 
+def _load_bambu_ftp_module():
+    mod_path = REPO_ROOT / "bambu-bridge" / "bambu_ftp.py"
+    spec = importlib.util.spec_from_file_location("bambu_bridge_bambu_ftp", mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _make_minimal_binary_stl(size_mm: float = 20.0) -> bytes:
     """建立 1 個合法三角形的最小 Binary STL（位於 0..size_mm）。"""
     header = b"CloudPrintTestSTL".ljust(80, b"\x00")
@@ -134,6 +143,104 @@ class TestThreemfPack(unittest.TestCase):
             mod.pack_gcode_to_bambu_3mf(b"")
         with self.assertRaises(ValueError):
             mod.pack_gcode_to_bambu_3mf(b"G28\n", plate_name="../evil")
+
+    def test_pack_file_streams_gcode_and_passthrough_3mf(self) -> None:
+        mod = _load_threemf_pack_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_gcode = b"; Bambu A1 Mini streaming test\nG28\nG1 X5 Y5 E0.5\n"
+            src_gcode = root / "model.gcode"
+            dst_3mf = root / "packed.gcode.3mf"
+            src_gcode.write_bytes(raw_gcode)
+
+            out_path, md5_hex, size_bytes = mod.pack_file_to_bambu_3mf(src_gcode, dst_3mf)
+            self.assertEqual(out_path, dst_3mf)
+            self.assertEqual(size_bytes, dst_3mf.stat().st_size)
+            self.assertEqual(md5_hex, hashlib.md5(dst_3mf.read_bytes()).hexdigest().lower())
+            with zipfile.ZipFile(dst_3mf, "r") as zf:
+                self.assertEqual(zf.read("Metadata/plate_1.gcode"), raw_gcode)
+                self.assertEqual(
+                    zf.read("Metadata/plate_1.gcode.md5").decode("ascii"),
+                    hashlib.md5(raw_gcode).hexdigest().lower(),
+                )
+
+            # 既有 3MF 直接原樣透傳
+            existing_3mf = _make_valid_profile_3mf(machine_name="A1 Mini", filament_name="PLA Matte")
+            src_3mf = root / "already.3mf"
+            src_3mf.write_bytes(existing_3mf)
+            pass_path, pass_md5, pass_size = mod.pack_file_to_bambu_3mf(src_3mf, root / "unused.3mf")
+            self.assertEqual(pass_path, src_3mf)
+            self.assertEqual(pass_size, len(existing_3mf))
+            self.assertEqual(pass_md5, hashlib.md5(existing_3mf).hexdigest().lower())
+
+
+class TestBambuImplicitFTPS(unittest.TestCase):
+    """驗證 ImplicitFTP_TLS 在 STOR / RETR / LIST 跳過 conn.unwrap()，避免 Bambu vsftpd 30s 逾時。"""
+
+    def test_stor_retr_and_list_skip_ssl_unwrap(self) -> None:
+        ftp_mod = _load_bambu_ftp_module()
+
+        class _FakeTLSDataConn:
+            def __init__(self, read_chunks: list[bytes] | None = None, text_lines: str = "") -> None:
+                self.sent = bytearray()
+                self._chunks = list(read_chunks or [])
+                self._text = text_lines
+                self.closed = False
+                self.unwrap_called = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                self.closed = True
+                return False
+
+            def sendall(self, data: bytes) -> None:
+                self.sent.extend(data)
+
+            def recv(self, _size: int) -> bytes:
+                return self._chunks.pop(0) if self._chunks else b""
+
+            def makefile(self, _mode: str, encoding: str = "utf-8"):
+                return io.StringIO(self._text)
+
+            def unwrap(self):
+                self.unwrap_called = True
+                raise TimeoutError("The read operation timed out")
+
+        ftp = ftp_mod.ImplicitFTP_TLS()
+        ftp.voidcmd = mock.MagicMock(return_value="200 OK")
+        ftp.sendcmd = mock.MagicMock(return_value="200 OK")
+        ftp.voidresp = mock.MagicMock(return_value="226 Transfer complete")
+
+        # 1. storbinary
+        stor_conn = _FakeTLSDataConn()
+        ftp.transfercmd = mock.MagicMock(return_value=stor_conn)
+        resp = ftp.storbinary("STOR /job.gcode.3mf", io.BytesIO(b"hello-bambu"), blocksize=4)
+        self.assertEqual(resp, "226 Transfer complete")
+        self.assertEqual(bytes(stor_conn.sent), b"hello-bambu")
+        self.assertTrue(stor_conn.closed)
+        self.assertFalse(stor_conn.unwrap_called)
+
+        # 2. retrbinary
+        retr_conn = _FakeTLSDataConn(read_chunks=[b"abc", b"def"])
+        ftp.transfercmd = mock.MagicMock(return_value=retr_conn)
+        received = bytearray()
+        resp = ftp.retrbinary("RETR /timelapse/a.mp4", received.extend, blocksize=4)
+        self.assertEqual(resp, "226 Transfer complete")
+        self.assertEqual(bytes(received), b"abcdef")
+        self.assertTrue(retr_conn.closed)
+        self.assertFalse(retr_conn.unwrap_called)
+
+        # 3. retrlines
+        list_conn = _FakeTLSDataConn(text_lines="line1\r\nline2\n")
+        ftp.transfercmd = mock.MagicMock(return_value=list_conn)
+        lines: list[str] = []
+        resp = ftp.retrlines("LIST", lines.append)
+        self.assertEqual(resp, "226 Transfer complete")
+        self.assertEqual(lines, ["line1", "line2"])
+        self.assertTrue(list_conn.closed)
+        self.assertFalse(list_conn.unwrap_called)
 
 
 class TestBambuBridgePrinterDriver(unittest.TestCase):

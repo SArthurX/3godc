@@ -114,6 +114,47 @@ class ImplicitFTP_TLS(ftplib.FTP_TLS):
             )
         return conn, size
 
+    def storbinary(self, cmd, fp, blocksize=8192, callback=None, rest=None):
+        """
+        覆寫 ftplib.FTP.storbinary：跳過資料通道的 `conn.unwrap()`。
+        Bambu Lab 內建 vsftpd 不會回覆 TLS close_notify，標準庫呼叫 unwrap()
+        會卡住等待直到 socket read timeout，導致 100% 傳完卻回報逾時。
+        """
+        self.voidcmd("TYPE I")
+        with self.transfercmd(cmd, rest) as conn:
+            while buf := fp.read(blocksize):
+                conn.sendall(buf)
+                if callback:
+                    callback(buf)
+        return self.voidresp()
+
+    def retrbinary(self, cmd, callback, blocksize=8192, rest=None):
+        """覆寫 ftplib.FTP.retrbinary：跳過資料通道 `conn.unwrap()` 避免 Bambu vsftpd 逾時。"""
+        self.voidcmd("TYPE I")
+        with self.transfercmd(cmd, rest) as conn:
+            while data := conn.recv(blocksize):
+                callback(data)
+        return self.voidresp()
+
+    def retrlines(self, cmd, callback=None):
+        """覆寫 ftplib.FTP.retrlines（LIST / MLSD）：跳過資料通道 `conn.unwrap()` 避免逾時。"""
+        if callback is None:
+            callback = ftplib.print_line
+        self.sendcmd("TYPE A")
+        with self.transfercmd(cmd) as conn, conn.makefile("r", encoding=self.encoding) as fp:
+            while True:
+                line = fp.readline(self.maxline + 1)
+                if len(line) > self.maxline:
+                    raise ftplib.Error(f"got more than {self.maxline} bytes")
+                if not line:
+                    break
+                if line[-2:] == ftplib.CRLF:
+                    line = line[:-2]
+                elif line[-1:] == "\n":
+                    line = line[:-1]
+                callback(line)
+        return self.voidresp()
+
 
 class BambuFTPClient:
     """Bambu Lab SD 卡 FTPS 操作封裝（所有方法皆為同步，由 FastAPI 透過 asyncio.to_thread 呼叫）。"""
@@ -137,6 +178,9 @@ class BambuFTPClient:
         ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ssl_ctx.check_hostname = False
         ssl_ctx.verify_mode = ssl.CERT_NONE
+        # 鎖定最高 TLS 1.2，避免 OpenSSL 3 + TLS 1.3 與 vsftpd 的 TLS session reuse 衝突
+        if hasattr(ssl, "TLSVersion"):
+            ssl_ctx.maximum_version = ssl.TLSVersion.TLSv1_2
 
         ftp = ImplicitFTP_TLS(context=ssl_ctx)
         ftp.connect(host=self._host, port=self._port, timeout=self._timeout)
@@ -145,14 +189,20 @@ class BambuFTPClient:
         ftp.set_pasv(True)
         return ftp
 
-    def upload_file(self, remote_name: str, data: bytes) -> str:
-        """將 `.gcode.3mf` 上傳至 Bambu SD 卡根目錄 `/` 。"""
+    def upload_file(self, remote_name: str, data: bytes | Path) -> str:
+        """將 `.gcode.3mf` 上傳至 Bambu SD 卡根目錄 `/`（支援 bytes 或磁碟 Path 串流上傳）。"""
         safe_name = sanitize_filename(remote_name)
         ftp = self._open_connection()
         try:
-            bio = io.BytesIO(data)
-            ftp.storbinary(f"STOR /{safe_name}", bio, blocksize=64 * 1024)
-            logger.info("FTPS 上傳成功: /%s (%d bytes)", safe_name, len(data))
+            if isinstance(data, Path):
+                size_bytes = data.stat().st_size
+                with data.open("rb") as fp:
+                    ftp.storbinary(f"STOR /{safe_name}", fp, blocksize=64 * 1024)
+            else:
+                size_bytes = len(data)
+                bio = io.BytesIO(data)
+                ftp.storbinary(f"STOR /{safe_name}", bio, blocksize=64 * 1024)
+            logger.info("FTPS 上傳成功: /%s (%d bytes)", safe_name, size_bytes)
             return safe_name
         finally:
             try:

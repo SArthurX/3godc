@@ -7,10 +7,12 @@ Wants=network-online.target
 Type=simple
 User=rpi
 WorkingDirectory=/home/rpi/3godc/bambu-bridge
-ExecStart=/home/rpi/.local/bin/uv run --frozen --no-dev uvicorn main:app --host 127.0.0.1 --port 8090 --workers 1
+# 首次安裝或更新依賴前請先執行：uv sync --frozen --no-dev
+# 直接呼叫 .venv/bin/uvicorn 可省下 uv 父程序常駐記憶體，並調長 keep-alive 配合 cloudflared 連線池
+ExecStart=/home/rpi/3godc/bambu-bridge/.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8090 --workers 1 --timeout-keep-alive 120
 Restart=always
 RestartSec=5
-MemoryMax=96M
+MemoryMax=256M
 
 [Install]
 WantedBy=multi-user.target

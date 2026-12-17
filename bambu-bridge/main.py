@@ -19,6 +19,7 @@ import logging
 from pathlib import Path
 import re
 import secrets
+import tempfile
 import threading
 import time
 from typing import Any
@@ -30,7 +31,7 @@ from bambu_cam import BambuCameraClient
 from bambu_ftp import BambuFTPClient, MAX_TIMELAPSE_BYTES, sanitize_filename
 from bambu_mqtt import BambuMQTTClient
 from config import settings
-from threemf_pack import compute_md5_hex, pack_gcode_to_bambu_3mf
+from threemf_pack import pack_file_to_bambu_3mf
 
 logging.basicConfig(
     level=logging.INFO,
@@ -199,11 +200,12 @@ def _require_serial(target: BambuTarget) -> None:
         )
 
 
-def _build_ftp(target: BambuTarget) -> BambuFTPClient:
+def _build_ftp(target: BambuTarget, *, timeout: float = 30.0) -> BambuFTPClient:
     return BambuFTPClient(
         host=target.ip,
         access_code=target.access_code,
         port=settings.bambu_ftp_port,
+        timeout=timeout,
     )
 
 
@@ -335,41 +337,45 @@ async def upload_and_start_print(
             detail=f"僅支援 .gcode 或 .3mf 檔案，收到: {raw_name}",
         )
 
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await file.read(1024 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > MAX_PRINT_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail="檔案大小超過 100MB 上限",
+    with tempfile.TemporaryDirectory(prefix="bambu_print_") as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        src_path = tmp_root / "upload.bin"
+        packed_path = tmp_root / "packed.gcode.3mf"
+
+        total = 0
+        with src_path.open("wb") as out_fp:
+            while True:
+                chunk = await file.read(256 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_PRINT_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail="檔案大小超過 100MB 上限",
+                    )
+                out_fp.write(chunk)
+
+        if total <= 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上傳檔案不可為空")
+
+        try:
+            upload_path, file_md5, upload_size = await asyncio.to_thread(
+                pack_file_to_bambu_3mf, src_path, packed_path
             )
-        chunks.append(chunk)
+            remote_name = _normalize_remote_3mf_name(raw_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
-    raw_bytes = b"".join(chunks)
-    chunks.clear()
-    if not raw_bytes:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上傳檔案不可為空")
-
-    try:
-        threemf_bytes = await asyncio.to_thread(pack_gcode_to_bambu_3mf, raw_bytes)
-        file_md5 = compute_md5_hex(threemf_bytes)
-        remote_name = _normalize_remote_3mf_name(raw_name)
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-
-    ftp_client = _build_ftp(target)
-    try:
-        uploaded_name = await asyncio.to_thread(ftp_client.upload_file, remote_name, threemf_bytes)
-    except Exception as exc:
-        logger.error("FTPS 上傳失敗 (%s -> %s): %s", remote_name, target.ip, exc)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"FTPS 上傳至印表機失敗: {exc}",
-        )
+        ftp_client = _build_ftp(target, timeout=60.0)
+        try:
+            uploaded_name = await asyncio.to_thread(ftp_client.upload_file, remote_name, upload_path)
+        except Exception as exc:
+            logger.error("FTPS 上傳失敗 (%s -> %s): %s", remote_name, target.ip, exc)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"FTPS 上傳至印表機失敗: {exc}",
+            )
 
     mqtt_client = mqtt_pool.get(target)
     if not mqtt_client.is_connected:
@@ -400,7 +406,7 @@ async def upload_and_start_print(
         "subtask_name": eff_subtask,
         "use_ams": use_ams,
         "ams_mapping": parsed_ams_mapping if use_ams else None,
-        "size_bytes": len(threemf_bytes),
+        "size_bytes": upload_size,
         "md5": file_md5,
     }
 
@@ -537,4 +543,10 @@ async def camera_stream(target: BambuTarget = Depends(resolve_bambu_target)) -> 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("main:app", host="0.0.0.0", port=settings.bridge_port, log_level="info")
+    uvicorn.run(
+        "main:app",
+        host="0.0.0.0",
+        port=settings.bridge_port,
+        log_level="info",
+        timeout_keep_alive=120,
+    )

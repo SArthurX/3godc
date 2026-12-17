@@ -18,4 +18,4 @@ COPY config.py threemf_pack.py bambu_mqtt.py bambu_ftp.py bambu_cam.py main.py .
 
 EXPOSE 8090
 
-CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${BRIDGE_PORT:-8090} --workers 1"]
+CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${BRIDGE_PORT:-8090} --workers 1 --timeout-keep-alive 120"]
