@@ -142,10 +142,6 @@ const displayFilamentColor = computed(
     ).trim()
 )
 
-const displayPrinterName = computed(() =>
-  String(pricingData.value?.printer_name || selectedPrinterMeta.value?.name || '').trim()
-)
-
 const shippingCalc = computed(() => calculateOrderShipping(materialCost.value))
 const shippingFee = computed(() => shippingCalc.value.shippingFee)
 const freeShippingApplied = computed(() => shippingCalc.value.freeShippingApplied)
@@ -529,18 +525,6 @@ onMounted(() => {
 
             <!-- 模型克重、線材與印製時間資訊 -->
             <div class="bg-cream/70 border border-clay/60 rounded p-4 mb-6 space-y-2.5">
-              <div v-if="availablePrinters.length > 1 && displayPrinterName" class="flex items-center justify-between text-xs text-warm-gray">
-                <span class="flex items-center gap-2 font-light">
-                  <svg class="w-3.5 h-3.5 text-stone shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-                  </svg>
-                  指定列印機台
-                </span>
-                <span class="font-medium text-charcoal">
-                  {{ displayPrinterName }}
-                </span>
-              </div>
-
               <div v-if="displayMaterialLabel" class="flex items-center justify-between text-xs text-warm-gray">
                 <span class="flex items-center gap-2 font-light">
                   <span

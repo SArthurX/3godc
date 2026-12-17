@@ -5,12 +5,13 @@ import PrintablesImport from '../components/PrintablesImport.vue'
 import StlPreview from '../components/StlPreview.vue'
 import GcodePreview from '../components/GcodePreview.vue'
 import PriceCard from '../components/PriceCard.vue'
-import PrinterSelector from '../components/PrinterSelector.vue'
+import MaterialSelector from '../components/MaterialSelector.vue'
 import { useSliceEstimate } from '../composables/useSliceEstimate.js'
 import {
+  availableMaterials,
   availablePrinters,
+  fleetStatus,
   formatPublicMaterialLabel,
-  formatSlotDisplayLabel,
   loadSiteConfig,
   siteMeta,
   slicerConfig,
@@ -143,27 +144,19 @@ const strength = ref('standard')
 const currentStrengthOption = computed(
   () => STRENGTH_OPTIONS.find((opt) => opt.value === strength.value) || STRENGTH_OPTIONS[0]
 )
-// ── 多機台與線材選擇（同步後端 /api/v1/site-config） ──
-const selectedPrinterId = ref('')
-const selectedFilamentSlot = ref(null)
+// ── 材質／顏色選擇與自動派工規格（隱藏機台廠牌型號，由後端依尺寸與閒置負載自動分配） ──
+const selectedMaterialKey = ref('')
 
 watch(
-  () =>
-    availablePrinters
-      .map((p) => `${p.id}:${p.isDefault ? '1' : '0'}:${p.enabled !== false ? '1' : '0'}`)
-      .join('|'),
+  () => availableMaterials.map((m) => m.key).join('|'),
   () => {
-    if (availablePrinters.length === 0) {
-      selectedPrinterId.value = ''
+    if (availableMaterials.length === 0) {
+      selectedMaterialKey.value = ''
       return
     }
-    const current = availablePrinters.find((p) => p.id === selectedPrinterId.value)
-    if (!current || current.enabled === false) {
-      const def =
-        availablePrinters.find((p) => p.enabled !== false && p.isDefault) ||
-        availablePrinters.find((p) => p.enabled !== false) ||
-        null
-      selectedPrinterId.value = def?.id || ''
+    if (!availableMaterials.some((m) => m.key === selectedMaterialKey.value)) {
+      const preferred = availableMaterials.find((m) => m.idleCount > 0) || availableMaterials[0]
+      selectedMaterialKey.value = preferred?.key || ''
     }
   },
   { immediate: true }
@@ -172,153 +165,83 @@ watch(
 const hasAnyEnabledPrinter = computed(() =>
   availablePrinters.length === 0
     ? slicerConfig.configured
-    : availablePrinters.some((p) => p.enabled !== false)
+    : fleetStatus.totalEnabled > 0 || availablePrinters.some((p) => p.enabled !== false)
 )
-const isPrinterConfigured = computed(() => availablePrinters.length > 0 || slicerConfig.configured)
+const isPrinterConfigured = computed(
+  () => availableMaterials.length > 0 || availablePrinters.length > 0 || slicerConfig.configured
+)
 
-const activePrinterSpec = computed(() => {
-  if (availablePrinters.length > 0) {
-    const enabledMatch =
-      availablePrinters.find((p) => p.id === selectedPrinterId.value && p.enabled !== false) ||
-      availablePrinters.find((p) => p.enabled !== false && p.isDefault) ||
-      availablePrinters.find((p) => p.enabled !== false)
-    if (enabledMatch) return enabledMatch
-    return {
-      id: '',
-      name: '',
-      driver: '',
-      enabled: false,
-      isDefault: false,
-      profileId: '',
-      configHash: '',
-      materialLabel: '',
-      filamentType: '',
-      filamentName: '',
-      filamentColor: '',
-      filamentSlots: [],
-      layerHeight: slicerConfig.layerHeight,
-      infillDensity: slicerConfig.infillDensity || '',
-      nozzleDiameter: slicerConfig.nozzleDiameter,
-      nozzleTarget: slicerConfig.nozzleTarget,
-      bedTarget: slicerConfig.bedTarget,
-      buildVolume: slicerConfig.buildVolume || null,
-    }
+const activeMaterialSpec = computed(() => {
+  if (availableMaterials.length > 0) {
+    return (
+      availableMaterials.find((m) => m.key === selectedMaterialKey.value) ||
+      availableMaterials[0] ||
+      null
+    )
   }
+  if (!slicerConfig.configured) return null
   return {
-    id: '',
-    name: slicerConfig.machineName || '',
-    driver: '',
-    isDefault: true,
-    profileId: slicerConfig.activeProfileId || '',
-    configHash: slicerConfig.configHash || '',
-    materialLabel: '',
-    filamentType: slicerConfig.filamentType || '',
-    filamentName: slicerConfig.filamentName || '',
-    filamentColor: slicerConfig.filamentColor || '',
-    filamentSlots: [],
-    layerHeight: slicerConfig.layerHeight,
-    infillDensity: slicerConfig.infillDensity || '',
-    nozzleDiameter: slicerConfig.nozzleDiameter,
-    nozzleTarget: slicerConfig.nozzleTarget,
-    bedTarget: slicerConfig.bedTarget,
-    buildVolume: slicerConfig.buildVolume || null,
-  }
-})
-
-const activePrinterSlots = computed(() => {
-  const slots = activePrinterSpec.value?.filamentSlots
-  return Array.isArray(slots) ? slots : []
-})
-
-const hasMultipleFilamentSlots = computed(() => activePrinterSlots.value.length > 1)
-
-watch(
-  () => `${activePrinterSpec.value?.id || ''}|${activePrinterSlots.value.map((s) => s.slot).join(',')}`,
-  () => {
-    const slots = activePrinterSlots.value
-    if (slots.length <= 1) {
-      selectedFilamentSlot.value = null
-      return
-    }
-    if (
-      selectedFilamentSlot.value === null ||
-      !slots.some((s) => s.slot === selectedFilamentSlot.value)
-    ) {
-      selectedFilamentSlot.value = slots[0].slot
-    }
-  },
-  { immediate: true }
-)
-
-const activeSlotSpec = computed(() => {
-  if (!hasMultipleFilamentSlots.value) return null
-  return (
-    activePrinterSlots.value.find((s) => s.slot === selectedFilamentSlot.value) ||
-    activePrinterSlots.value[0] ||
-    null
-  )
-})
-
-function getPrinterMaterialLabel(printer) {
-  if (!printer) {
-    return formatPublicMaterialLabel({
+    key: '',
+    label: formatPublicMaterialLabel({
       materialDisplayName: slicerConfig.materialDisplayName,
       filamentType: slicerConfig.filamentType,
       filamentName: slicerConfig.filamentName,
-    })
+    }),
+    filamentType: slicerConfig.filamentType || '',
+    color: slicerConfig.filamentColor || '',
+    maxBuildVolume: slicerConfig.buildVolume || null,
+    idleCount: 1,
+    printerCount: 1,
+    candidates: [],
   }
-  if (Array.isArray(printer.filamentSlots) && printer.filamentSlots.length > 1) {
-    return printer.materialLabel || `${printer.filamentSlots.length} 種材質／顏色可選`
-  }
-  const useGlobalFallback =
-    availablePrinters.length <= 1 ||
-    printer.isDefault ||
-    (printer.profileId && printer.profileId === slicerConfig.activeProfileId)
-  return formatPublicMaterialLabel({
-    materialLabel: printer.materialLabel,
-    materialDisplayName: useGlobalFallback ? slicerConfig.materialDisplayName : '',
-    filamentType: printer.filamentType,
-    filamentName: printer.filamentName,
-  })
-}
-
-const activeMaterialLabel = computed(() => {
-  if (activeSlotSpec.value) {
-    return formatSlotDisplayLabel(activeSlotSpec.value)
-  }
-  return getPrinterMaterialLabel(availablePrinters.length > 0 ? activePrinterSpec.value : null)
 })
+
+const activePrimaryCandidate = computed(() => activeMaterialSpec.value?.candidates?.[0] || null)
+
+const activeMaterialLabel = computed(() => activeMaterialSpec.value?.label || '')
 const activeFilamentColor = computed(
-  () =>
-    activeSlotSpec.value?.filamentColor ||
-    activePrinterSpec.value?.filamentColor ||
-    slicerConfig.filamentColor ||
-    ''
+  () => activeMaterialSpec.value?.color || slicerConfig.filamentColor || ''
 )
 const activeLayerHeight = computed(
-  () => activePrinterSpec.value?.layerHeight ?? slicerConfig.layerHeight
+  () => activePrimaryCandidate.value?.layerHeight ?? slicerConfig.layerHeight
 )
 const activeInfillDensity = computed(
-  () => activePrinterSpec.value?.infillDensity || slicerConfig.infillDensity || ''
+  () => activePrimaryCandidate.value?.infillDensity || slicerConfig.infillDensity || ''
 )
-const activeSliceOptions = computed(() => ({
-  printerId: activePrinterSpec.value?.id || '',
-  profileId: activePrinterSpec.value?.profileId || '',
-  filamentSlot: activeSlotSpec.value ? activeSlotSpec.value.slot : null,
-}))
 
-// 成型範圍 (mm)，優先採用當前選定機台之成型尺寸，未設定時降級全域 3MF 設定檔
-const buildVolume = computed(() => activePrinterSpec.value?.buildVolume || slicerConfig.buildVolume || null)
+const activeSliceOptions = computed(() => {
+  const matKey = activeMaterialSpec.value?.key || ''
+  if (matKey) {
+    return { materialKey: matKey }
+  }
+  return { profileId: slicerConfig.activeProfileId || '' }
+})
+
+// STL 縮放檢核採用此材質支援之最大成型範圍；G-code 3D 預覽則對齊實際派工機台熱床尺寸
+const buildVolume = computed(
+  () => activeMaterialSpec.value?.maxBuildVolume || slicerConfig.buildVolume || null
+)
+const gcodeBuildVolume = computed(() => {
+  const dispatchedPid = result.value?.printer_id
+  if (dispatchedPid) {
+    const cand = activeMaterialSpec.value?.candidates?.find((c) => c.printerId === dispatchedPid)
+    if (cand?.buildVolume) return cand.buildVolume
+    const pr = availablePrinters.find((p) => p.id === dispatchedPid)
+    if (pr?.buildVolume) return pr.buildVolume
+  }
+  return activePrimaryCandidate.value?.buildVolume || buildVolume.value
+})
 
 const activePrinterMeta = computed(() => ({
-  printerId: activePrinterSpec.value?.id || '',
-  profileId: activePrinterSpec.value?.profileId || '',
-  filamentSlot: activeSlotSpec.value ? activeSlotSpec.value.slot : null,
-  filamentSlotLabel: activeSlotSpec.value ? activeSlotSpec.value.label : '',
-  printerName: activePrinterSpec.value?.name || '',
+  printerId: result.value?.printer_id || activePrimaryCandidate.value?.printerId || '',
+  profileId: result.value?.profile_id || activePrimaryCandidate.value?.profileId || '',
+  filamentSlot:
+    result.value?.filament_slot !== undefined && result.value?.filament_slot !== null
+      ? result.value.filament_slot
+      : (activePrimaryCandidate.value?.filamentSlot ?? null),
   materialLabel: activeMaterialLabel.value,
   filamentColor: activeFilamentColor.value,
-  buildVolume: buildVolume.value,
+  buildVolume: gcodeBuildVolume.value,
   layerHeight: activeLayerHeight.value,
   infillDensity: activeInfillDensity.value,
 }))
@@ -398,13 +321,10 @@ function onScaleInput() {
   triggerSliceEstimate()
 }
 
-function selectPrinter(printerId) {
-  if (!printerId || selectedPrinterId.value === printerId) return
-  const target = availablePrinters.find((p) => p.id === printerId)
-  if (!target || target.enabled === false) return
-  selectedPrinterId.value = printerId
-  const nextSlots = Array.isArray(target?.filamentSlots) ? target.filamentSlots : []
-  selectedFilamentSlot.value = nextSlots.length > 1 ? nextSlots[0].slot : null
+function selectMaterial(matKey) {
+  if (!matKey || selectedMaterialKey.value === matKey) return
+  if (!availableMaterials.some((m) => m.key === matKey)) return
+  selectedMaterialKey.value = matKey
   if (expandedFiles.value.length === 0) return
   if (scaledOversize.value) {
     clearTimeout(sliceTimer)
@@ -412,13 +332,6 @@ function selectPrinter(printerId) {
     reset()
     return
   }
-  triggerSliceEstimate()
-}
-
-function selectFilamentSlot(slot) {
-  if (selectedFilamentSlot.value === slot) return
-  selectedFilamentSlot.value = slot
-  if (expandedFiles.value.length === 0 || scaledOversize.value) return
   triggerSliceEstimate()
 }
 
@@ -647,23 +560,16 @@ function onReset() {
             <span class="w-1.5 h-1.5 rounded-full bg-terracotta mt-1.5 shrink-0"></span>
             <span>{{ siteMeta.announcement }}</span>
           </div>
-          <!-- 機台與線材選擇（緊湊列＋彈出小方格） -->
-          <PrinterSelector
+          <!-- 材質與顏色選擇（顯示即時機台閒置狀態，系統自動分配機台） -->
+          <MaterialSelector
             variant="hero"
             class="mt-5"
-            :printers="availablePrinters"
-            :active-printer="activePrinterSpec"
-            :active-slots="activePrinterSlots"
-            :selected-slot="selectedFilamentSlot"
-            :active-material-label="activeMaterialLabel"
-            :active-filament-color="activeFilamentColor"
-            :build-volume="buildVolume"
+            :materials="availableMaterials"
+            :active-material="activeMaterialSpec"
+            :fleet-status="fleetStatus"
             :has-any-enabled-printer="hasAnyEnabledPrinter"
             :is-configured="isPrinterConfigured"
-            :get-printer-material-label="getPrinterMaterialLabel"
-            :format-slot-label="formatSlotDisplayLabel"
-            @select-printer="selectPrinter"
-            @select-slot="selectFilamentSlot"
+            @select-material="selectMaterial"
           />
         </div>
 
@@ -756,7 +662,7 @@ function onReset() {
               v-show="previewTab === 'gcode'"
               :active="previewTab === 'gcode'"
               :job-id="jobId"
-              :build-volume="buildVolume"
+              :build-volume="gcodeBuildVolume"
               :filament-color="activeFilamentColor"
               @loaded="onGcodeLoaded"
               @error="onGcodeError"
@@ -931,23 +837,18 @@ function onReset() {
             </div>
           </div>
 
-          <!-- 機台與線材選擇（置於 3D 預覽下方，不擠壓右側報價明細） -->
-          <PrinterSelector
+          <!-- 材質與顏色選擇（置於 3D 預覽下方，系統依模型尺寸與機台負載自動派工） -->
+          <MaterialSelector
             variant="workspace"
             class="mt-4"
-            :printers="availablePrinters"
-            :active-printer="activePrinterSpec"
-            :active-slots="activePrinterSlots"
-            :selected-slot="selectedFilamentSlot"
-            :active-material-label="activeMaterialLabel"
-            :active-filament-color="activeFilamentColor"
-            :build-volume="buildVolume"
+            :materials="availableMaterials"
+            :active-material="activeMaterialSpec"
+            :fleet-status="fleetStatus"
+            :base-dims="baseDims"
+            :scale-percent="scalePercent"
             :has-any-enabled-printer="hasAnyEnabledPrinter"
             :is-configured="isPrinterConfigured"
-            :get-printer-material-label="getPrinterMaterialLabel"
-            :format-slot-label="formatSlotDisplayLabel"
-            @select-printer="selectPrinter"
-            @select-slot="selectFilamentSlot"
+            @select-material="selectMaterial"
           />
 
           <!-- 同盤列印模型清單（支援追加其他 STL/3MF 與調整單件列印份數） -->

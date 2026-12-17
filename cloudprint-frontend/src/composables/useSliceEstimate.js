@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { availablePrinters, pricingInfo, siteMeta, slicerConfig } from './useSiteConfig.js'
+import { availableMaterials, availablePrinters, pricingInfo, siteMeta, slicerConfig } from './useSiteConfig.js'
 
 function normalizeFilesInput(fileOrFiles) {
   if (!fileOrFiles) return []
@@ -10,12 +10,13 @@ function normalizeFilesInput(fileOrFiles) {
 function normalizeSliceExtra(extra = {}) {
   const printerId = String(extra?.printerId ?? extra?.printer_id ?? '').trim()
   const profileId = String(extra?.profileId ?? extra?.profile_id ?? '').trim()
+  const materialKey = String(extra?.materialKey ?? extra?.material_key ?? '').trim()
   const rawSlot = extra?.filamentSlot ?? extra?.filament_slot
   const filamentSlot =
     rawSlot !== null && rawSlot !== undefined && rawSlot !== '' && Number.isInteger(Number(rawSlot))
       ? Number(rawSlot)
       : null
-  return { printerId, profileId, filamentSlot }
+  return { printerId, profileId, materialKey, filamentSlot }
 }
 
 /**
@@ -34,15 +35,21 @@ export function getSliceCacheKey(
     .map((f) => `${f.name}_${f.size}_${f.lastModified || ''}`)
     .sort()
     .join('|')
-  const { printerId, profileId, filamentSlot } = normalizeSliceExtra(extra)
+  const { printerId, profileId, materialKey, filamentSlot } = normalizeSliceExtra(extra)
+  const matchedMaterial = materialKey ? availableMaterials.find((m) => m.key === materialKey) : null
   const matchedPrinter = printerId
     ? availablePrinters.find((p) => p.id === printerId)
     : profileId
       ? availablePrinters.find((p) => p.profileId === profileId)
       : null
   const effectiveProfileId = profileId || matchedPrinter?.profileId || slicerConfig.activeProfileId || 'def'
-  const effectiveConfigHash = matchedPrinter?.configHash || slicerConfig.configHash || 'h'
-  const printerTag = printerId || 'default_printer'
+  const effectiveConfigHash =
+    (matchedMaterial
+      ? matchedMaterial.candidates.map((c) => c.configHash || '').join('+')
+      : matchedPrinter?.configHash) ||
+    slicerConfig.configHash ||
+    'h'
+  const printerTag = materialKey ? `mat_${materialKey}` : (printerId || 'default_printer')
   const slotTag = filamentSlot !== null ? `s${filamentSlot}` : 'sdef'
   const cfgTag = `${printerTag}_${effectiveProfileId}_${slotTag}_${effectiveConfigHash}_${pricingInfo.pricePerGram}_${pricingInfo.pricePerHour}_${pricingInfo.minPrintFee}_${pricingInfo.cvsShippingFee}_${pricingInfo.freeShippingThreshold}`
   return `${fileTags}_${Math.round(scale)}_${orientation}_${strength || 'standard'}_${cfgTag}`
@@ -115,10 +122,11 @@ export function useSliceEstimate() {
     }
 
     const effectiveStrength = strength || 'standard'
-    const { printerId, profileId, filamentSlot } = normalizeSliceExtra(extra)
+    const { printerId, profileId, materialKey, filamentSlot } = normalizeSliceExtra(extra)
     const key = getSliceCacheKey(files, scale, orientation, effectiveStrength, {
       printerId,
       profileId,
+      materialKey,
       filamentSlot,
     })
 
@@ -156,14 +164,18 @@ export function useSliceEstimate() {
       formData.append('scale', String(scale))
       formData.append('orientation', orientation)
       formData.append('strength', effectiveStrength)
-      if (printerId) {
-        formData.append('printer_id', printerId)
-      }
-      if (profileId) {
-        formData.append('profile_id', profileId)
-      }
-      if (filamentSlot !== null) {
-        formData.append('filament_slot', String(filamentSlot))
+      if (materialKey && !printerId) {
+        formData.append('material_key', materialKey)
+      } else {
+        if (printerId) {
+          formData.append('printer_id', printerId)
+        }
+        if (profileId) {
+          formData.append('profile_id', profileId)
+        }
+        if (filamentSlot !== null) {
+          formData.append('filament_slot', String(filamentSlot))
+        }
       }
 
       const response = await fetch('/api/v1/slice-estimate', {

@@ -39,8 +39,19 @@ export const slicerConfig = reactive({
   buildVolume: null,
 })
 
-// ── 已啟用之公開列印機台清單（由後端 /api/v1/site-config 動態同步） ──
+// ── 已啟用之公開列印機台清單（向下相容保留） ──
 export const availablePrinters = reactive([])
+
+// ── 對外公開之材質／顏色目錄（不揭露機台型號，由後端自動派工） ──
+export const availableMaterials = reactive([])
+
+// ── 全站機台即時閒置／排隊摘要 ──
+export const fleetStatus = reactive({
+  totalEnabled: 0,
+  idleCount: 0,
+  busyCount: 0,
+  queuedOrders: 0,
+})
 
 function normalizeBuildVolume(bv) {
   if (
@@ -105,6 +116,46 @@ export function formatSlotDisplayLabel(slotObj) {
   const cleanedName = fName.replace(/\s*@.*$/, '').trim()
   if (cleanedName) return cleanedName
   return fType || slotObj.label || ''
+}
+
+function normalizeMaterialCandidate(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const rawSlot = raw.filamentSlot ?? raw.filament_slot
+  const filamentSlot =
+    rawSlot !== undefined && rawSlot !== null && rawSlot !== '' && Number.isInteger(Number(rawSlot))
+      ? Number(rawSlot)
+      : null
+  return {
+    printerId: String(raw.printerId ?? raw.printer_id ?? '').trim(),
+    profileId: String(raw.profileId ?? raw.profile_id ?? '').trim(),
+    configHash: String(raw.configHash ?? raw.config_hash ?? '').trim(),
+    filamentSlot,
+    buildVolume: normalizeBuildVolume(raw.buildVolume ?? raw.build_volume),
+    layerHeight: normalizeNullableNumber(raw.layerHeight ?? raw.layer_height),
+    infillDensity: String(raw.infillDensity ?? raw.infill_density ?? '').trim(),
+    isIdle: Boolean(raw.isIdle ?? raw.is_idle),
+    queueCount: Math.max(0, Number(raw.queueCount ?? raw.queue_count ?? 0) || 0),
+    isDefault: Boolean(raw.isDefault ?? raw.is_default),
+  }
+}
+
+function normalizePublicMaterial(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const key = String(raw.key || '').trim()
+  if (!key) return null
+  const candidates = Array.isArray(raw.candidates)
+    ? raw.candidates.map(normalizeMaterialCandidate).filter(Boolean)
+    : []
+  return {
+    key,
+    label: String(raw.label || '標準線材').trim(),
+    filamentType: String(raw.filamentType ?? raw.filament_type ?? '').trim(),
+    color: String(raw.color || '').trim(),
+    maxBuildVolume: normalizeBuildVolume(raw.maxBuildVolume ?? raw.max_build_volume),
+    idleCount: Math.max(0, Number(raw.idleCount ?? raw.idle_count ?? 0) || 0),
+    printerCount: Math.max(0, Number(raw.printerCount ?? raw.printer_count ?? candidates.length) || 0),
+    candidates,
+  }
 }
 
 function normalizePublicPrinter(raw) {
@@ -319,6 +370,84 @@ export function applySiteConfigPayload(data) {
   if (Array.isArray(data.printers)) {
     const normalized = data.printers.map(normalizePublicPrinter).filter(Boolean)
     availablePrinters.splice(0, availablePrinters.length, ...normalized)
+  }
+
+  if (Array.isArray(data.materials)) {
+    const normalizedMats = data.materials.map(normalizePublicMaterial).filter(Boolean)
+    availableMaterials.splice(0, availableMaterials.length, ...normalizedMats)
+  } else if (availablePrinters.length > 0 || slicerConfig.configured) {
+    // 向下相容舊版後端尚未回傳 materials 欄位時的平滑降級
+    const enabled = availablePrinters.filter((p) => p.enabled !== false)
+    const fallbackMats = []
+    for (const p of enabled) {
+      if (p.filamentSlots && p.filamentSlots.length > 1) {
+        for (const s of p.filamentSlots) {
+          fallbackMats.push({
+            key: `fallback_${p.id}_s${s.slot}`,
+            label: formatSlotDisplayLabel(s) || '標準線材',
+            filamentType: s.filamentType || p.filamentType || '',
+            color: s.filamentColor || p.filamentColor || '',
+            maxBuildVolume: p.buildVolume,
+            idleCount: 1,
+            printerCount: 1,
+            candidates: [{
+              printerId: p.id,
+              profileId: p.profileId,
+              configHash: p.configHash,
+              filamentSlot: s.slot,
+              buildVolume: p.buildVolume,
+              layerHeight: p.layerHeight,
+              infillDensity: p.infillDensity,
+              isIdle: true,
+              queueCount: 0,
+              isDefault: p.isDefault,
+            }],
+          })
+        }
+      } else {
+        fallbackMats.push({
+          key: `fallback_${p.id}`,
+          label:
+            formatPublicMaterialLabel({
+              materialLabel: p.materialLabel,
+              materialDisplayName: enabled.length <= 1 ? slicerConfig.materialDisplayName : '',
+              filamentType: p.filamentType,
+              filamentName: p.filamentName,
+            }) || '標準線材',
+          filamentType: p.filamentType || '',
+          color: p.filamentColor || '',
+          maxBuildVolume: p.buildVolume,
+          idleCount: 1,
+          printerCount: 1,
+          candidates: [{
+            printerId: p.id,
+            profileId: p.profileId,
+            configHash: p.configHash,
+            filamentSlot: null,
+            buildVolume: p.buildVolume,
+            layerHeight: p.layerHeight,
+            infillDensity: p.infillDensity,
+            isIdle: true,
+            queueCount: 0,
+            isDefault: p.isDefault,
+          }],
+        })
+      }
+    }
+    availableMaterials.splice(0, availableMaterials.length, ...fallbackMats)
+  }
+
+  if (data.fleet_status && typeof data.fleet_status === 'object') {
+    fleetStatus.totalEnabled = Math.max(0, Number(data.fleet_status.total_enabled ?? 0) || 0)
+    fleetStatus.idleCount = Math.max(0, Number(data.fleet_status.idle_count ?? 0) || 0)
+    fleetStatus.busyCount = Math.max(0, Number(data.fleet_status.busy_count ?? 0) || 0)
+    fleetStatus.queuedOrders = Math.max(0, Number(data.fleet_status.queued_orders ?? 0) || 0)
+  } else {
+    const enabledCount = availablePrinters.filter((p) => p.enabled !== false).length
+    fleetStatus.totalEnabled = enabledCount
+    fleetStatus.idleCount = enabledCount
+    fleetStatus.busyCount = 0
+    fleetStatus.queuedOrders = 0
   }
 
   if (data.operations && typeof data.operations === 'object') {
