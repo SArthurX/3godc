@@ -4,6 +4,30 @@ import { handleBackendProxy } from './proxy.js'
 
 const MAX_EDGE_SLICE_BYTES = 25 * 1024 * 1024
 
+function scheduleSaveSourceModelsToR2(env, ctx, parsedItems) {
+  if (!env.R2_STORAGE || !Array.isArray(parsedItems) || parsedItems.length === 0) {
+    return
+  }
+  runBackground(ctx, async () => {
+    try {
+      for (const item of parsedItems) {
+        const ext = item.name.toLowerCase().endsWith('.3mf') ? '3mf' : 'stl'
+        const stlKey = `models/${item.partHash}.${ext}`
+        const exists = await env.R2_STORAGE.head(stlKey)
+        if (!exists) {
+          await env.R2_STORAGE.put(stlKey, item.buffer, {
+            httpMetadata: { contentType: 'application/octet-stream' },
+            customMetadata: { originalFilename: encodeURIComponent(item.name) },
+          })
+          console.log(`[R2] 原始模型 ${stlKey} 已成功保存至 R2`)
+        }
+      }
+    } catch (err) {
+      console.warn('[R2 STL Save Error]:', err)
+    }
+  })
+}
+
 function buildFallbackRequest(request, formData) {
   const headers = new Headers(request.headers)
   headers.delete('content-type')
@@ -182,6 +206,15 @@ export async function handleSliceEstimate(request, env, ctx) {
       })
     }
 
+    const sourceModels = parsedItems.map((it) => {
+      const ext = it.name.toLowerCase().endsWith('.3mf') ? '3mf' : 'stl'
+      return {
+        key: `${it.partHash}.${ext}`,
+        r2_key: `models/${it.partHash}.${ext}`,
+        filename: it.name,
+      }
+    })
+
     // 3.1 計算幾何特徵雜湊 (contentHash) 與命定性任務 ID (jobId)
     let contentHash = parsedItems[0].partHash
     if (parsedItems.length > 1) {
@@ -278,6 +311,7 @@ export async function handleSliceEstimate(request, env, ctx) {
         if (row) {
           const livePrice = computeDynamicPricing(row.model_weight_g, row.estimated_print_time_sec, runtimeCtx.pricing, env)
           console.log(`⚡ [D1 Cache Hit] ${jobId} (重: ${row.model_weight_g}g, 時: ${row.estimated_print_time_sec}s)`)
+          scheduleSaveSourceModelsToR2(env, ctx, parsedItems)
           return jsonResponse(
             buildSliceEstimatePayload({
               weightG: row.model_weight_g,
@@ -296,6 +330,7 @@ export async function handleSliceEstimate(request, env, ctx) {
               printerId: resolvedPrinterId || null,
               profileId: effectiveProfileId || null,
               filamentSlot,
+              sourceModels,
             })
           )
         }
@@ -317,6 +352,7 @@ export async function handleSliceEstimate(request, env, ctx) {
         const bedTarget = parseFloat(meta.bedTarget || '60')
 
         console.log(`⚡ [R2 Edge Cache Hit] ${jobId} (重: ${weightG}g, 時: ${timeSec}s)`)
+        scheduleSaveSourceModelsToR2(env, ctx, parsedItems)
         return jsonResponse(
           buildSliceEstimatePayload({
             weightG,
@@ -335,6 +371,7 @@ export async function handleSliceEstimate(request, env, ctx) {
             printerId: resolvedPrinterId || null,
             profileId: effectiveProfileId || meta.profileId || null,
             filamentSlot,
+            sourceModels,
           })
         )
       }
@@ -407,26 +444,7 @@ export async function handleSliceEstimate(request, env, ctx) {
     }
 
     // 3.4 僅在通過配額檢查且切片成功後，背景儲存原始 STL/3MF 模型至 R2（去重存儲）
-    if (env.R2_STORAGE) {
-      runBackground(ctx, async () => {
-        try {
-          for (const item of parsedItems) {
-            const ext = item.name.toLowerCase().endsWith('.3mf') ? '3mf' : 'stl'
-            const stlKey = `models/${item.partHash}.${ext}`
-            const exists = await env.R2_STORAGE.head(stlKey)
-            if (!exists) {
-              await env.R2_STORAGE.put(stlKey, item.buffer, {
-                httpMetadata: { contentType: 'application/octet-stream' },
-                customMetadata: { originalFilename: encodeURIComponent(item.name) },
-              })
-              console.log(`[R2] 原始模型 ${stlKey} 已成功保存至 R2`)
-            }
-          }
-        } catch (err) {
-          console.warn('[R2 STL Save Error]:', err)
-        }
-      })
-    }
+    scheduleSaveSourceModelsToR2(env, ctx, parsedItems)
     const weightG = Math.round(Number(sliceData.model_weight_g || 0) * 100) / 100
     const timeSec = Number(sliceData.estimated_print_time_sec || 0)
     const timeHuman = sliceData.estimated_print_time_human || `${Math.round(timeSec / 60)} 分鐘`
@@ -460,6 +478,7 @@ export async function handleSliceEstimate(request, env, ctx) {
               bedTarget: String(bedTarget),
               strength,
               remoteJobId,
+              sourceModels: JSON.stringify(sourceModels),
               ...(resolvedPrinterId ? { printerId: resolvedPrinterId } : {}),
               ...(effectiveProfileId ? { profileId: effectiveProfileId } : {}),
               ...(filamentSlot !== null ? { filamentSlot: String(filamentSlot) } : {}),
@@ -523,6 +542,7 @@ export async function handleSliceEstimate(request, env, ctx) {
         printerId: resolvedPrinterId || null,
         profileId: effectiveProfileId || null,
         filamentSlot,
+        sourceModels,
       })
     )
   } catch (err) {

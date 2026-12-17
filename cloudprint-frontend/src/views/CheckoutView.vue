@@ -274,6 +274,7 @@ async function handleFormSubmit(formData) {
         shipping_store_address: formData.storeAddress,
         combine_notes: formData.combineNotes,
         coupon_code: appliedCoupon.value ? appliedCoupon.value.code : null,
+        source_models: Array.isArray(pricingData.value?.source_models) ? pricingData.value.source_models : [],
       }),
     })
 

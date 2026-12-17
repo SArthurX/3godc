@@ -32,6 +32,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
+from app.api.v1 import admin as admin_router_mod
 from app.api.v1 import router as v1_router_mod
 from app.api.v1 import slice as slice_router_mod
 from app.commerce import router as commerce_router_mod
@@ -814,6 +815,185 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
                 self.assertEqual(saved["filament_display_name"], "薄荷綠 PLA")
                 self.assertEqual(saved["nozzle_target"], 205.0)
                 self.assertEqual(saved["bed_target"], 65.0)
+
+
+class TestSourceModelArchiveAndAdminDownload(unittest.TestCase):
+    """驗證原始上傳模型存檔、結帳落盤與管理員單檔/ZIP 下載。"""
+
+    def test_slice_checkout_and_admin_source_model_download(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            rc_file = tmp / "runtime_config.json"
+            orders_file = tmp / "orders.json"
+            profiles_dir = tmp / "profiles"
+            gcodes_dir = tmp / "gcodes"
+            uploads_dir = tmp / "uploads"
+            source_models_dir = tmp / "source_models"
+            fulfillment_dir = tmp / "fulfillment"
+            for d in (profiles_dir, gcodes_dir, uploads_dir, source_models_dir, fulfillment_dir):
+                d.mkdir(parents=True, exist_ok=True)
+
+            (profiles_dir / "ke_pla.3mf").write_bytes(
+                _make_valid_profile_3mf(
+                    machine_name="Ender-3 V3 KE",
+                    filament_name="Generic PLA",
+                )
+            )
+            rc_store = RuntimeConfigStore(file_path=rc_file)
+            rc_store.set_active_profile_id("ke_pla")
+            rc_store.upsert_printer(
+                {
+                    "id": "ender3_ke",
+                    "name": "Ender-3 V3 KE",
+                    "driver": "moonraker",
+                    "host": "http://192.168.0.156:7125",
+                    "enabled": True,
+                    "is_default": True,
+                    "profile_ids": ["ke_pla"],
+                },
+                is_create=True,
+            )
+
+            with mock.patch("app.services.orders.store.ORDERS_FILE", orders_file):
+                o_store = LocalOrderStore()
+
+            pm = ProfileManager()
+            with ExitStack() as stack:
+                for cm in (
+                    mock.patch.object(settings, "custom_profiles_dir", str(profiles_dir)),
+                    mock.patch.object(settings, "gcode_dir", str(gcodes_dir)),
+                    mock.patch.object(settings, "upload_dir", str(uploads_dir)),
+                    mock.patch.object(settings, "mock_slicer", True),
+                    mock.patch.object(settings, "admin_token", "test-admin-secret"),
+                    mock.patch.object(settings, "r2_public_domain", ""),
+                    mock.patch.object(slice_router_mod, "SOURCE_MODELS_DIR", source_models_dir),
+                    mock.patch.object(admin_router_mod, "SOURCE_MODELS_DIR", source_models_dir),
+                    mock.patch.object(admin_router_mod, "FULFILLMENT_DIR", fulfillment_dir),
+                    mock.patch("app.services.core.runtime_config.runtime_config", rc_store),
+                    mock.patch("app.services.slicing.profiles.runtime_config", rc_store),
+                    mock.patch.object(v1_router_mod, "runtime_config", rc_store),
+                    mock.patch.object(slice_router_mod, "runtime_config", rc_store),
+                    mock.patch.object(commerce_router_mod, "runtime_config", rc_store),
+                    mock.patch("app.services.slicing.profiles.profile_manager", pm),
+                    mock.patch("app.services.slicing.slicer.profile_manager", pm),
+                    mock.patch.object(v1_router_mod, "profile_manager", pm),
+                    mock.patch.object(slice_router_mod, "profile_manager", pm),
+                    mock.patch.object(commerce_router_mod, "profile_manager", pm),
+                    mock.patch("app.services.slicing.slicer.load_3mf_profile", side_effect=pm.get_profile),
+                    mock.patch.object(v1_router_mod, "load_3mf_profile", side_effect=pm.get_profile),
+                    mock.patch.object(slice_router_mod, "load_3mf_profile", side_effect=pm.get_profile),
+                    mock.patch.object(commerce_router_mod, "load_3mf_profile", side_effect=pm.get_profile),
+                    mock.patch.object(commerce_router_mod, "order_store", o_store),
+                    mock.patch.object(admin_router_mod, "order_store", o_store),
+                    mock.patch.object(slice_router_mod, "_slice_ip_history", {}),
+                ):
+                    stack.enter_context(cm)
+
+                printer_registry.reload()
+                client = TestClient(backend_app)
+                web_headers = {"X-CloudPrint-Client": "1"}
+                admin_headers = {"Authorization": "Bearer test-admin-secret"}
+
+                # (a) /slice-estimate 保存原始未縮放 STL 到 SOURCE_MODELS_DIR 並回傳 source_models
+                stl_a = _make_minimal_binary_stl(18.0)
+                expected_hash_a = hashlib.sha256(stl_a).hexdigest()[:16]
+                r_single = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files={"file": ("my_part.stl", stl_a, "application/octet-stream")},
+                    data={"scale": "150", "printer_id": "ender3_ke"},
+                )
+                self.assertEqual(r_single.status_code, 200, r_single.text)
+                d_single = r_single.json()
+                self.assertEqual(
+                    d_single["source_models"],
+                    [
+                        {
+                            "key": f"{expected_hash_a}.stl",
+                            "r2_key": f"models/{expected_hash_a}.stl",
+                            "filename": "my_part.stl",
+                        }
+                    ],
+                )
+                archived_a = source_models_dir / f"{expected_hash_a}.stl"
+                self.assertTrue(archived_a.is_file())
+                self.assertEqual(archived_a.read_bytes(), stl_a)
+
+                # (b) /commerce/checkout 寫入 source_models（含過濾惡意欄位）
+                r_co = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers=web_headers,
+                    json={
+                        "gcode_filename": d_single["gcode_filename"],
+                        "customer_name": "模型測試員",
+                        "customer_phone": "0912345678",
+                        "shipping_store_id": "123456",
+                        "printer_id": "ender3_ke",
+                        "source_models": d_single["source_models"] + [{"key": "../etc/passwd", "filename": "bad"}],
+                    },
+                )
+                self.assertEqual(r_co.status_code, 200, r_co.text)
+                oid_single = r_co.json()["order_id"]
+                saved_single = o_store.get(oid_single)
+                self.assertIsNotNone(saved_single)
+                assert saved_single is not None
+                self.assertEqual(saved_single["source_models"], d_single["source_models"])
+
+                # (c) 管理員端點權限驗證 + 單檔下載 + 多檔（含重複檔名去重）ZIP 下載
+                r_unauth = client.get(f"/api/v1/admin/orders/{oid_single}/source-model")
+                self.assertEqual(r_unauth.status_code, 401)
+
+                r_dl_single = client.get(
+                    f"/api/v1/admin/orders/{oid_single}/source-model",
+                    headers=admin_headers,
+                )
+                self.assertEqual(r_dl_single.status_code, 200, r_dl_single.text)
+                self.assertEqual(r_dl_single.content, stl_a)
+                self.assertIn("attachment;", r_dl_single.headers.get("content-disposition", ""))
+                self.assertIn("my_part.stl", r_dl_single.headers.get("content-disposition", ""))
+
+                # 多檔切片與 ZIP 下載（測試檔名碰撞自動加上 _2 後綴）
+                stl_b = _make_minimal_binary_stl(24.0)
+                r_multi = client.post(
+                    "/api/v1/slice-estimate",
+                    headers=web_headers,
+                    files=[
+                        ("files", ("same.stl", stl_a, "application/octet-stream")),
+                        ("files", ("same.stl", stl_b, "application/octet-stream")),
+                    ],
+                    data={"printer_id": "ender3_ke"},
+                )
+                self.assertEqual(r_multi.status_code, 200, r_multi.text)
+                d_multi = r_multi.json()
+                self.assertEqual(len(d_multi["source_models"]), 2)
+
+                r_co_multi = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers=web_headers,
+                    json={
+                        "gcode_filename": d_multi["gcode_filename"],
+                        "customer_name": "多檔測試員",
+                        "customer_phone": "0912345678",
+                        "shipping_store_id": "123456",
+                        "printer_id": "ender3_ke",
+                        "source_models": d_multi["source_models"],
+                    },
+                )
+                self.assertEqual(r_co_multi.status_code, 200, r_co_multi.text)
+                oid_multi = r_co_multi.json()["order_id"]
+
+                r_dl_multi = client.get(
+                    f"/api/v1/admin/orders/{oid_multi}/source-model",
+                    headers=admin_headers,
+                )
+                self.assertEqual(r_dl_multi.status_code, 200, r_dl_multi.text)
+                self.assertEqual(r_dl_multi.headers.get("content-type"), "application/zip")
+                self.assertIn(f"{oid_multi}_models.zip", r_dl_multi.headers.get("content-disposition", ""))
+
+                with zipfile.ZipFile(io.BytesIO(r_dl_multi.content), "r") as zf:
+                    names = zf.namelist()
+                    self.assertEqual(sorted(names), ["same.stl", "same_2.stl"])
+                    self.assertEqual({zf.read(n) for n in names}, {stl_a, stl_b})
 
 
 if __name__ == "__main__":

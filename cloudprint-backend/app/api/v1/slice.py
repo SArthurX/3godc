@@ -22,6 +22,7 @@ import tempfile
 from app.config import settings
 from app.schemas.slice import SliceEstimateResponse, SliceErrorResponse
 from app.services.core.admin_auth import require_admin
+from app.services.core.r2_storage import is_r2_upload_configured, upload_source_model_bytes
 from app.services.core.runtime_config import runtime_config
 from app.services.printer.registry import printer_registry
 from app.services.slicing.stl_utils import StlParseError, scale_stl, stl_dimensions
@@ -45,6 +46,29 @@ router = APIRouter()
 # 限制同一時間最多處理 1 個模型的記憶體解析與縮放，防止樹莓派 512MB RAM OOM
 _parse_semaphore = asyncio.Semaphore(1)
 _slice_ip_history: dict[str, list[float]] = {}
+SOURCE_MODELS_DIR = Path("./data/source_models")
+_r2_upload_tasks: set[asyncio.Task] = set()
+
+
+def _write_source_model_file(raw_bytes: bytes, key: str) -> None:
+    """以原子方式保存原始上傳模型檔案（若已存在相同內容雜湊則跳過）。"""
+    SOURCE_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    dest_path = SOURCE_MODELS_DIR / key
+    if dest_path.is_file():
+        return
+    tmp_path = SOURCE_MODELS_DIR / f".{key}.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp_path.write_bytes(raw_bytes)
+        tmp_path.replace(dest_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+async def _upload_source_model_safe(raw_bytes: bytes, r2_key: str) -> None:
+    try:
+        await upload_source_model_bytes(raw_bytes, r2_key)
+    except Exception as e:
+        logger.warning(f"⚠️ 背景上傳原始模型至 R2 失敗 ({r2_key}): {e}")
 
 
 def _check_slice_rate_limit(request: Request) -> None:
@@ -301,12 +325,19 @@ async def slice_estimate(
 
     build_limits = profile.build_volume
     processed_models: list[tuple[str, str, bytes]] = []  # (part_hash, filename, stl_bytes)
+    raw_archives: list[tuple[bytes, str, str, str]] = []  # (raw_bytes, key, r2_key, safe_filename)
     max_dims = (0.0, 0.0, 0.0)
 
     async with _parse_semaphore:
         for fname, raw_content in raw_items:
             content = raw_content
             lower_name = fname.lower()
+            raw_hash = hashlib.sha256(raw_content).hexdigest()[:16]
+            raw_ext = "3mf" if lower_name.endswith(".3mf") else "stl"
+            raw_key = f"{raw_hash}.{raw_ext}"
+            raw_r2_key = f"models/{raw_key}"
+            safe_orig_name = Path(fname.replace("\\", "/")).name[:128] or f"model.{raw_ext}"
+
             # ── 2.1 如果是 .3mf，萃取為純幾何 Binary STL ─────
             if lower_name.endswith(".3mf") and content.startswith(b"PK\x03\x04"):
                 try:
@@ -338,7 +369,21 @@ async def slice_estimate(
             )
             part_hash = hashlib.sha256(content).hexdigest()[:16]
             processed_models.append((part_hash, fname, content))
+            raw_archives.append((raw_content, raw_key, raw_r2_key, safe_orig_name))
 
+    source_models: list[dict[str, str]] = []
+    for raw_bytes, raw_key, raw_r2_key, safe_orig_name in raw_archives:
+        try:
+            await asyncio.to_thread(_write_source_model_file, raw_bytes, raw_key)
+        except OSError as e:
+            logger.warning(f"⚠️ 保存原始模型檔案失敗 ({raw_key}): {e}")
+        if is_r2_upload_configured():
+            task = asyncio.create_task(_upload_source_model_safe(raw_bytes, raw_r2_key))
+            _r2_upload_tasks.add(task)
+            task.add_done_callback(_r2_upload_tasks.discard)
+        source_models.append({"key": raw_key, "r2_key": raw_r2_key, "filename": safe_orig_name})
+
+    raw_archives.clear()
     raw_items.clear()
 
     # ── 3. 計算內容特徵雜湊（Content-addressed deterministic ID） ────────────────
@@ -507,6 +552,7 @@ async def slice_estimate(
         profile_id=profile.profile_id,
         printer_id=resolved_printer_id,
         filament_slot=filament_slot,
+        source_models=source_models,
     )
 
 

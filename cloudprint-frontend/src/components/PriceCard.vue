@@ -90,6 +90,7 @@ function handleCheckout() {
       build_volume: props.printerMeta?.buildVolume || props.result?.build_volume || null,
       layer_height: props.printerMeta?.layerHeight ?? props.result?.layer_height ?? null,
       infill_density: props.printerMeta?.infillDensity || props.result?.infill_density || '',
+      source_models: Array.isArray(props.result?.source_models) ? props.result.source_models : [],
     }
     const serialized = JSON.stringify(payload)
     sessionStorage.setItem('cloudprint_estimate', serialized)

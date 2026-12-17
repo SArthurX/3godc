@@ -21,6 +21,7 @@ const identity = ref('')
 
 const loading = ref(false)
 const actionBusyId = ref('')
+const downloadingModelId = ref('')
 const bannerMessage = ref('')
 const bannerIsError = ref(false)
 
@@ -521,6 +522,53 @@ async function downloadOrderArtifact3mf(order) {
     showBanner(`已開始下載 ${order.external_order_id || oid}.3mf`)
   } finally {
     actionBusyId.value = ''
+  }
+}
+
+async function downloadSourceModel(order) {
+  const oid = order.id || order.orderId
+  if (!oid || downloadingModelId.value) return
+  downloadingModelId.value = oid
+  try {
+    const resp = await fetch(`/api/v1/admin/orders/${encodeURIComponent(oid)}/source-model`, {
+      method: 'GET',
+      headers: buildHeaders(),
+    })
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}))
+      showBanner(errData.detail || `下載原始圖檔失敗 (HTTP ${resp.status})`, true)
+      return
+    }
+    const disp = resp.headers.get('Content-Disposition') || ''
+    let filename = `${oid}_model.stl`
+    const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disp)
+    const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(disp)
+    const plainMatch = /filename\s*=\s*([^;\s]+)/i.exec(disp)
+    if (utf8Match?.[1]) {
+      try {
+        filename = decodeURIComponent(utf8Match[1].trim())
+      } catch (_) {
+        filename = utf8Match[1].trim()
+      }
+    } else if (quotedMatch?.[1]) {
+      filename = quotedMatch[1].trim()
+    } else if (plainMatch?.[1]) {
+      filename = plainMatch[1].trim()
+    }
+    const blob = await resp.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    showBanner(`已開始下載原始圖檔 ${filename}`)
+  } catch (err) {
+    showBanner(`下載原始圖檔失敗：${err?.message || '網路異常'}`, true)
+  } finally {
+    downloadingModelId.value = ''
   }
 }
 
@@ -1508,6 +1556,17 @@ onUnmounted(() => {
                 class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs cursor-pointer disabled:opacity-50"
               >
                 ▶ 開印此筆
+              </button>
+
+              <button
+                v-if="o.has_source_models || (o.source_models && o.source_models.length) || o.gcode_filename || o.source_3mf_filename"
+                type="button"
+                @click="downloadSourceModel(o)"
+                :disabled="actionBusyId === (o.id || o.orderId) || downloadingModelId === (o.id || o.orderId)"
+                class="px-3 py-1.5 rounded border border-clay bg-cream text-charcoal hover:border-terracotta text-xs cursor-pointer disabled:opacity-50"
+                title="下載顧客上傳的原始模型圖檔"
+              >
+                {{ downloadingModelId === (o.id || o.orderId) ? '下載中…' : '📥 原始圖檔' }}
               </button>
 
               <button

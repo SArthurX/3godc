@@ -194,6 +194,30 @@ class ValidateCouponRequest(BaseModel):
     code: str = Field(..., max_length=32, description="欲驗證的優惠碼")
 
 
+_SOURCE_MODEL_KEY_RE = re.compile(r"^[0-9a-f]{16}\.(stl|3mf)$")
+
+
+def _sanitize_source_models(raw: Any) -> list[dict[str, str]]:
+    """驗證並正規化原始模型清單（最多 20 件，防止路徑穿越與非法 key）。"""
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in raw[:20]:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "").strip().lower()
+        if not _SOURCE_MODEL_KEY_RE.fullmatch(key):
+            continue
+        raw_name = str(item.get("filename") or key).replace("\\", "/")
+        safe_name = Path(raw_name).name[:128] or key
+        cleaned.append({
+            "key": key,
+            "r2_key": f"models/{key}",
+            "filename": safe_name,
+        })
+    return cleaned
+
+
 class UnifiedCheckoutRequest(BaseModel):
     gcode_filename: str = Field(
         ...,
@@ -213,6 +237,7 @@ class UnifiedCheckoutRequest(BaseModel):
     profile_id: str | None = Field(default=None, max_length=64)
     filament_slot: int | None = Field(default=None, ge=0, le=15)
     ams_slot: int | None = Field(default=None, ge=0, le=15)
+    source_models: list[dict] | None = Field(default=None, description="已保存的原始上傳模型清單")
 
 
 @router.get("/config", summary="查詢當前啟用的金流與物流設定")
@@ -420,6 +445,8 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         if not slot_display_name and resolved_slot_meta:
             slot_display_name = str(resolved_slot_meta.get("filament_type") or "")
 
+    clean_source_models = _sanitize_source_models(req.source_models)
+
     order_record = {
         "id": order_id,
         "orderId": order_id,
@@ -436,6 +463,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         "profile_id": active_profile_id,
         "config_hash": active_config_hash,
         "printer_id": resolved_pid,
+        **({"source_models": clean_source_models} if clean_source_models else {}),
         **(
             {
                 "filament_slot": resolved_slot,

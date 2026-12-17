@@ -8,12 +8,16 @@ CloudPrint Backend — 管理後台 API (/api/v1/admin/*)
 
 import asyncio
 from datetime import datetime, timezone
+import io
 import json
 import logging
 from pathlib import Path
+import re
+from urllib.parse import quote
+import zipfile
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
 
@@ -71,6 +75,60 @@ from app.services.slicing.profiles import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+SOURCE_MODELS_DIR = Path("./data/source_models")
+_SOURCE_MODEL_KEY_RE = re.compile(r"^[0-9a-f]{16}\.(stl|3mf)$")
+_MAX_SOURCE_MODEL_BYTES = 100 * 1024 * 1024
+
+
+def _build_attachment_disposition(filename: str) -> str:
+    """建立符合 RFC 5987 與傳統 ASCII 備援的 Content-Disposition attachment 標頭。"""
+    clean = Path(str(filename or "model.stl").replace("\\", "/")).name
+    clean = re.sub(r'[\r\n"\\]+', "_", clean).strip() or "model.stl"
+    ascii_fallback = re.sub(r"[^\x20-\x7e]+", "_", clean).strip("_. ")
+    if not ascii_fallback or not re.search(r"[A-Za-z0-9]", ascii_fallback):
+        ext = Path(clean).suffix or ".bin"
+        ascii_fallback = f"model{ext}"
+    encoded = quote(clean, safe="")
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
+
+
+def _read_bounded_file(path: Path, max_bytes: int = _MAX_SOURCE_MODEL_BYTES) -> bytes | None:
+    if not path.is_file():
+        return None
+    size = path.stat().st_size
+    if size <= 0 or size > max_bytes:
+        return None
+    return path.read_bytes()
+
+
+async def _fetch_r2_source_model_bytes(key: str) -> bytes | None:
+    public_domain = (settings.r2_public_domain or "").strip().rstrip("/")
+    if not public_domain or not _SOURCE_MODEL_KEY_RE.fullmatch(key):
+        return None
+    url = f"{public_domain}/models/{key}"
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            async with client.stream("GET", url) as resp:
+                if resp.status_code != 200:
+                    return None
+                cl_header = resp.headers.get("content-length")
+                if cl_header and cl_header.isdigit() and int(cl_header) > _MAX_SOURCE_MODEL_BYTES:
+                    logger.warning(f"⚠️ R2 原始模型超過 100MB 上限，已跳過: {key}")
+                    return None
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in resp.aiter_bytes():
+                    total += len(chunk)
+                    if total > _MAX_SOURCE_MODEL_BYTES:
+                        logger.warning(f"⚠️ R2 原始模型串流超過 100MB 上限，已中止: {key}")
+                        return None
+                    chunks.append(chunk)
+                data = b"".join(chunks)
+                return data if data else None
+    except Exception as e:
+        logger.warning(f"⚠️ 自 R2 下載原始模型失敗 ({key}): {e}")
+        return None
 
 
 class AdminOrderActionRequest(BaseModel):
@@ -262,6 +320,12 @@ def _enrich_admin_order(order: dict) -> dict:
             "artifact_format": "3mf" if order.get("source_3mf_filename") else "gcode",
             "max_colors": 1,
         }
+    gcode_stem = Path(str(order.get("gcode_filename") or "")).stem
+    enriched["has_source_models"] = bool(
+        order.get("source_models")
+        or order.get("source_3mf_filename")
+        or (gcode_stem and (settings.upload_path / f"{gcode_stem}.stl").is_file())
+    )
     return enriched
 
 
@@ -568,6 +632,113 @@ async def admin_download_order_artifact_3mf(
         path=target_path,
         filename=safe_dl_name,
         media_type="model/3mf",
+    )
+
+
+@router.get("/orders/{order_id}/source-model", summary="管理員下載訂單原始上傳模型（單檔直下或批次 ZIP）")
+async def admin_download_order_source_model(
+    order_id: str,
+    identity: str = Depends(require_admin),
+):
+    order = order_store.get(order_id)
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到訂單: {order_id}")
+
+    safe_order_id = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(order_id).name).strip("_") or "order"
+    collected: list[tuple[str, bytes]] = []
+
+    raw_entries = order.get("source_models")
+    if isinstance(raw_entries, list) and raw_entries:
+        src_root = SOURCE_MODELS_DIR.resolve()
+        upload_root = settings.upload_path.resolve()
+        for entry in raw_entries[:20]:
+            if not isinstance(entry, dict):
+                continue
+            key = str(entry.get("key") or "").strip().lower()
+            if not _SOURCE_MODEL_KEY_RE.fullmatch(key):
+                continue
+            orig_name = Path(str(entry.get("filename") or key).replace("\\", "/")).name[:128] or key
+
+            raw_bytes: bytes | None = None
+            src_candidate = (SOURCE_MODELS_DIR / key).resolve()
+            if src_root in src_candidate.parents:
+                raw_bytes = _read_bounded_file(src_candidate)
+
+            if raw_bytes is None:
+                upload_candidate = (settings.upload_path / key).resolve()
+                if upload_root in upload_candidate.parents:
+                    raw_bytes = _read_bounded_file(upload_candidate)
+
+            if raw_bytes is None:
+                raw_bytes = await _fetch_r2_source_model_bytes(key)
+
+            if raw_bytes:
+                collected.append((orig_name, raw_bytes))
+
+    # 舊訂單備援路徑：1) FULFILLMENT_DIR/{order_id}.3mf  2) uploads/{job_id}.stl 或 uploads/{job_id}_*.stl
+    if not collected:
+        fulfillment_root = FULFILLMENT_DIR.resolve()
+        fulfillment_candidate = (FULFILLMENT_DIR / f"{Path(order_id).name}.3mf").resolve()
+        if fulfillment_root in fulfillment_candidate.parents:
+            raw_3mf = _read_bounded_file(fulfillment_candidate)
+            if raw_3mf:
+                collected.append((fulfillment_candidate.name, raw_3mf))
+
+    if not collected:
+        raw_ref = str(order.get("gcode_filename") or order.get("filename") or "").strip()
+        job_id = Path(raw_ref).stem
+        if job_id and re.fullmatch(r"[A-Za-z0-9_-]+", job_id):
+            upload_root = settings.upload_path.resolve()
+            single_stl = (settings.upload_path / f"{job_id}.stl").resolve()
+            if upload_root in single_stl.parents:
+                raw_stl = _read_bounded_file(single_stl)
+                if raw_stl:
+                    collected.append((single_stl.name, raw_stl))
+
+            if not collected and settings.upload_path.is_dir():
+                for part_path in sorted(settings.upload_path.glob(f"{job_id}_*.stl")):
+                    resolved_part = part_path.resolve()
+                    if upload_root in resolved_part.parents:
+                        part_bytes = _read_bounded_file(resolved_part)
+                        if part_bytes:
+                            collected.append((resolved_part.name, part_bytes))
+
+    if not collected:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="找不到此訂單的原始模型檔案（舊訂單或檔案已過期清理）",
+        )
+
+    logger.info(f"⬇️ 管理員 ({identity}) 下載訂單原始模型: {order_id} (共 {len(collected)} 件)")
+    if len(collected) == 1:
+        orig_name, raw_bytes = collected[0]
+        safe_orig_name = Path(orig_name.replace("\\", "/")).name[:128] or "model.stl"
+        return Response(
+            content=raw_bytes,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": _build_attachment_disposition(f"{safe_order_id}_{safe_orig_name}")},
+        )
+
+    buf = io.BytesIO()
+    seen_names: set[str] = set()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx, (orig_name, raw_bytes) in enumerate(collected, start=1):
+            base_name = Path(orig_name.replace("\\", "/")).name[:128] or f"model_{idx}.stl"
+            arcname = base_name
+            if arcname in seen_names:
+                stem = Path(base_name).stem
+                suffix = Path(base_name).suffix
+                n = 2
+                while f"{stem}_{n}{suffix}" in seen_names:
+                    n += 1
+                arcname = f"{stem}_{n}{suffix}"
+            seen_names.add(arcname)
+            zf.writestr(arcname, raw_bytes)
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{safe_order_id}_models.zip"'},
     )
 
 

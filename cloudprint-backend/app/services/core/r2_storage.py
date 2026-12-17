@@ -198,3 +198,39 @@ async def upload_timelapse_mp4(local_path: Path, order_id: str) -> tuple[str, st
     public_url = f"{settings.r2_public_domain.strip().rstrip('/')}/{object_key}"
     logger.info(f"☁️ 已上傳高畫質縮時影片至 R2: {object_key} ({file_size / 1024 / 1024:.2f} MB)")
     return public_url, object_key
+
+
+async def upload_source_model_bytes(
+    raw_bytes: bytes,
+    object_key: str,
+    *,
+    content_type: str = "application/octet-stream",
+) -> bool:
+    """將原始模型位元組 (.stl / .3mf) 上傳至 Cloudflare R2 指定物件路徑。"""
+    clean_key = (object_key or "").strip().lstrip("/")
+    if not is_r2_upload_configured() or not raw_bytes or not clean_key:
+        return False
+
+    try:
+        payload_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+        request_url, headers = build_sigv4_put_headers(
+            endpoint_url=_resolve_r2_endpoint(),
+            bucket=settings.r2_bucket_name.strip(),
+            object_key=clean_key,
+            access_key_id=settings.r2_access_key_id.strip(),
+            secret_access_key=settings.r2_secret_access_key.strip(),
+            payload_sha256=payload_sha256,
+            content_type=content_type,
+        )
+        headers["Content-Length"] = str(len(raw_bytes))
+
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.put(request_url, headers=headers, content=raw_bytes)
+        if 200 <= resp.status_code < 300:
+            logger.info(f"☁️ 已備份原始模型至 R2: {clean_key} ({len(raw_bytes) / 1024:.1f} KB)")
+            return True
+        logger.warning(f"⚠️ R2 上傳原始模型失敗 ({clean_key}, HTTP {resp.status_code}): {resp.text[:200]}")
+        return False
+    except Exception as e:
+        logger.warning(f"⚠️ R2 上傳原始模型異常 ({clean_key}): {e}")
+        return False
