@@ -50,15 +50,21 @@ const imgEl = ref(null)
 const isFullscreen = ref(false)
 const isPseudoFullscreen = ref(false)
 const isLandscapeRotated = ref(false)
+const ticketFlipVertical = ref(null)
+const ticketMirrorHorizontal = ref(null)
 
-const effectiveFlipVertical = computed(() =>
-  typeof props.flipVertical === 'boolean' ? props.flipVertical : cameraConfig.flipVertical
-)
-const effectiveMirrorHorizontal = computed(() =>
-  typeof props.mirrorHorizontal === 'boolean' ? props.mirrorHorizontal : cameraConfig.mirrorHorizontal
-)
+const effectiveFlipVertical = computed(() => {
+  if (typeof props.flipVertical === 'boolean') return props.flipVertical
+  if (typeof ticketFlipVertical.value === 'boolean') return ticketFlipVertical.value
+  return cameraConfig.flipVertical
+})
+const effectiveMirrorHorizontal = computed(() => {
+  if (typeof props.mirrorHorizontal === 'boolean') return props.mirrorHorizontal
+  if (typeof ticketMirrorHorizontal.value === 'boolean') return ticketMirrorHorizontal.value
+  return cameraConfig.mirrorHorizontal
+})
 const effectiveMachineLabel = computed(
-  () => props.machineLabel || slicerConfig.machineName || '雲端 3D 列印機台'
+  () => props.machineLabel || (props.adminMode ? slicerConfig.machineName : '') || '雲端 3D 列印機台'
 )
 const videoTransformClass = computed(() => [
   streamStatus.value === 'live' ? 'opacity-100' : 'opacity-0',
@@ -182,6 +188,10 @@ async function connectWebSocket() {
     }
     const ticketData = await ticketResp.json()
     ticket = ticketData.ticket || ''
+    ticketFlipVertical.value =
+      typeof ticketData.camera_flip_vertical === 'boolean' ? ticketData.camera_flip_vertical : null
+    ticketMirrorHorizontal.value =
+      typeof ticketData.camera_mirror_horizontal === 'boolean' ? ticketData.camera_mirror_horizontal : null
   } catch (_) {
     streamStatus.value = 'offline'
     statusMessage.value = '無法連線至視訊服務，正在自動重連…'

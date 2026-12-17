@@ -23,6 +23,7 @@ import logging
 from fastapi import APIRouter, Header, HTTPException, Query, Response, WebSocket, status
 from fastapi.responses import StreamingResponse
 
+from app.services.core.runtime_config import runtime_config
 from app.services.printer.camera_auth import (
     CAMERA_TICKET_TTL_SEC,
     consume_camera_ticket_details,
@@ -140,6 +141,15 @@ async def stream_telemetry(
 # ── 攝影機票券、快照與 WebSocket 串流 ──────────────────
 
 
+def _resolve_camera_orientation(printer_id: str | None) -> tuple[bool, bool]:
+    """回傳指定機台之鏡頭上下翻轉／水平鏡像設定；查無指定機台時回退至全站預設值。"""
+    driver = printer_registry.get(printer_id)
+    if driver is not None:
+        return bool(driver.config.camera_flip_vertical), bool(driver.config.camera_mirror_horizontal)
+    site = runtime_config.get_site()
+    return bool(site.get("camera_flip_vertical", True)), bool(site.get("camera_mirror_horizontal", False))
+
+
 @router.post(
     "/camera/ticket",
     summary="換取攝影機 WebSocket 一次性連線票券 (60 秒有效)",
@@ -163,10 +173,13 @@ async def create_camera_ticket(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="目前無權限觀看機台攝影機畫面。",
         )
+    flip_v, mirror_h = _resolve_camera_orientation(resolved_pid)
     return {
         "ticket": issue_camera_ticket(resolved_pid, order_id=resolved_order_id),
         "printer_id": resolved_pid,
         "expires_in": int(CAMERA_TICKET_TTL_SEC),
+        "camera_flip_vertical": flip_v,
+        "camera_mirror_horizontal": mirror_h,
     }
 
 

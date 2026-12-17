@@ -1305,10 +1305,19 @@ async def admin_camera_ticket(
 ):
     driver = printer_registry.get(printer_id)
     resolved_pid = driver.printer_id if driver else printer_id
+    if driver is not None:
+        flip_v = bool(driver.config.camera_flip_vertical)
+        mirror_h = bool(driver.config.camera_mirror_horizontal)
+    else:
+        site = runtime_config.get_site()
+        flip_v = bool(site.get("camera_flip_vertical", True))
+        mirror_h = bool(site.get("camera_mirror_horizontal", False))
     return {
         "ticket": issue_camera_ticket(resolved_pid),
         "printer_id": resolved_pid,
         "expires_in": int(CAMERA_TICKET_TTL_SEC),
+        "camera_flip_vertical": flip_v,
+        "camera_mirror_horizontal": mirror_h,
         "identity": identity,
     }
 

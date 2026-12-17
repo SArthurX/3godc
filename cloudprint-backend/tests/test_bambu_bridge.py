@@ -1212,6 +1212,8 @@ class TestMaterialFirstAutoDispatch(unittest.TestCase):
                     "host": "https://bambu.example.com",
                     "material_label": "霧面黑 PLA",
                     "profile_ids": ["small_black"],
+                    "camera_flip_vertical": False,
+                    "camera_mirror_horizontal": True,
                 },
                 is_create=True,
             )
@@ -1337,6 +1339,40 @@ class TestMaterialFirstAutoDispatch(unittest.TestCase):
                 )
                 self.assertEqual(r_bad.status_code, 400, r_bad.text)
                 self.assertEqual(r_bad.json()["detail"]["error"], "MATERIAL_NOT_AVAILABLE")
+
+                # 7. 攝影機票券端點（顧客端與管理端）皆回傳該機台獨立的影像翻轉／鏡像設定
+                from app.api.v1 import printer as printer_router_mod
+
+                with mock.patch.object(
+                    printer_router_mod,
+                    "resolve_camera_access_with_order",
+                    new=mock.AsyncMock(return_value=(True, "printer_small", "CP-BUSY-1")),
+                ):
+                    t_cust = client.post(
+                        "/api/v1/printer/camera/ticket",
+                        headers={"X-Order-Token": "tok-small", "X-CloudPrint-Client": "1"},
+                    )
+                self.assertEqual(t_cust.status_code, 200, t_cust.text)
+                t_cust_body = t_cust.json()
+                self.assertEqual(t_cust_body["printer_id"], "printer_small")
+                self.assertFalse(t_cust_body["camera_flip_vertical"])
+                self.assertTrue(t_cust_body["camera_mirror_horizontal"])
+
+                with mock.patch.object(settings, "admin_token", "test-admin-secret"):
+                    t_adm_big = client.post(
+                        "/api/v1/admin/printer/camera/ticket?printer_id=printer_big",
+                        headers={"Authorization": "Bearer test-admin-secret"},
+                    )
+                    t_adm_small = client.post(
+                        "/api/v1/admin/printer/camera/ticket?printer_id=printer_small",
+                        headers={"Authorization": "Bearer test-admin-secret"},
+                    )
+                self.assertEqual(t_adm_big.status_code, 200, t_adm_big.text)
+                self.assertTrue(t_adm_big.json()["camera_flip_vertical"])
+                self.assertFalse(t_adm_big.json()["camera_mirror_horizontal"])
+                self.assertEqual(t_adm_small.status_code, 200, t_adm_small.text)
+                self.assertFalse(t_adm_small.json()["camera_flip_vertical"])
+                self.assertTrue(t_adm_small.json()["camera_mirror_horizontal"])
 
 
 if __name__ == "__main__":
