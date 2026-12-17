@@ -303,13 +303,15 @@ class BambuBridgePrinterDriver(PrinterDriver):
         opts = self._config.driver_options or {}
         use_ams = _parse_bool_option(opts.get("use_ams"), default=self._config.max_colors > 1)
         ams_slot = _parse_ams_slot(order.get("ams_slot"), default=_parse_ams_slot(opts.get("ams_slot"), default=0))
-        bed_leveling = _parse_bool_option(opts.get("bed_leveling"), default=True)
+        bed_leveling = _parse_bool_option(opts.get("bed_leveling"), default=False)
+        flow_cali = _parse_bool_option(opts.get("flow_cali"), default=False)
         timelapse = bool(self._config.timelapse_enabled and settings.timelapse_enabled)
         subtask_name = str(order.get("gcode_filename") or artifact_path.name)
 
         form_data: dict[str, str] = {
             "use_ams": str(use_ams).lower(),
             "bed_leveling": str(bed_leveling).lower(),
+            "flow_cali": str(flow_cali).lower(),
             "timelapse": str(timelapse).lower(),
             "subtask_name": subtask_name,
         }

@@ -72,6 +72,8 @@ const form = reactive({
   bambu_access_code: '',
   bambu_use_ams: true,
   bambu_ams_slot: 0,
+  bambu_bed_leveling: false,
+  bambu_flow_cali: false,
   slot_labels: {},
   slot_hidden: {},
   clear_driver_secret: false,
@@ -114,6 +116,8 @@ function resetFormForCreate(preset = 'moonraker') {
     bambu_access_code: '',
     bambu_use_ams: isBambuBridge,
     bambu_ams_slot: 0,
+    bambu_bed_leveling: false,
+    bambu_flow_cali: false,
     slot_labels: {},
     slot_hidden: {},
     clear_driver_secret: false,
@@ -168,6 +172,8 @@ function openEdit(printer) {
         ? ['1', 'true', 'yes', 'on'].includes(String(opts.use_ams).toLowerCase())
         : Number(printer.max_colors || 1) > 1,
     bambu_ams_slot: Math.max(0, Math.min(15, Number.parseInt(String(opts.ams_slot ?? '0'), 10) || 0)),
+    bambu_bed_leveling: ['1', 'true', 'yes', 'on'].includes(String(opts.bed_leveling || '').toLowerCase()),
+    bambu_flow_cali: ['1', 'true', 'yes', 'on'].includes(String(opts.flow_cali || '').toLowerCase()),
     slot_labels: slotLabels,
     slot_hidden: slotHidden,
     clear_driver_secret: false,
@@ -250,6 +256,8 @@ function buildPayload() {
     if (form.bambu_access_code.trim()) driverOptions.access_code = form.bambu_access_code.trim()
     driverOptions.use_ams = form.bambu_use_ams ? 'true' : 'false'
     driverOptions.ams_slot = String(Math.max(0, Math.min(15, Number(form.bambu_ams_slot) || 0)))
+    driverOptions.bed_leveling = form.bambu_bed_leveling ? 'true' : 'false'
+    driverOptions.flow_cali = form.bambu_flow_cali ? 'true' : 'false'
     for (const [idx, val] of Object.entries(form.slot_labels || {})) {
       const clean = String(val || '').trim()
       if (clean) driverOptions[`slot_label_${idx}`] = clean
@@ -790,6 +798,18 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
                 </label>
               </div>
             </div>
+          </div>
+
+          <!-- 開印前自動校準選項（預設均關閉以縮短起印時間，換板或換新線材時可手動勾選） -->
+          <div class="pt-2 border-t border-sage/25 flex flex-wrap gap-x-5 gap-y-2">
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input v-model="form.bambu_bed_leveling" type="checkbox" class="accent-terracotta w-4 h-4" />
+              <span class="text-charcoal">開印前自動熱床調平 (Bed Leveling)</span>
+            </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input v-model="form.bambu_flow_cali" type="checkbox" class="accent-terracotta w-4 h-4" />
+              <span class="text-charcoal">開印前動態流量校準 (Flow Calibration)</span>
+            </label>
           </div>
 
           <p class="text-[11px] text-warm-gray">

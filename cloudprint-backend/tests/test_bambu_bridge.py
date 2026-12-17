@@ -496,8 +496,55 @@ class TestBambuBridgePrinterDriver(unittest.TestCase):
         self.assertIn('name="use_ams"\r\n\r\ntrue', body0)
         self.assertIn('name="ams_slot"\r\n\r\n2', body0)
         self.assertIn('name="ams_mapping"\r\n\r\n[2]', body0)
+        self.assertIn('name="bed_leveling"\r\n\r\nfalse', body0)
+        self.assertIn('name="flow_cali"\r\n\r\nfalse', body0)
         self.assertIn('name="ams_slot"\r\n\r\n3', body1)
         self.assertIn('name="ams_mapping"\r\n\r\n[3]', body1)
+
+        # 驗證於 driver_options 明確開啟 bed_leveling 與 flow_cali 時會傳遞 true
+        captured_cali_bodies: list[bytes] = []
+
+        def cali_handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST" and request.url.path == "/print":
+                captured_cali_bodies.append(request.content)
+                return httpx.Response(200, json={"success": True})
+            return httpx.Response(404)
+
+        async def _run_cali() -> None:
+            cfg = self._make_config(
+                driver_options={
+                    "bambu_ip": "192.168.0.100",
+                    "bambu_serial": "0300CA5B2000084",
+                    "access_code": "12345678",
+                    "bed_leveling": "true",
+                    "flow_cali": "true",
+                }
+            )
+            drv = BambuBridgePrinterDriver(cfg)
+            drv._client = httpx.AsyncClient(
+                base_url=drv.base_url,
+                headers=drv.effective_headers,
+                transport=httpx.MockTransport(cali_handler),
+            )
+            drv._client_signature = (drv.base_url, drv._timeout, tuple(sorted(drv.effective_headers.items())))
+            try:
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    gcode_file = Path(tmpdir) / "cali.gcode"
+                    gcode_file.write_text("G28\n", encoding="utf-8")
+                    self.assertTrue(
+                        await drv.dispatch_artifact(
+                            gcode_file,
+                            order={"id": "CP-CALI-1", "gcode_filename": "cali.gcode"},
+                        )
+                    )
+            finally:
+                await drv.close()
+
+        asyncio.run(_run_cali())
+        self.assertEqual(len(captured_cali_bodies), 1)
+        cali_body = captured_cali_bodies[0].decode("utf-8", errors="ignore")
+        self.assertIn('name="bed_leveling"\r\n\r\ntrue', cali_body)
+        self.assertIn('name="flow_cali"\r\n\r\ntrue', cali_body)
 
 
 class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):

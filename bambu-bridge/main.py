@@ -322,7 +322,8 @@ async def upload_and_start_print(
     use_ams: bool = Form(False),
     ams_slot: int | None = Form(None),
     ams_mapping: str | None = Form(None),
-    bed_leveling: bool = Form(True),
+    bed_leveling: bool = Form(False),
+    flow_cali: bool = Form(False),
     timelapse: bool = Form(True),
     subtask_name: str | None = Form(None),
     target: BambuTarget = Depends(resolve_bambu_target),
@@ -391,6 +392,7 @@ async def upload_and_start_print(
         use_ams=use_ams,
         ams_mapping=parsed_ams_mapping,
         bed_leveling=bed_leveling,
+        flow_cali=flow_cali,
         timelapse=timelapse,
         md5=file_md5,
     )
@@ -406,6 +408,8 @@ async def upload_and_start_print(
         "subtask_name": eff_subtask,
         "use_ams": use_ams,
         "ams_mapping": parsed_ams_mapping if use_ams else None,
+        "bed_leveling": bed_leveling,
+        "flow_cali": flow_cali,
         "size_bytes": upload_size,
         "md5": file_md5,
     }
