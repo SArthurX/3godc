@@ -9,13 +9,15 @@
 
 ### 1.1 完整流程
 
-1. **前端單檔／多檔同盤上傳与 3D 預覽舞台**：
+1. **前端單檔／多檔同盤上傳、材質優先選取與 3D 預覽舞台**：
    * 支援一次選取或拖放多個 `.stl` 與 `.3mf` 檔案（`.3mf` 由後端純粹萃取幾何 Binary STL），並可在「同盤模型清單」中繼續追加模型或調整單件列印份數（`×1` ~ `×20`，同盤總數上限 20 件），`StlPreview.vue` 會在本地 Three.js 虛擬熱床上自動以網格排列預覽所有模型。
+   * **材質／顏色優先選取與即時機台閒置摘要 (`MaterialSelector.vue`)**：前台隱藏列印機品牌與型號（避免單一機台因品牌偏見爆單），由後端 `GET /api/v1/site-config` 聚合回傳去重後的 `materials`（含最大可印尺寸與色票）及 `fleet_status`（啟用台數、閒置台數、排隊單數）。首頁 Hero 與工作台 3D 預覽下方皆以精簡單列色票搭配「材質」彈出小方格供客戶選色，右側「報價明細 (`PriceCard`)」永遠固定於第一順位。
    * **3D 預覽舞台浮動控制**：
      * **右上角「模型擺放」下拉選單**（取代原看底面按鈕）：可隨時切換「原始設計」、「面積最大擺放」、「演算法最佳 (`--orient`)」，旁附「重置視角」按鈕；當使用者完成**第一次切片**時，右上角選單下方會自動彈出一次性引導提示：**「擺放不佳嗎？嘗試其他擺放方式」**（透過 `useOnceHint` 持久化記錄於 `localStorage`，關閉後不再重複跳出）。
      * **右下角「模型縮放 (`SCALE`)」浮動卡片**：整合 10%~200% 縮放拉桿與 `原始` / `最大可印` 快速按鈕（不再佔用預覽框下方的獨立方格）。
-2. **防抖排程與本機快取請求**：
-   * 使用者調整縮放、切換擺放、調整**結構強度（`standard` 日常擺飾／`durable` 加強耐用 3 層牆 25%／`strong` 高強度 4 層牆 40%）**或增減同盤模型份數時，若命中前端記憶體快取 (`estimateCache`) 則 **0ms 立即套用**；未命中則重置預覽並防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（單件傳 `file`、多件傳 `files`，連同 `scale`、`orientation` 與 `strength`）。
+2. **防抖排程、自動派工選機與本機快取請求**：
+   * 使用者切換材質／顏色、調整縮放、切換擺放、調整**結構強度（`standard` 日常擺飾／`durable` 加強耐用 3 層牆 25%／`strong` 高強度 4 層牆 40%）**或增減同盤模型份數時，若命中前端記憶體快取 (`estimateCache`) 則 **0ms 立即套用**；未命中則重置預覽並防抖 600ms 後向 `/api/v1/slice-estimate` 發送 `FormData`（附帶 `material_key`、`scale`、`orientation` 與 `strength`）。
+   * **依尺寸與負載自動選機 (`app/services/printer/selector.py`)**：後端先解析縮放後模型真實外框尺寸，從提供該 `material_key` 的啟用機台中過濾出熱床裝得下的候選機台，依 **「閒置優先 → 排隊最少 → 體積貼合優先（保留大熱床給大件）」** 自動決定目標 `printer_id`、`profile_id` 與 `filament_slot` 並切片回傳（單一候選機台之材質仍由 Cloudflare Worker 邊緣直連快取 0ms 回應；多機台共用同材質則自動回落主後端即時調度）。
 3. **Cloudflare Worker 邊緣處理與轉發 (`worker/slice.js`)**：
    * `worker.js` 先驗證 `Content-Length`（邊緣切片上限 25MB，其餘請求依後台 `max_upload_size_mb` 設定）並以 D1 記錄單 IP 速率配額；同時於邊緣透過 `worker/seo.js` 提供 `/robots.txt`、`/sitemap.xml`、`/llms.txt`、`/llms-full.txt` 與 HTMLRewriter JSON-LD / AI 爬蟲語意化補強。
    * 逐一計算各模型檔案 SHA-256 前 16 碼 `partHash`（多件時排序後組合雜湊，確保同盤模型不論上傳順序皆產出相同 `contentHash` 與 `jobId`），並向後端 `/api/v1/site-config` 同步最新 `activeProfileId`、`configHash` 與動態計價公式（含每克材料費與每分鐘工時費）；命中 D1/R2 快取時套用最新費率 0ms 直接回應，未命中則轉發至雲端 Orca 微服務 (`REMOTE_SLICER_URL`) 或主後端 (`TUNNEL_BACKEND_URL`)。
