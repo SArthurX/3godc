@@ -222,11 +222,13 @@ function handleStoreSelected(store) {
 // ── 送出狀態 ──────────────────────────────────────────
 const isSubmitting = ref(false)
 const submitError = ref('')
+const createdOrderUrl = ref('')
 const lastFormData = ref(null)
 
 async function handleFormSubmit(formData) {
   isSubmitting.value = true
   submitError.value = ''
+  createdOrderUrl.value = ''
   lastFormData.value = formData
 
   const weight = pricingData.value?.model_weight_g ? `${pricingData.value.model_weight_g} g` : '50 g'
@@ -294,6 +296,7 @@ async function handleFormSubmit(formData) {
     const finalOrderId = printResult?.order_id || `CP${Date.now()}`
     const accessToken = printResult?.access_token || null
     const trackingUrl = printResult?.tracking_url || `/order/${finalOrderId}${accessToken ? '#token=' + accessToken : ''}`
+    createdOrderUrl.value = trackingUrl
     const isExternalPayment = printResult?.action === 'form_post' && printResult?.checkout_url
 
     const serverMatCost = printResult?.pricing?.material_cost ?? materialCost.value
@@ -310,8 +313,7 @@ async function handleFormSubmit(formData) {
     const infillLabel = infillVal ? `${infillVal} 幾何填充` : '—'
     const bv = pricingData.value?.build_volume || selectedPrinterMeta.value?.buildVolume || slicerConfig.buildVolume
     const buildVolumeLabel = bv && bv.x && bv.y && bv.z ? ` (${bv.x}×${bv.y}×${bv.z}mm)` : ''
-    const machineLabel = displayPrinterName.value || slicerConfig.machineName
-    const printerModelLabel = machineLabel ? `${machineLabel}${buildVolumeLabel}` : '—'
+    const printerModelLabel = `雲端自動派工${buildVolumeLabel}`
 
     const orderData = {
       orderId: finalOrderId,
@@ -704,14 +706,24 @@ onMounted(() => {
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                 </svg>
                 <div class="text-xs text-charcoal leading-relaxed">
-                  <p class="font-medium text-rose mb-0.5">無法建立訂單：</p>
+                  <p class="font-medium text-rose mb-0.5">
+                    {{ createdOrderUrl ? '訂單已建立，跳轉異常：' : '無法建立訂單：' }}
+                  </p>
                   <p>{{ submitError }}</p>
                 </div>
               </div>
 
               <!-- 操作按鈕組 -->
               <div class="flex flex-wrap items-center gap-2.5 pt-2 border-t border-rose/20 text-xs">
+                <router-link
+                  v-if="createdOrderUrl"
+                  :to="createdOrderUrl"
+                  class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors cursor-pointer"
+                >
+                  前往訂單頁面（確認狀態／付款）
+                </router-link>
                 <button
+                  v-else
                   type="button"
                   @click="handleFormSubmit(lastFormData)"
                   class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors cursor-pointer"
