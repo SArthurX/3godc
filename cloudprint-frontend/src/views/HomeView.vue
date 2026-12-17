@@ -147,14 +147,21 @@ const selectedPrinterId = ref('')
 const selectedFilamentSlot = ref(null)
 
 watch(
-  () => availablePrinters.map((p) => `${p.id}:${p.isDefault ? '1' : '0'}`).join('|'),
+  () =>
+    availablePrinters
+      .map((p) => `${p.id}:${p.isDefault ? '1' : '0'}:${p.enabled !== false ? '1' : '0'}`)
+      .join('|'),
   () => {
     if (availablePrinters.length === 0) {
       selectedPrinterId.value = ''
       return
     }
-    if (!selectedPrinterId.value || !availablePrinters.some((p) => p.id === selectedPrinterId.value)) {
-      const def = availablePrinters.find((p) => p.isDefault) || availablePrinters[0]
+    const current = availablePrinters.find((p) => p.id === selectedPrinterId.value)
+    if (!current || current.enabled === false) {
+      const def =
+        availablePrinters.find((p) => p.enabled !== false && p.isDefault) ||
+        availablePrinters.find((p) => p.enabled !== false) ||
+        null
       selectedPrinterId.value = def?.id || ''
     }
   },
@@ -162,15 +169,40 @@ watch(
 )
 
 const hasMultiplePrinters = computed(() => availablePrinters.length > 1)
+const hasAnyEnabledPrinter = computed(() =>
+  availablePrinters.length === 0
+    ? slicerConfig.configured
+    : availablePrinters.some((p) => p.enabled !== false)
+)
 const isPrinterConfigured = computed(() => availablePrinters.length > 0 || slicerConfig.configured)
 
 const activePrinterSpec = computed(() => {
   if (availablePrinters.length > 0) {
-    return (
-      availablePrinters.find((p) => p.id === selectedPrinterId.value) ||
-      availablePrinters.find((p) => p.isDefault) ||
-      availablePrinters[0]
-    )
+    const enabledMatch =
+      availablePrinters.find((p) => p.id === selectedPrinterId.value && p.enabled !== false) ||
+      availablePrinters.find((p) => p.enabled !== false && p.isDefault) ||
+      availablePrinters.find((p) => p.enabled !== false)
+    if (enabledMatch) return enabledMatch
+    return {
+      id: '',
+      name: '',
+      driver: '',
+      enabled: false,
+      isDefault: false,
+      profileId: '',
+      configHash: '',
+      materialLabel: '',
+      filamentType: '',
+      filamentName: '',
+      filamentColor: '',
+      filamentSlots: [],
+      layerHeight: slicerConfig.layerHeight,
+      infillDensity: slicerConfig.infillDensity || '',
+      nozzleDiameter: slicerConfig.nozzleDiameter,
+      nozzleTarget: slicerConfig.nozzleTarget,
+      bedTarget: slicerConfig.bedTarget,
+      buildVolume: slicerConfig.buildVolume || null,
+    }
   }
   return {
     id: '',
@@ -368,9 +400,10 @@ function onScaleInput() {
 
 function selectPrinter(printerId) {
   if (!printerId || selectedPrinterId.value === printerId) return
+  const target = availablePrinters.find((p) => p.id === printerId)
+  if (!target || target.enabled === false) return
   selectedPrinterId.value = printerId
-  const nextPrinter = availablePrinters.find((p) => p.id === printerId)
-  const nextSlots = Array.isArray(nextPrinter?.filamentSlots) ? nextPrinter.filamentSlots : []
+  const nextSlots = Array.isArray(target?.filamentSlots) ? target.filamentSlots : []
   selectedFilamentSlot.value = nextSlots.length > 1 ? nextSlots[0].slot : null
   if (expandedFiles.value.length === 0) return
   if (scaledOversize.value) {
@@ -630,19 +663,28 @@ function onReset() {
                 :key="printer.id"
                 type="button"
                 role="radio"
-                :aria-checked="activePrinterSpec.id === printer.id"
+                :disabled="printer.enabled === false"
+                :aria-checked="printer.enabled !== false && activePrinterSpec?.id === printer.id"
                 @click="selectPrinter(printer.id)"
-                class="rounded-lg border px-3 py-2.5 text-left transition-all duration-200 cursor-pointer"
+                class="rounded-lg border px-3 py-2.5 text-left transition-all duration-200"
                 :class="
-                  activePrinterSpec.id === printer.id
-                    ? 'border-terracotta bg-terracotta/10 text-charcoal shadow-2xs'
-                    : 'border-clay/80 bg-linen/75 text-warm-gray hover:border-stone hover:text-charcoal'
+                  printer.enabled === false
+                    ? 'opacity-50 grayscale cursor-not-allowed bg-clay/20 border-clay/60 text-warm-gray'
+                    : activePrinterSpec?.id === printer.id
+                      ? 'border-terracotta bg-terracotta/10 text-charcoal shadow-2xs cursor-pointer'
+                      : 'border-clay/80 bg-linen/75 text-warm-gray hover:border-stone hover:text-charcoal cursor-pointer'
                 "
               >
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-xs font-medium text-charcoal truncate">{{ printer.name }}</span>
                   <span
-                    v-if="activePrinterSpec.id === printer.id"
+                    v-if="printer.enabled === false"
+                    class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-amber-500/15 border border-amber-600/30 text-amber-900 shrink-0"
+                  >
+                    維護中 · 暫停接單
+                  </span>
+                  <span
+                    v-else-if="activePrinterSpec?.id === printer.id"
                     class="w-1.5 h-1.5 rounded-full bg-terracotta shrink-0"
                   ></span>
                 </div>
@@ -758,6 +800,16 @@ function onReset() {
                 <span>{{ formatSlotDisplayLabel(slotItem) }}</span>
               </button>
             </div>
+          </div>
+
+          <!-- 全機台維護中提示橫幅 -->
+          <div
+            v-if="!hasAnyEnabledPrinter && availablePrinters.length > 0"
+            class="mt-4 max-w-md mx-auto lg:mx-0 rounded-lg border border-amber-600/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2 text-left"
+            role="status"
+          >
+            <span class="w-2 h-2 rounded-full bg-amber-600 shrink-0"></span>
+            <span>所有機台目前暫停接單維護中，請稍後再試</span>
           </div>
         </div>
 
@@ -1132,6 +1184,16 @@ function onReset() {
         <div class="lg:col-span-2 animate-fade-in" style="animation-delay: 150ms">
           <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-4">報價試算</p>
 
+          <!-- 全機台維護中提示橫幅 -->
+          <div
+            v-if="!hasAnyEnabledPrinter && availablePrinters.length > 0"
+            class="mb-4 rounded-lg border border-amber-600/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2"
+            role="status"
+          >
+            <span class="w-2 h-2 rounded-full bg-amber-600 shrink-0"></span>
+            <span>所有機台目前暫停接單維護中，請稍後再試</span>
+          </div>
+
           <!-- 機台與材質選擇（多機台時可即時切換重切；單機台顯示目前線材） -->
           <div v-if="hasMultiplePrinters" class="mb-4 rounded-lg border border-clay bg-cream/80 p-3.5">
             <div class="flex items-center justify-between gap-2 mb-2">
@@ -1153,16 +1215,27 @@ function onReset() {
                 :key="printer.id"
                 type="button"
                 role="radio"
-                :aria-checked="activePrinterSpec.id === printer.id"
+                :disabled="printer.enabled === false"
+                :aria-checked="printer.enabled !== false && activePrinterSpec?.id === printer.id"
                 @click="selectPrinter(printer.id)"
-                class="rounded-md border px-2.5 py-2 text-left transition-all duration-200 cursor-pointer"
+                class="rounded-md border px-2.5 py-2 text-left transition-all duration-200"
                 :class="
-                  activePrinterSpec.id === printer.id
-                    ? 'border-terracotta bg-terracotta/10 text-charcoal shadow-2xs'
-                    : 'border-clay/80 bg-linen/50 text-warm-gray hover:border-stone hover:text-charcoal'
+                  printer.enabled === false
+                    ? 'opacity-50 grayscale cursor-not-allowed bg-clay/20 border-clay/60 text-warm-gray'
+                    : activePrinterSpec?.id === printer.id
+                      ? 'border-terracotta bg-terracotta/10 text-charcoal shadow-2xs cursor-pointer'
+                      : 'border-clay/80 bg-linen/50 text-warm-gray hover:border-stone hover:text-charcoal cursor-pointer'
                 "
               >
-                <span class="block text-xs font-medium leading-tight text-charcoal truncate">{{ printer.name }}</span>
+                <span class="flex items-center justify-between gap-1.5">
+                  <span class="text-xs font-medium leading-tight text-charcoal truncate">{{ printer.name }}</span>
+                  <span
+                    v-if="printer.enabled === false"
+                    class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-amber-500/15 border border-amber-600/30 text-amber-900 shrink-0"
+                  >
+                    維護中 · 暫停接單
+                  </span>
+                </span>
                 <span class="mt-1 flex items-center gap-1.5 text-[11px] leading-tight text-charcoal/85">
                   <template v-if="printer.filamentSlots && printer.filamentSlots.length > 1">
                     <span class="inline-flex items-center -space-x-1 shrink-0">

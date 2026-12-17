@@ -111,6 +111,7 @@ function normalizePublicPrinter(raw) {
   if (!raw || typeof raw !== 'object') return null
   const id = String(raw.id || '').trim()
   if (!id) return null
+  const enabled = raw.enabled !== false
   const isDefault = Boolean(raw.isDefault ?? raw.is_default)
   const profileId = String(raw.profileId ?? raw.profile_id ?? '').trim()
   const configHash = String(raw.configHash ?? raw.config_hash ?? '').trim()
@@ -133,6 +134,7 @@ function normalizePublicPrinter(raw) {
     id,
     name: String(raw.name || id).trim(),
     driver: String(raw.driver || '').trim(),
+    enabled,
     isDefault,
     profileId,
     configHash,

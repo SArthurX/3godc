@@ -404,7 +404,8 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
             profiles_dir = tmp / "profiles"
             gcodes_dir = tmp / "gcodes"
             uploads_dir = tmp / "uploads"
-            for d in (profiles_dir, gcodes_dir, uploads_dir):
+            source_models_dir = tmp / "source_models"
+            for d in (profiles_dir, gcodes_dir, uploads_dir, source_models_dir):
                 d.mkdir(parents=True, exist_ok=True)
 
             rc_store = RuntimeConfigStore(file_path=rc_file)
@@ -512,6 +513,8 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
                     mock.patch.object(settings, "mock_slicer", True),
                     mock.patch.object(settings, "gcode_dir", str(gcodes_dir)),
                     mock.patch.object(settings, "upload_dir", str(uploads_dir)),
+                    mock.patch.object(slice_router_mod, "SOURCE_MODELS_DIR", source_models_dir),
+                    mock.patch.object(admin_router_mod, "SOURCE_MODELS_DIR", source_models_dir),
                 ):
                     stack.enter_context(cm)
 
@@ -526,8 +529,9 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
                 self.assertEqual(body["slicer"]["material_display_name"], "霧面質感 PLA（商店預設）")
                 self.assertIn("printers", body)
                 printers_pub = body["printers"]
-                # 僅回傳啟用中的 2 台，不含 disabled_unit
-                self.assertEqual([p["id"] for p in printers_pub], ["ender3_ke", "bambu_a1m"])
+                # 回傳全部機台並附帶 enabled 狀態，不洩漏敏感連線資訊
+                self.assertEqual([p["id"] for p in printers_pub], ["ender3_ke", "bambu_a1m", "disabled_unit"])
+                self.assertEqual([p["enabled"] for p in printers_pub], [True, True, False])
 
                 bambu_pub = next(p for p in printers_pub if p["id"] == "bambu_a1m")
                 self.assertEqual(bambu_pub["driver"], "bambu_bridge")
@@ -695,7 +699,8 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
             profiles_dir = tmp / "profiles"
             gcodes_dir = tmp / "gcodes"
             uploads_dir = tmp / "uploads"
-            for d in (profiles_dir, gcodes_dir, uploads_dir):
+            source_models_dir = tmp / "source_models"
+            for d in (profiles_dir, gcodes_dir, uploads_dir, source_models_dir):
                 d.mkdir(parents=True, exist_ok=True)
 
             (profiles_dir / "a1m_4slot.3mf").write_bytes(multi_3mf)
@@ -730,6 +735,8 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
                 stack.enter_context(mock.patch.object(settings, "custom_profiles_dir", str(profiles_dir)))
                 stack.enter_context(mock.patch.object(settings, "upload_dir", str(uploads_dir)))
                 stack.enter_context(mock.patch.object(settings, "gcode_dir", str(gcodes_dir)))
+                stack.enter_context(mock.patch.object(slice_router_mod, "SOURCE_MODELS_DIR", source_models_dir))
+                stack.enter_context(mock.patch.object(admin_router_mod, "SOURCE_MODELS_DIR", source_models_dir))
                 stack.enter_context(mock.patch.object(settings, "mock_slicer", True))
                 stack.enter_context(mock.patch.object(settings, "remote_slicer_url", ""))
                 stack.enter_context(mock.patch.object(settings, "r2_public_domain", ""))
@@ -818,7 +825,7 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
 
 
 class TestSourceModelArchiveAndAdminDownload(unittest.TestCase):
-    """驗證原始上傳模型存檔、結帳落盤與管理員單檔/ZIP 下載。"""
+    """驗證原始上傳模型存檔、結帳落盤、停用機台攔截與管理員單檔/ZIP 下載。"""
 
     def test_slice_checkout_and_admin_source_model_download(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -849,6 +856,16 @@ class TestSourceModelArchiveAndAdminDownload(unittest.TestCase):
                     "host": "http://192.168.0.156:7125",
                     "enabled": True,
                     "is_default": True,
+                    "profile_ids": ["ke_pla"],
+                },
+                is_create=True,
+            )
+            rc_store.upsert_printer(
+                {
+                    "id": "disabled_unit",
+                    "name": "維修中機台",
+                    "driver": "manual",
+                    "enabled": False,
                     "profile_ids": ["ke_pla"],
                 },
                 is_create=True,
@@ -919,7 +936,20 @@ class TestSourceModelArchiveAndAdminDownload(unittest.TestCase):
                 self.assertTrue(archived_a.is_file())
                 self.assertEqual(archived_a.read_bytes(), stl_a)
 
-                # (b) /commerce/checkout 寫入 source_models（含過濾惡意欄位）
+                # (b) /commerce/checkout 拒絕停用列印機並寫入 source_models（含過濾惡意欄位）
+                r_disabled_co = client.post(
+                    "/api/v1/commerce/checkout",
+                    headers=web_headers,
+                    json={
+                        "gcode_filename": d_single["gcode_filename"],
+                        "customer_name": "停用測試",
+                        "customer_phone": "0912345678",
+                        "shipping_store_id": "123456",
+                        "printer_id": "disabled_unit",
+                    },
+                )
+                self.assertEqual(r_disabled_co.status_code, 400, r_disabled_co.text)
+
                 r_co = client.post(
                     "/api/v1/commerce/checkout",
                     headers=web_headers,

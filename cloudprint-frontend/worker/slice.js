@@ -252,12 +252,14 @@ export async function handleSliceEstimate(request, env, ctx) {
 
     if (requestedPrinterId) {
       const matched = cachedPrinters.find((p) => p && p.id === requestedPrinterId)
-      if (!matched) {
+      if (!matched || matched.enabled === false) {
         fallbackToBackend = true
       } else {
         effectiveProfileId = requestedProfileId || matched.profile_id || runtimeCtx.profileId || ''
         if (requestedProfileId && matched.profile_id && requestedProfileId !== matched.profile_id) {
-          const byProfile = cachedPrinters.find((p) => p && p.profile_id === requestedProfileId)
+          const byProfile = cachedPrinters.find(
+            (p) => p && p.enabled !== false && p.profile_id === requestedProfileId
+          )
           configHash =
             byProfile?.config_hash ||
             (requestedProfileId === runtimeCtx.profileId ? runtimeCtx.configHash : null)
@@ -268,7 +270,7 @@ export async function handleSliceEstimate(request, env, ctx) {
         }
       }
     } else if (requestedProfileId) {
-      const matched = cachedPrinters.find((p) => p && p.profile_id === requestedProfileId)
+      const matched = cachedPrinters.find((p) => p && p.enabled !== false && p.profile_id === requestedProfileId)
       if (matched) {
         resolvedPrinterId = matched.id || ''
         configHash = matched.config_hash || null
@@ -278,7 +280,9 @@ export async function handleSliceEstimate(request, env, ctx) {
         configHash = null
       }
     } else {
-      const defaultPrinter = cachedPrinters.find((p) => p && p.is_default)
+      const defaultPrinter =
+        cachedPrinters.find((p) => p && p.enabled !== false && p.is_default) ||
+        cachedPrinters.find((p) => p && p.enabled !== false)
       if (defaultPrinter?.id) {
         resolvedPrinterId = defaultPrinter.id
       }

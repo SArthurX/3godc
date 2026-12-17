@@ -316,30 +316,47 @@ function handleSubmit() {
   }
 }
 
+function buildQuickUpdatePayload(printer, overrides = {}) {
+  return {
+    id: printer.id,
+    name: printer.name,
+    driver: printer.driver,
+    material_label: printer.material_label || '',
+    enabled: printer.enabled !== false,
+    is_default: Boolean(printer.is_default),
+    artifact_format: printer.artifact_format,
+    max_colors: printer.max_colors,
+    profile_ids: printer.profile_ids || [],
+    tags: printer.tags || [],
+    host: printer.host || '',
+    timeout_sec: printer.timeout_sec || 10,
+    webcam_stream_url: printer.webcam_stream_url || '',
+    webcam_snapshot_url: printer.webcam_snapshot_url || '',
+    camera_flip_vertical: printer.camera_flip_vertical !== false,
+    camera_mirror_horizontal: Boolean(printer.camera_mirror_horizontal),
+    timelapse_enabled: printer.timelapse_enabled !== false,
+    use_global_auth: printer.use_global_auth !== false,
+    driver_options: printer.driver_options || {},
+    ...overrides,
+  }
+}
+
 function quickSetDefault(printer) {
   emit('update', {
     printerId: printer.id,
-    payload: {
-      id: printer.id,
-      name: printer.name,
-      driver: printer.driver,
-      material_label: printer.material_label || '',
+    payload: buildQuickUpdatePayload(printer, {
       enabled: true,
       is_default: true,
-      artifact_format: printer.artifact_format,
-      max_colors: printer.max_colors,
-      profile_ids: printer.profile_ids || [],
-      tags: printer.tags || [],
-      host: printer.host || '',
-      timeout_sec: printer.timeout_sec || 10,
-      webcam_stream_url: printer.webcam_stream_url || '',
-      webcam_snapshot_url: printer.webcam_snapshot_url || '',
-      camera_flip_vertical: printer.camera_flip_vertical !== false,
-      camera_mirror_horizontal: Boolean(printer.camera_mirror_horizontal),
-      timelapse_enabled: printer.timelapse_enabled !== false,
-      use_global_auth: printer.use_global_auth !== false,
-      driver_options: printer.driver_options || {},
-    },
+    }),
+  })
+}
+
+function quickToggleEnabled(printer) {
+  emit('update', {
+    printerId: printer.id,
+    payload: buildQuickUpdatePayload(printer, {
+      enabled: !(printer.enabled !== false),
+    }),
   })
 }
 
@@ -395,31 +412,13 @@ const boundProfileSlots = computed(() => {
 function quickSelectAmsSlot(printer, slot, useAms = true) {
   emit('update', {
     printerId: printer.id,
-    payload: {
-      id: printer.id,
-      name: printer.name,
-      driver: printer.driver,
-      material_label: printer.material_label || '',
-      enabled: printer.enabled !== false,
-      is_default: Boolean(printer.is_default),
-      artifact_format: printer.artifact_format,
-      max_colors: printer.max_colors,
-      profile_ids: printer.profile_ids || [],
-      tags: printer.tags || [],
-      host: printer.host || '',
-      timeout_sec: printer.timeout_sec || 10,
-      webcam_stream_url: printer.webcam_stream_url || '',
-      webcam_snapshot_url: printer.webcam_snapshot_url || '',
-      camera_flip_vertical: printer.camera_flip_vertical !== false,
-      camera_mirror_horizontal: Boolean(printer.camera_mirror_horizontal),
-      timelapse_enabled: printer.timelapse_enabled !== false,
-      use_global_auth: printer.use_global_auth !== false,
+    payload: buildQuickUpdatePayload(printer, {
       driver_options: {
         ...(printer.driver_options || {}),
         use_ams: useAms ? 'true' : 'false',
         ams_slot: String(Math.max(0, Math.min(15, Number(slot) || 0))),
       },
-    },
+    }),
   })
 }
 
@@ -1053,6 +1052,39 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
                 <span>· 待印佇列 <strong class="text-charcoal">{{ p.queue_count ?? 0 }}</strong> 筆</span>
               </div>
             </div>
+
+            <!-- 一鍵切換前台開放 / 關閉開關 -->
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="p.enabled !== false"
+              :disabled="saving || Boolean(p.printing_order_id)"
+              @click="quickToggleEnabled(p)"
+              :title="
+                p.printing_order_id
+                  ? `機台正在列印 ${p.printing_order_id}，無法切換開放狀態`
+                  : p.enabled !== false
+                    ? '點擊關閉機台（前台將灰化不可選）'
+                    : '點擊開放機台至前台接單'
+              "
+              class="inline-flex items-center gap-2 px-2.5 py-1 rounded-full border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+              :class="
+                p.enabled !== false
+                  ? 'border-sage/50 bg-sage/15 text-sage hover:bg-sage/25'
+                  : 'border-clay bg-stone/15 text-warm-gray hover:text-charcoal'
+              "
+            >
+              <span
+                class="relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors"
+                :class="p.enabled !== false ? 'bg-sage' : 'bg-stone/50'"
+              >
+                <span
+                  class="inline-block h-3 w-3 transform rounded-full bg-cream shadow-2xs transition-transform"
+                  :class="p.enabled !== false ? 'translate-x-3.5' : 'translate-x-0.5'"
+                ></span>
+              </span>
+              <span>{{ p.enabled !== false ? '前台開放中' : '已關閉（前台灰化）' }}</span>
+            </button>
           </div>
 
           <!-- 即時遙測或能力資訊 -->

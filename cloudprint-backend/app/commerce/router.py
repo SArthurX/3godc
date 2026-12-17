@@ -383,6 +383,11 @@ async def create_checkout(req: UnifiedCheckoutRequest):
     req_printer_id = (req.printer_id or "").strip().lower()
     if req_printer_id:
         cand_drv = printer_registry.get(req_printer_id)
+        if cand_drv and not cand_drv.config.enabled:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"列印機「{cand_drv.name}」目前已停用，無法建立訂單。",
+            )
         if cand_drv and cand_drv.config.enabled:
             preferred_driver = cand_drv
 

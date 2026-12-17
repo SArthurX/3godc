@@ -75,9 +75,10 @@ async def get_public_site_config():
     except SlicerProfileError:
         pass
 
-    enabled_printers = printer_registry.list_printers()
+    all_printers = printer_registry.list_printers(include_disabled=True)
+    enabled_printers = [d for d in all_printers if d.config.enabled]
     public_printers: list[dict] = []
-    for drv in enabled_printers:
+    for drv in all_printers:
         resolved_prof = None
         for cand_pid in drv.config.profile_ids:
             try:
@@ -128,6 +129,7 @@ async def get_public_site_config():
             "id": drv.printer_id,
             "name": drv.name,
             "driver": drv.driver_type,
+            "enabled": bool(drv.config.enabled),
             "is_default": drv.config.is_default,
             "profile_id": resolved_prof.profile_id if resolved_prof else None,
             "config_hash": resolved_prof.config_hash if resolved_prof else None,
