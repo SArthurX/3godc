@@ -1,11 +1,12 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import OrderTimeline from '../components/OrderTimeline.vue'
 import PrinterStatus from '../components/PrinterStatus.vue'
 import LiveStream from '../components/LiveStream.vue'
 import OrderModelThumb from '../components/OrderModelThumb.vue'
 import OrderGcodeModal from '../components/OrderGcodeModal.vue'
+import StoreSelector from '../components/StoreSelector.vue'
 import { usePrinterTelemetry } from '../composables/usePrinterTelemetry.js'
 import { loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
 import { rememberOrderToken, submitGatewayPostForm } from '../utils/paymentForm.js'
@@ -32,6 +33,276 @@ const gcodeModalOpen = ref(false)
 let copyTimeout = null
 let orderStreamController = null
 let pendingPollTimer = null
+
+const activeOrderId = computed(() => orderData.value?.id || orderData.value?.orderId || route.params.id || '')
+
+// ── 收件資訊更正表單 ──────────────────────────────────
+const shippingEditOpen = ref(false)
+const shippingSaving = ref(false)
+const shippingEditError = ref('')
+const shippingEditSuccess = ref('')
+const shippingForm = reactive({
+  customer_name: '',
+  customer_phone: '',
+  shipping_store_name: '',
+  shipping_store_id: '',
+  shipping_store_address: '',
+  combine_notes: '',
+})
+
+const canEditShipping = computed(() => {
+  return (
+    hasOrderData.value &&
+    orderStatus.value !== 'shipped' &&
+    orderStatus.value !== 'cancelled' &&
+    Boolean(orderToken.value || verifiedPhone.value)
+  )
+})
+
+const shippingSelectorValue = computed(() => {
+  if (!shippingForm.shipping_store_id) return null
+  return {
+    storeId: shippingForm.shipping_store_id,
+    storeName: shippingForm.shipping_store_name,
+    storeAddress: shippingForm.shipping_store_address,
+  }
+})
+
+function populateShippingFormFromOrder() {
+  const o = orderData.value || {}
+  const s = o.shipping || {}
+  const rawStoreId = String(s.storeId || s.store_id || o.store?.storeId || '').trim()
+  let rawStoreName = String(o.store?.storeName || s.storeName || s.store_name || '').trim()
+  if (rawStoreId && rawStoreName.endsWith(`(店號 ${rawStoreId})`)) {
+    rawStoreName = rawStoreName.replace(`(店號 ${rawStoreId})`, '').trim()
+  }
+  const rawPhone = String(o.customer?.phone || o.customer_phone || '').trim()
+  shippingForm.customer_name = String(o.customer?.name || o.customer_name || '').trim()
+  shippingForm.customer_phone = rawPhone.includes('*') && verifiedPhone.value ? verifiedPhone.value : rawPhone
+  shippingForm.shipping_store_name = rawStoreName
+  shippingForm.shipping_store_id = rawStoreId
+  shippingForm.shipping_store_address = String(
+    s.storeAddress || s.store_address || o.store?.storeAddress || ''
+  ).trim()
+  shippingForm.combine_notes = String(
+    s.combineNotes || s.combine_notes || o.combine_notes || ''
+  ).trim()
+}
+
+function toggleShippingEdit() {
+  shippingEditError.value = ''
+  shippingEditSuccess.value = ''
+  if (!shippingEditOpen.value) {
+    populateShippingFormFromOrder()
+    shippingEditOpen.value = true
+  } else {
+    shippingEditOpen.value = false
+  }
+}
+
+function onShippingStoreSelected(store) {
+  if (!store) return
+  shippingForm.shipping_store_id = String(store.storeId || '').trim()
+  shippingForm.shipping_store_name = String(store.storeName || '').trim()
+  shippingForm.shipping_store_address = String(store.storeAddress || store.address || '').trim()
+}
+
+async function submitShippingUpdate() {
+  shippingEditError.value = ''
+  shippingEditSuccess.value = ''
+  const oid = activeOrderId.value
+  if (!oid || oid === 'search') return
+
+  const trimmedName = shippingForm.customer_name.trim()
+  const trimmedPhone = shippingForm.customer_phone.trim()
+  const isMaskedPhone = trimmedPhone.includes('*')
+
+  if (!trimmedName) {
+    shippingEditError.value = '請填寫取件人姓名。'
+    return
+  }
+  if (!trimmedPhone) {
+    shippingEditError.value = '請填寫聯絡手機號碼。'
+    return
+  }
+  if (!shippingForm.shipping_store_id.trim() || !shippingForm.shipping_store_name.trim()) {
+    shippingEditError.value = '請選擇或填寫 7-ELEVEN 取件門市名稱與店號。'
+    return
+  }
+
+  shippingSaving.value = true
+  try {
+    const resp = await fetch(`/api/v1/orders/${encodeURIComponent(oid)}/shipping`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CloudPrint-Client': '1',
+        ...(orderToken.value ? { 'X-Order-Token': orderToken.value } : {}),
+      },
+      body: JSON.stringify({
+        token: orderToken.value || undefined,
+        phone: verifiedPhone.value || undefined,
+        customer_name: trimmedName,
+        customer_phone: isMaskedPhone ? undefined : trimmedPhone,
+        shipping_store_name: shippingForm.shipping_store_name.trim(),
+        shipping_store_id: shippingForm.shipping_store_id.trim(),
+        shipping_store_address: shippingForm.shipping_store_address.trim(),
+        combine_notes: shippingForm.combine_notes.trim(),
+      }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      const detailText = Array.isArray(data.detail)
+        ? data.detail[0]?.msg || ''
+        : data.detail
+      shippingEditError.value = detailText || '更新收件資訊失敗，請確認輸入內容後再試。'
+      return
+    }
+
+    if (data?.order && typeof data.order === 'object') {
+      const existingItem = orderData.value?.item
+      orderData.value = existingItem && !data.order.item ? { ...data.order, item: existingItem } : data.order
+    } else if (orderData.value) {
+      const prev = orderData.value
+      orderData.value = {
+        ...prev,
+        shipping_updated_at: new Date().toISOString(),
+        customer: {
+          ...(prev.customer || {}),
+          name: trimmedName,
+          ...(isMaskedPhone ? {} : { phone: trimmedPhone }),
+        },
+        shipping: {
+          ...(prev.shipping || {}),
+          storeName: shippingForm.shipping_store_name.trim(),
+          storeId: shippingForm.shipping_store_id.trim(),
+          storeAddress: shippingForm.shipping_store_address.trim(),
+          combineNotes: shippingForm.combine_notes.trim() || null,
+        },
+      }
+    }
+
+    sessionStorage.setItem(`order_${oid}`, JSON.stringify(orderData.value))
+    shippingEditOpen.value = false
+    shippingEditSuccess.value = '收件與取件門市資訊已更新！'
+  } catch (_) {
+    shippingEditError.value = '無法連線至伺服器，請稍後再試。'
+  } finally {
+    shippingSaving.value = false
+  }
+}
+
+// ── 完工評價與回饋 ────────────────────────────────────
+const FEEDBACK_TAGS = ['列印精緻', '包裝用心', '尺寸準確', '支撐好拆', '成品有瑕疵需協助']
+const feedbackRating = ref(5)
+const feedbackTags = ref([])
+const feedbackComment = ref('')
+const feedbackEditing = ref(false)
+const feedbackSubmitting = ref(false)
+const feedbackError = ref('')
+const feedbackSuccess = ref(false)
+
+const existingFeedback = computed(() => {
+  const fb = orderData.value?.feedback
+  return fb && typeof fb === 'object' && fb.rating ? fb : null
+})
+
+function syncFeedbackFromOrder(fb) {
+  if (!fb || typeof fb !== 'object') return
+  const r = Number(fb.rating)
+  if (Number.isFinite(r) && r >= 1 && r <= 5) {
+    feedbackRating.value = r
+  }
+  feedbackTags.value = Array.isArray(fb.tags) ? [...fb.tags] : []
+  feedbackComment.value = String(fb.comment || '')
+}
+
+watch(
+  () => orderData.value?.feedback,
+  (fb) => {
+    if (fb && !feedbackEditing.value) {
+      syncFeedbackFromOrder(fb)
+    }
+  },
+  { immediate: true, deep: true }
+)
+
+function toggleFeedbackTag(tag) {
+  const idx = feedbackTags.value.indexOf(tag)
+  if (idx >= 0) {
+    feedbackTags.value.splice(idx, 1)
+  } else {
+    feedbackTags.value.push(tag)
+  }
+}
+
+function startEditFeedback() {
+  feedbackError.value = ''
+  feedbackSuccess.value = false
+  if (existingFeedback.value) {
+    syncFeedbackFromOrder(existingFeedback.value)
+  }
+  feedbackEditing.value = true
+}
+
+function cancelEditFeedback() {
+  feedbackError.value = ''
+  if (existingFeedback.value) {
+    syncFeedbackFromOrder(existingFeedback.value)
+  }
+  feedbackEditing.value = false
+}
+
+async function submitFeedback() {
+  feedbackError.value = ''
+  feedbackSuccess.value = false
+  const oid = activeOrderId.value
+  if (!oid || oid === 'search') return
+
+  feedbackSubmitting.value = true
+  try {
+    const resp = await fetch(`/api/v1/orders/${encodeURIComponent(oid)}/feedback`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CloudPrint-Client': '1',
+        ...(orderToken.value ? { 'X-Order-Token': orderToken.value } : {}),
+      },
+      body: JSON.stringify({
+        token: orderToken.value || undefined,
+        phone: verifiedPhone.value || undefined,
+        rating: feedbackRating.value,
+        tags: feedbackTags.value,
+        comment: feedbackComment.value.trim(),
+      }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      feedbackError.value = data.detail || '回饋送出失敗，請稍後再試。'
+      return
+    }
+
+    const savedFeedback = data?.feedback || {
+      rating: feedbackRating.value,
+      tags: [...feedbackTags.value],
+      comment: feedbackComment.value.trim(),
+      updated_at: new Date().toISOString(),
+    }
+    if (data?.order && typeof data.order === 'object') {
+      const existingItem = orderData.value?.item
+      orderData.value = existingItem && !data.order.item ? { ...data.order, item: existingItem } : data.order
+    } else if (orderData.value) {
+      orderData.value = { ...orderData.value, feedback: savedFeedback }
+    }
+    sessionStorage.setItem(`order_${oid}`, JSON.stringify(orderData.value))
+    feedbackEditing.value = false
+    feedbackSuccess.value = true
+  } catch (_) {
+    feedbackError.value = '無法連線至伺服器，請稍後再試。'
+  } finally {
+    feedbackSubmitting.value = false
+  }
+}
 
 // ── 真實遙測（SSE）──────────────────────────────────
 const { telemetry, connected, start: startTelemetry, stop: stopTelemetry } = usePrinterTelemetry()
@@ -618,7 +889,13 @@ function handleVisibilityChange() {
 // Lifecycle
 onMounted(async () => {
   loadSiteConfig()
+  const hasReturnedCvsStore =
+    typeof window !== 'undefined' && (window.location.hash || '').startsWith('#cvs_store=')
   await checkOrderSource()
+  if (hasReturnedCvsStore && canEditShipping.value) {
+    populateShippingFormFromOrder()
+    shippingEditOpen.value = true
+  }
   syncTelemetryConnection()
   syncPendingPolling()
   startOrderStream() // 開始訂單狀態變更 SSE 推播
@@ -653,7 +930,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="max-w-6xl mx-auto px-6 py-10 md:py-16">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10 md:py-16">
     <!-- ═══════════════════════════════════════════════ -->
     <!-- Case 1: Search Form (When no order in sessionStorage) -->
     <!-- ═══════════════════════════════════════════════ -->
@@ -661,7 +938,7 @@ onUnmounted(() => {
       v-if="!hasOrderData"
       class="min-h-[65vh] flex flex-col items-center justify-center animate-fade-in"
     >
-      <div class="w-full max-w-lg bg-linen border border-clay rounded-lg p-8 sm:p-12 text-center shadow-xs">
+      <div class="w-full max-w-lg bg-linen border border-clay rounded-lg p-6 sm:p-12 text-center shadow-xs">
         <!-- Artisan seal/search icon -->
         <div class="w-12 h-12 mx-auto mb-5 rounded-full border border-clay flex items-center justify-center bg-cream text-terracotta">
           <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
@@ -747,17 +1024,17 @@ onUnmounted(() => {
 
       <!-- Top: Order Header -->
       <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-2">
-        <div>
-          <div class="flex items-center gap-3 mb-2">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2 sm:gap-3 mb-2">
             <span class="text-xs tracking-[0.2em] uppercase text-warm-gray">Order Tracking</span>
             <template v-if="!isPreConfirmed">
               <span class="text-clay">·</span>
-              <span class="text-xs text-light-gray tracking-wider">{{ displayFilename }}</span>
+              <span class="text-xs text-light-gray tracking-wider break-all">{{ displayFilename }}</span>
             </template>
           </div>
-          <!-- Order Number with font-heading text-3xl -->
-          <div class="flex flex-wrap items-baseline gap-3">
-            <h1 class="font-heading text-3xl md:text-4xl text-charcoal font-medium tracking-tight">
+          <!-- Order Number with font-heading -->
+          <div class="flex flex-wrap items-baseline gap-2.5 sm:gap-3">
+            <h1 class="font-heading text-2xl sm:text-3xl md:text-4xl text-charcoal font-medium tracking-tight break-all">
               {{ orderData?.id || route.params.id }}
             </h1>
             <!-- Copy ID button -->
@@ -788,7 +1065,7 @@ onUnmounted(() => {
       <!-- ═══════════════════════════════════════════════ -->
       <div
         v-if="isPreConfirmed"
-        class="mt-10 mb-8 max-w-xl mx-auto bg-linen border border-clay rounded-lg p-8 sm:p-12 text-center shadow-xs animate-fade-in"
+        class="mt-8 sm:mt-10 mb-8 max-w-xl mx-auto bg-linen border border-clay rounded-lg p-5 sm:p-12 text-center shadow-xs animate-fade-in"
       >
         <template v-if="isAwaitingPayment">
           <div class="w-11 h-11 mx-auto mb-6 border-2 border-clay border-t-terracotta rounded-full animate-spin"></div>
@@ -811,9 +1088,9 @@ onUnmounted(() => {
           <!-- ATM 虛擬帳號 / 超商代碼專屬繳費資訊卡 -->
           <div
             v-if="paymentInfo"
-            class="mb-6 rounded-lg border border-terracotta/40 bg-cream p-5 text-left space-y-2.5 text-xs shadow-2xs"
+            class="mb-6 rounded-lg border border-terracotta/40 bg-cream p-4 sm:p-5 text-left space-y-2.5 text-xs shadow-2xs"
           >
-            <div class="flex items-center justify-between border-b border-clay/60 pb-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-clay/60 pb-2">
               <span class="text-[11px] tracking-[0.14em] uppercase text-terracotta font-medium">
                 {{ paymentInfo.v_account ? 'ATM 虛擬帳號轉帳資訊' : '超商代碼繳費資訊' }}
               </span>
@@ -822,15 +1099,15 @@ onUnmounted(() => {
               </span>
             </div>
 
-            <div v-if="paymentInfo.bank_code" class="flex items-center justify-between gap-2">
+            <div v-if="paymentInfo.bank_code" class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-warm-gray">銀行代碼</span>
               <span class="font-mono text-sm font-semibold text-charcoal">{{ paymentInfo.bank_code }}</span>
             </div>
 
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-warm-gray">{{ paymentInfo.v_account ? '專屬轉帳帳號' : '超商繳費代碼' }}</span>
-              <div class="flex items-center gap-2">
-                <span class="font-mono text-sm sm:text-base font-semibold text-charcoal tracking-wider select-all">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <span class="font-mono text-sm sm:text-base font-semibold text-charcoal tracking-wider select-all break-all">
                   {{ paymentInfo.v_account || paymentInfo.payment_no }}
                 </span>
                 <button
@@ -940,7 +1217,7 @@ onUnmounted(() => {
               <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">機台監控視角 · 縮時回放</span>
             </div>
             <div class="bg-linen border border-clay rounded-lg overflow-hidden shadow-xs">
-              <div class="px-5 py-3.5 border-b border-clay/60 flex items-center justify-between gap-3">
+              <div class="px-4 sm:px-5 py-3.5 border-b border-clay/60 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <span class="text-[10px] tracking-[0.2em] uppercase text-terracotta block">TIMELAPSE VIDEO</span>
                   <h3 class="font-heading text-base text-charcoal font-medium">專屬列印縮時影片</h3>
@@ -1002,7 +1279,7 @@ onUnmounted(() => {
             v-if="orderStatus === 'shipped'"
             class="mt-4 p-4 rounded-lg border border-sage/45 bg-cream space-y-2.5 text-xs shadow-2xs"
           >
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-[11px] tracking-[0.14em] uppercase text-sage font-medium">
                 📦 已出貨 · 7-ELEVEN 物流配送中
               </span>
@@ -1015,10 +1292,10 @@ onUnmounted(() => {
                 7-ELEVEN 查件 ↗
               </a>
             </div>
-            <div v-if="displayTrackingNumber" class="flex items-center justify-between gap-2 pt-1 border-t border-clay/50">
+            <div v-if="displayTrackingNumber" class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-clay/50">
               <span class="text-warm-gray">交貨便單號</span>
-              <div class="flex items-center gap-2">
-                <span class="font-mono text-sm font-semibold text-charcoal tracking-wider">{{ displayTrackingNumber }}</span>
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="font-mono text-sm font-semibold text-charcoal tracking-wider break-all">{{ displayTrackingNumber }}</span>
                 <button
                   type="button"
                   @click="copyTrackingNumber"
@@ -1047,9 +1324,159 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <!-- Post-Print Feedback Card (when completed or shipped) -->
+      <div
+        v-if="orderStatus === 'completed' || orderStatus === 'shipped'"
+        class="mt-8 bg-linen border border-clay rounded-lg p-5 sm:p-8 shadow-xs animate-fade-in"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-clay/60 mb-5">
+          <div>
+            <p class="text-[10px] tracking-[0.2em] uppercase text-warm-gray mb-0.5">Order Feedback</p>
+            <h2 class="font-heading text-xl text-charcoal font-medium">成品驗收與滿意度回饋</h2>
+          </div>
+          <span
+            v-if="existingFeedback && !feedbackEditing"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-sage/15 border border-sage/35 text-xs text-sage font-medium"
+          >
+            ✓ 感謝您的回饋
+          </span>
+        </div>
+
+        <div
+          v-if="feedbackSuccess && !feedbackEditing"
+          class="mb-4 rounded-lg border border-sage/40 bg-sage/15 px-4 py-3 text-xs text-charcoal"
+          role="status"
+        >
+          感謝您的寶貴評價！您的回饋能幫助我們持續精進工藝品質。
+        </div>
+
+        <!-- 已送出回饋摘要檢視 -->
+        <div v-if="existingFeedback && !feedbackEditing" class="space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-1.5" aria-label="評分星等">
+              <span
+                v-for="star in 5"
+                :key="'summary-star-' + star"
+                class="text-xl leading-none"
+                :class="star <= existingFeedback.rating ? 'text-terracotta' : 'text-clay'"
+              >
+                ★
+              </span>
+              <span class="ml-2 text-xs text-warm-gray font-medium">{{ existingFeedback.rating }} / 5 顆星</span>
+            </div>
+
+            <button
+              type="button"
+              @click="startEditFeedback"
+              class="px-3.5 py-1.5 rounded border border-clay bg-cream hover:border-terracotta text-xs text-charcoal transition-colors cursor-pointer"
+            >
+              修改回饋
+            </button>
+          </div>
+
+          <div v-if="existingFeedback.tags && existingFeedback.tags.length > 0" class="flex flex-wrap gap-2">
+            <span
+              v-for="tag in existingFeedback.tags"
+              :key="'summary-tag-' + tag"
+              class="px-2.5 py-1 rounded-full bg-terracotta/10 border border-terracotta/30 text-xs text-charcoal"
+            >
+              {{ tag }}
+            </span>
+          </div>
+
+          <p
+            v-if="existingFeedback.comment"
+            class="rounded border border-clay/60 bg-cream/70 px-4 py-3 text-xs sm:text-sm text-charcoal leading-relaxed break-words"
+          >
+            {{ existingFeedback.comment }}
+          </p>
+        </div>
+
+        <!-- 填寫／編輯回饋表單 -->
+        <form v-else @submit.prevent="submitFeedback" class="space-y-5">
+          <div>
+            <p class="text-xs tracking-[0.12em] uppercase text-warm-gray mb-2">整體評分</p>
+            <div class="flex items-center gap-2">
+              <button
+                v-for="star in 5"
+                :key="'input-star-' + star"
+                type="button"
+                @click="feedbackRating = star"
+                :aria-label="`評分 ${star} 顆星`"
+                class="text-2xl sm:text-3xl leading-none transition-transform hover:scale-110 cursor-pointer"
+                :class="star <= feedbackRating ? 'text-terracotta' : 'text-clay hover:text-stone'"
+              >
+                ★
+              </button>
+              <span class="ml-2 text-xs text-warm-gray">{{ feedbackRating }} / 5</span>
+            </div>
+          </div>
+
+          <div>
+            <p class="text-xs tracking-[0.12em] uppercase text-warm-gray mb-2">快速標籤（可複選）</p>
+            <div class="flex flex-wrap gap-2">
+              <button
+                v-for="tag in FEEDBACK_TAGS"
+                :key="'tag-btn-' + tag"
+                type="button"
+                @click="toggleFeedbackTag(tag)"
+                class="px-3 py-1.5 rounded-full border text-xs transition-colors cursor-pointer"
+                :class="
+                  feedbackTags.includes(tag)
+                    ? 'border-terracotta bg-terracotta/12 text-charcoal font-medium'
+                    : 'border-clay/80 bg-cream/70 text-warm-gray hover:border-stone hover:text-charcoal'
+                "
+              >
+                {{ tag }}
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label for="order-feedback-comment" class="block text-xs tracking-[0.12em] uppercase text-warm-gray mb-2">
+              補充說明（選填）
+            </label>
+            <textarea
+              id="order-feedback-comment"
+              v-model="feedbackComment"
+              rows="3"
+              maxlength="1000"
+              placeholder="歡迎分享成品外觀、包裝保護或任何需要工作室協助的細節"
+              class="w-full border border-clay rounded px-3.5 py-2.5 bg-cream text-charcoal placeholder-light-gray text-xs sm:text-sm focus:outline-none focus:border-terracotta transition-colors"
+            ></textarea>
+          </div>
+
+          <div
+            v-if="feedbackError"
+            class="rounded border border-rose/30 bg-rose/10 px-3.5 py-2.5 text-xs text-rose"
+            role="alert"
+          >
+            {{ feedbackError }}
+          </div>
+
+          <div class="flex flex-wrap items-center justify-end gap-2.5">
+            <button
+              v-if="existingFeedback"
+              type="button"
+              @click="cancelEditFeedback"
+              class="px-4 py-2 rounded border border-clay bg-cream text-warm-gray hover:text-charcoal text-xs cursor-pointer transition-colors"
+            >
+              取消修改
+            </button>
+            <button
+              type="submit"
+              :disabled="feedbackSubmitting"
+              class="px-5 py-2.5 rounded bg-terracotta text-cream hover:bg-copper disabled:opacity-60 disabled:cursor-not-allowed text-xs tracking-[0.1em] uppercase transition-colors cursor-pointer shadow-xs"
+            >
+              {{ feedbackSubmitting ? '送出中…' : (existingFeedback ? '更新回饋' : '送出回饋') }}
+            </button>
+          </div>
+        </form>
+      </div>
+
       <!-- Below: Order Details Card -->
-      <div class="mt-12 bg-linen border border-clay rounded-lg p-6 sm:p-10 shadow-xs">
-        <div class="flex items-center justify-between pb-6 border-b border-clay/60 mb-8">
+      <div class="mt-8 sm:mt-12 bg-linen border border-clay rounded-lg p-4 sm:p-10 shadow-xs">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-6 border-b border-clay/60 mb-8">
           <div>
             <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-1">Specifications & Order Summary</p>
             <h2 class="font-heading text-2xl text-charcoal font-medium">訂單詳細資訊</h2>
@@ -1061,28 +1488,37 @@ onUnmounted(() => {
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-12">
           <!-- 1. Customer & Delivery Info -->
-          <div class="space-y-4">
-            <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
-              <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
-              收件與配送資訊
-            </h3>
+          <div class="space-y-4 min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
+                收件與配送資訊
+              </h3>
+              <span
+                v-if="orderData?.shipping_updated_at"
+                class="text-[10px] px-2 py-0.5 rounded-full bg-oatmeal border border-clay/70 text-warm-gray"
+              >
+                已更正過
+              </span>
+            </div>
+
             <div class="bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
               <div>
                 <span class="text-light-gray tracking-wide">訂購人：</span>
-                <span class="font-medium ml-1">{{ displayCustomerName }}</span>
+                <span class="font-medium ml-1 break-words">{{ displayCustomerName }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">聯絡電話：</span>
-                <span class="font-mono ml-1">{{ displayCustomerPhone }}</span>
+                <span class="font-mono ml-1 break-all">{{ displayCustomerPhone }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">電子信箱：</span>
-                <span class="font-mono ml-1">{{ displayCustomerEmail }}</span>
+                <span class="font-mono ml-1 break-all">{{ displayCustomerEmail }}</span>
               </div>
               <div class="pt-2 border-t border-clay/40">
                 <span class="text-light-gray tracking-wide">取件門市：</span>
-                <p class="font-medium mt-0.5 text-charcoal">{{ displayStoreName }}</p>
-                <p v-if="displayStoreAddress" class="text-warm-gray text-[11px] mt-0.5 leading-normal">
+                <p class="font-medium mt-0.5 text-charcoal break-words">{{ displayStoreName }}</p>
+                <p v-if="displayStoreAddress" class="text-warm-gray text-[11px] mt-0.5 leading-normal break-all">
                   {{ displayStoreAddress }}
                 </p>
               </div>
@@ -1092,13 +1528,145 @@ onUnmounted(() => {
               </div>
               <div v-if="displayTrackingNumber" class="pt-2 border-t border-clay/40">
                 <span class="text-light-gray tracking-wide">交貨便單號：</span>
-                <span class="font-mono font-medium ml-1 text-sage">{{ displayTrackingNumber }}</span>
+                <span class="font-mono font-medium ml-1 text-sage break-all">{{ displayTrackingNumber }}</span>
+              </div>
+
+              <!-- 已出貨鎖定提示 -->
+              <div v-if="orderStatus === 'shipped'" class="pt-2 border-t border-clay/40 text-[11px] text-warm-gray">
+                已出貨，收件資訊已鎖定
+              </div>
+
+              <!-- 更正取件門市／收件資訊按鈕 -->
+              <div v-else-if="canEditShipping" class="pt-2 border-t border-clay/40">
+                <button
+                  type="button"
+                  @click="toggleShippingEdit"
+                  class="text-xs text-terracotta hover:text-copper underline underline-offset-4 cursor-pointer transition-colors"
+                >
+                  {{ shippingEditOpen ? '收起收件更正表單' : '✎ 更正取件門市／收件資訊' }}
+                </button>
               </div>
             </div>
+
+            <!-- 成功更新提示橫幅 -->
+            <div
+              v-if="shippingEditSuccess"
+              class="rounded border border-sage/40 bg-sage/15 px-3.5 py-2.5 text-xs text-charcoal"
+              role="status"
+            >
+              {{ shippingEditSuccess }}
+            </div>
+
+            <!-- 行內收件資訊更正表單 -->
+            <form
+              v-if="canEditShipping && shippingEditOpen"
+              @submit.prevent="submitShippingUpdate"
+              class="rounded border border-clay bg-cream p-4 space-y-3 text-xs animate-fade-in"
+            >
+              <div>
+                <p class="text-[11px] tracking-[0.12em] uppercase text-warm-gray mb-1.5">重選 7-11 門市</p>
+                <StoreSelector :model-value="shippingSelectorValue" @store-selected="onShippingStoreSelected" />
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label class="block text-[11px] text-warm-gray mb-1">取件人姓名</label>
+                  <input
+                    v-model="shippingForm.customer_name"
+                    type="text"
+                    required
+                    maxlength="64"
+                    class="w-full border border-clay rounded px-2.5 py-1.5 bg-linen/40 text-charcoal text-xs focus:outline-none focus:border-terracotta"
+                  />
+                </div>
+                <div>
+                  <label class="block text-[11px] text-warm-gray mb-1">聯絡手機</label>
+                  <input
+                    v-model="shippingForm.customer_phone"
+                    type="tel"
+                    required
+                    maxlength="32"
+                    class="w-full border border-clay rounded px-2.5 py-1.5 bg-linen/40 text-charcoal text-xs font-mono focus:outline-none focus:border-terracotta"
+                  />
+                  <p v-if="shippingForm.customer_phone.includes('*')" class="mt-1 text-[10px] text-light-gray">
+                    維持原遮罩內容即不變更手機號碼
+                  </p>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label class="block text-[11px] text-warm-gray mb-1">門市名稱</label>
+                  <input
+                    v-model="shippingForm.shipping_store_name"
+                    type="text"
+                    required
+                    maxlength="128"
+                    class="w-full border border-clay rounded px-2.5 py-1.5 bg-linen/40 text-charcoal text-xs focus:outline-none focus:border-terracotta"
+                  />
+                </div>
+                <div>
+                  <label class="block text-[11px] text-warm-gray mb-1">門市店號</label>
+                  <input
+                    v-model="shippingForm.shipping_store_id"
+                    type="text"
+                    required
+                    maxlength="32"
+                    class="w-full border border-clay rounded px-2.5 py-1.5 bg-linen/40 text-charcoal text-xs font-mono focus:outline-none focus:border-terracotta"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-[11px] text-warm-gray mb-1">門市地址</label>
+                <input
+                  v-model="shippingForm.shipping_store_address"
+                  type="text"
+                  maxlength="256"
+                  class="w-full border border-clay rounded px-2.5 py-1.5 bg-linen/40 text-charcoal text-xs focus:outline-none focus:border-terracotta"
+                />
+              </div>
+
+              <div>
+                <label class="block text-[11px] text-warm-gray mb-1">配送／合併備註</label>
+                <textarea
+                  v-model="shippingForm.combine_notes"
+                  rows="2"
+                  maxlength="256"
+                  placeholder="如有特殊備註可填寫於此"
+                  class="w-full border border-clay rounded px-2.5 py-1.5 bg-linen/40 text-charcoal text-xs focus:outline-none focus:border-terracotta"
+                ></textarea>
+              </div>
+
+              <div
+                v-if="shippingEditError"
+                class="rounded border border-rose/30 bg-rose/10 px-3 py-2 text-[11px] text-rose"
+                role="alert"
+              >
+                {{ shippingEditError }}
+              </div>
+
+              <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  @click="shippingEditOpen = false"
+                  class="px-3 py-1.5 rounded border border-clay text-warm-gray hover:text-charcoal cursor-pointer transition-colors"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  :disabled="shippingSaving"
+                  class="px-4 py-1.5 rounded bg-terracotta text-cream hover:bg-copper disabled:opacity-60 cursor-pointer transition-colors"
+                >
+                  {{ shippingSaving ? '儲存中…' : '儲存收件資訊' }}
+                </button>
+              </div>
+            </form>
           </div>
 
           <!-- 2. Craft & Material Specs -->
-          <div class="space-y-4">
+          <div class="space-y-4 min-w-0">
             <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
               <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
               作品與列印規格
@@ -1126,9 +1694,9 @@ onUnmounted(() => {
                   </button>
                 </div>
               </div>
-              <div v-else>
+              <div v-else class="min-w-0">
                 <span class="text-light-gray tracking-wide">檔案名稱：</span>
-                <span class="font-mono ml-1 font-medium">{{ displayFilename }}</span>
+                <span class="font-mono ml-1 font-medium break-all">{{ displayFilename }}</span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">列印材質：</span>
@@ -1142,7 +1710,7 @@ onUnmounted(() => {
                 <span class="text-light-gray tracking-wide">內部結構：</span>
                 <span class="ml-1">{{ orderData?.item?.infill || (slicerConfig.infillDensity ? `${slicerConfig.infillDensity} 幾何填充` : '—') }}</span>
               </div>
-              <div class="pt-2 border-t border-clay/40 flex justify-between text-[11px] text-warm-gray">
+              <div class="pt-2 border-t border-clay/40 flex flex-wrap justify-between gap-2 text-[11px] text-warm-gray">
                 <span>模型淨重：{{ displayWeight }}</span>
                 <span>印製耗時：{{ displayEstimatedTime }}</span>
               </div>
@@ -1150,7 +1718,7 @@ onUnmounted(() => {
           </div>
 
           <!-- 3. Pricing & Payment Breakdown -->
-          <div class="space-y-4">
+          <div class="space-y-4 min-w-0">
             <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
               <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
               費用明細與付款

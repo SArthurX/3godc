@@ -1446,6 +1446,13 @@ onUnmounted(() => {
                 >
                   🔄 重印 ×{{ o.reprint_count }}
                 </span>
+                <span
+                  v-if="o.shipping_updated_at"
+                  class="px-2 py-0.5 rounded-full text-[10px] font-medium border border-amber-600/35 bg-amber-500/10 text-amber-900"
+                  :title="`更正時間：${formatTime(o.shipping_updated_at)}`"
+                >
+                  ✎ 顧客已更正寄件資訊
+                </span>
                 <span class="text-[11px] text-warm-gray">{{ formatTime(o.created_at) }}</span>
                 <span
                   v-if="o.payment_provider && o.payment_provider !== 'none'"
@@ -1510,6 +1517,39 @@ onUnmounted(() => {
                 <span v-if="o.merchant_trade_no" class="text-warm-gray font-mono">商店單號：{{ o.merchant_trade_no }}</span>
                 <span v-if="o.trade_no" class="text-warm-gray font-mono">綠界交易號：{{ o.trade_no }}</span>
                 <span v-if="o.payment_error" class="text-rose">備註 / 錯誤：{{ o.payment_error }}</span>
+              </div>
+
+              <!-- 顧客回饋評價 -->
+              <div
+                v-if="o.feedback?.rating"
+                class="rounded-lg border border-sage/35 bg-cream/90 px-3 py-2 text-xs space-y-1.5 min-w-0"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-terracotta tracking-wider font-medium" :aria-label="`評分 ${o.feedback.rating} 顆星`">
+                      {{
+                        '★'.repeat(Math.max(0, Math.min(5, Number(o.feedback.rating) || 0))) +
+                        '☆'.repeat(5 - Math.max(0, Math.min(5, Number(o.feedback.rating) || 0)))
+                      }}
+                    </span>
+                    <span class="text-[11px] font-medium text-charcoal">顧客取件回饋</span>
+                  </div>
+                  <span class="text-[10px] text-warm-gray font-mono">
+                    {{ formatTime(o.feedback.updated_at || o.feedback.submitted_at) }}
+                  </span>
+                </div>
+                <div v-if="Array.isArray(o.feedback.tags) && o.feedback.tags.length" class="flex flex-wrap gap-1.5">
+                  <span
+                    v-for="(tag, tIdx) in o.feedback.tags"
+                    :key="`${o.id || o.orderId}-fb-tag-${tIdx}`"
+                    class="px-2 py-0.5 rounded-full text-[10px] bg-sage/12 border border-sage/30 text-charcoal"
+                  >
+                    {{ tag }}
+                  </span>
+                </div>
+                <p v-if="o.feedback.comment" class="text-xs text-charcoal leading-relaxed break-words">
+                  {{ o.feedback.comment }}
+                </p>
               </div>
               </div>
             </div>
