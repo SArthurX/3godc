@@ -163,12 +163,12 @@ function requestDelete(profileId) {
 <template>
   <div class="space-y-5">
     <!-- 頂部說明列 -->
-    <div class="bg-linen border border-clay rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-      <div class="space-y-1">
+    <div class="bg-linen border border-clay rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+      <div class="space-y-1 min-w-0">
         <h3 class="font-heading text-lg text-charcoal font-medium">
           3MF 切片設定檔與材質管理
         </h3>
-        <p class="text-xs text-warm-gray leading-relaxed">
+        <p class="text-xs text-warm-gray leading-relaxed break-words">
           可直接從管理網頁上傳 OrcaSlicer 匯出的 <code class="px-1 py-0.5 bg-cream rounded border border-clay/60">.3mf</code>（免跟著版控部署更新），儲存於持久化目錄 <code class="px-1 py-0.5 bg-cream rounded border border-clay/60">data/profiles/</code> 並自動解析機型、材質、溫度與成型範圍。
         </p>
       </div>
@@ -184,7 +184,7 @@ function requestDelete(profileId) {
     </div>
 
     <!-- 上傳 .3mf 卡片 -->
-    <div class="bg-cream border border-clay rounded-xl p-5 space-y-4">
+    <div class="bg-cream border border-clay rounded-xl p-4 sm:p-5 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h4 class="text-sm font-medium text-charcoal">
@@ -214,8 +214,8 @@ function requestDelete(profileId) {
         <p v-if="!pendingFile" class="text-xs text-charcoal">
           點擊選擇或拖曳 <span class="font-mono font-medium">.3mf</span> 專案設定檔到此處（最大 25MB）
         </p>
-        <div v-else class="flex flex-wrap items-center justify-center gap-3 text-xs">
-          <span class="font-mono font-medium text-charcoal">{{ pendingFile.name }}</span>
+        <div v-else class="flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-xs min-w-0">
+          <span class="font-mono font-medium text-charcoal break-all">{{ pendingFile.name }}</span>
           <span class="text-warm-gray">({{ (pendingFile.size / 1024).toFixed(1) }} KB)</span>
           <button
             type="button"
@@ -289,17 +289,17 @@ function requestDelete(profileId) {
       <div
         v-for="prof in profiles"
         :key="prof.profile_id"
-        class="rounded-xl border p-5 transition-all flex flex-col justify-between gap-4"
+        class="rounded-xl border p-4 sm:p-5 transition-all flex flex-col justify-between gap-4 min-w-0"
         :class="
           prof.is_active || prof.profile_id === activeProfileId
             ? 'bg-cream border-terracotta shadow-xs ring-1 ring-terracotta/25'
             : 'bg-linen border-clay hover:border-stone'
         "
       >
-        <div class="space-y-3">
+        <div class="space-y-3 min-w-0">
           <!-- Title + Swatch + Material Badge -->
-          <div class="flex items-start justify-between gap-3">
-            <div class="flex items-center gap-3 min-w-0">
+          <div class="flex flex-wrap items-start justify-between gap-2.5 sm:gap-3">
+            <div class="flex items-center gap-3 min-w-0 flex-1">
               <div
                 v-if="prof.filament_slots && prof.filament_slots.length > 1"
                 class="w-9 h-9 rounded-full border border-clay overflow-hidden grid grid-cols-2 grid-rows-2 shrink-0 shadow-2xs"
@@ -367,23 +367,23 @@ function requestDelete(profileId) {
           </div>
 
           <!-- Machine & Process -->
-          <div class="text-xs text-warm-gray space-y-1 bg-linen/70 rounded-lg border border-clay/60 p-3">
-            <div class="flex items-center justify-between gap-2">
-              <span>機型設定</span>
-              <span class="text-charcoal font-medium truncate">{{ prof.machine_name }}</span>
+          <div class="text-xs text-warm-gray space-y-1 bg-linen/70 rounded-lg border border-clay/60 p-3 min-w-0">
+            <div class="flex items-center justify-between gap-2 min-w-0">
+              <span class="shrink-0">機型設定</span>
+              <span class="text-charcoal font-medium truncate min-w-0">{{ prof.machine_name }}</span>
             </div>
-            <div class="flex items-center justify-between gap-2">
-              <span>工藝配置</span>
-              <span class="text-charcoal truncate">{{ prof.process_name }}</span>
+            <div class="flex items-center justify-between gap-2 min-w-0">
+              <span class="shrink-0">工藝配置</span>
+              <span class="text-charcoal truncate min-w-0">{{ prof.process_name }}</span>
             </div>
-            <div class="flex items-center justify-between gap-2">
-              <span>熱床表面</span>
-              <span class="text-charcoal truncate">{{ prof.curr_bed_type }}</span>
+            <div class="flex items-center justify-between gap-2 min-w-0">
+              <span class="shrink-0">熱床表面</span>
+              <span class="text-charcoal truncate min-w-0">{{ prof.curr_bed_type }}</span>
             </div>
           </div>
 
           <!-- Specs Grid -->
-          <div class="grid grid-cols-3 gap-2 text-[11px]">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
             <div class="rounded bg-cream/90 border border-clay/60 px-2.5 py-2">
               <span class="block text-light-gray">
                 {{ prof.filament_slots && prof.filament_slots.length > 1 ? '槽 1 預設溫度' : '噴嘴 / 熱床溫度' }}
@@ -453,8 +453,8 @@ function requestDelete(profileId) {
         </div>
 
         <!-- Switch & Delete Actions -->
-        <div class="pt-3 border-t border-clay/60 flex flex-wrap items-center justify-between gap-2">
-          <span class="text-[11px] text-warm-gray">
+        <div class="pt-3 border-t border-clay/60 flex flex-wrap items-center justify-between gap-2.5">
+          <span class="text-[11px] text-warm-gray break-words min-w-0">
             {{
               prof.is_active || prof.profile_id === activeProfileId
                 ? '目前所有新模型都將以此設定檔切片與計價'
@@ -462,7 +462,7 @@ function requestDelete(profileId) {
             }}
           </span>
 
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
             <template v-if="!(prof.is_active || prof.profile_id === activeProfileId)">
               <button
                 v-if="confirmDeleteId === prof.profile_id"
@@ -518,8 +518,8 @@ function requestDelete(profileId) {
     </div>
 
     <!-- 多機台群控擴充架構預覽說明 -->
-    <div class="rounded-xl border border-clay bg-cream/70 p-5 text-xs text-warm-gray space-y-2">
-      <div class="flex items-center justify-between gap-2">
+    <div class="rounded-xl border border-clay bg-cream/70 p-4 sm:p-5 text-xs text-warm-gray space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <p class="font-medium text-charcoal">
           🖨️ 多機台群控擴充預留欄位 (Printer Fleet Registry Roadmap)
         </p>

@@ -628,12 +628,12 @@ function onReset() {
 <template>
   <div class="animate-fade-in">
     <!-- ── Hero Section (before upload) ──────────── -->
-    <section v-if="!hasFile" class="min-h-[80dvh] flex items-center max-w-6xl mx-auto px-6 py-12 lg:py-20">
-      <div class="w-full grid grid-cols-1 lg:grid-cols-12 gap-y-12 lg:gap-x-16 lg:gap-y-8 items-center">
+    <section v-if="!hasFile" class="min-h-[80dvh] flex items-center max-w-6xl mx-auto px-4 sm:px-6 py-8 lg:py-20">
+      <div class="w-full grid grid-cols-1 lg:grid-cols-12 gap-y-10 lg:gap-x-16 lg:gap-y-8 items-center">
         <!-- Left Top: Hero Copy -->
         <div class="lg:col-span-5 text-center lg:text-left lg:self-end">
           <p class="text-xs tracking-[0.2em] uppercase text-warm-gray mb-4">3D Printing Service</p>
-          <h1 class="font-heading text-4xl md:text-5xl text-charcoal font-medium leading-tight mb-4">
+          <h1 class="font-heading text-3xl sm:text-4xl md:text-5xl text-charcoal font-medium leading-tight mb-4">
             以工藝之心<br />印生活之美
           </h1>
           <p class="text-warm-gray text-sm leading-relaxed max-w-md mx-auto lg:mx-0">
@@ -679,7 +679,7 @@ function onReset() {
                   <span class="text-xs font-medium text-charcoal truncate">{{ printer.name }}</span>
                   <span
                     v-if="printer.enabled === false"
-                    class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-amber-500/15 border border-amber-600/30 text-amber-900 shrink-0"
+                    class="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/15 border border-amber-600/30 text-amber-900 shrink-0"
                   >
                     維護中 · 暫停接單
                   </span>
@@ -822,7 +822,7 @@ function onReset() {
         </div>
 
         <!-- Left Bottom: Features (bottom on mobile, under Hero Copy on desktop) -->
-        <div class="lg:col-span-5 lg:self-start lg:pt-8 lg:border-t lg:border-clay/60 grid grid-cols-3 gap-6 sm:gap-8 max-w-md mx-auto lg:mx-0 w-full stagger-children">
+        <div class="lg:col-span-5 lg:self-start lg:pt-8 lg:border-t lg:border-clay/60 grid grid-cols-3 gap-3 sm:gap-8 max-w-md mx-auto lg:mx-0 w-full stagger-children">
           <div class="flex flex-col lg:flex-row items-center gap-2.5 text-center lg:text-left animate-slide-up">
             <div class="w-10 h-10 shrink-0 rounded-full border border-clay flex items-center justify-center">
               <svg class="w-4 h-4 text-terracotta" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
@@ -853,7 +853,7 @@ function onReset() {
     </section>
 
     <!-- ── Workspace (after upload) ─────────────── -->
-    <section v-else class="max-w-6xl mx-auto px-6 py-10">
+    <section v-else class="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10">
       <!-- Back / Reset -->
       <button
         @click="onReset"
@@ -909,7 +909,7 @@ function onReset() {
             />
 
             <!-- 右上角：旋轉提示 + 模型擺放下拉選單（取代原看底面按鈕）+ 重置視角 -->
-            <div ref="orientationDropdownRef" class="absolute top-3.5 right-3.5 z-20 flex items-center gap-2">
+            <div ref="orientationDropdownRef" class="absolute top-2.5 right-2.5 sm:top-3.5 sm:right-3.5 z-20 flex items-center gap-1.5 sm:gap-2">
               <div
                 class="hidden sm:flex items-center gap-1.5 text-[11px] text-warm-gray bg-cream/85 backdrop-blur-xs border border-clay/60 px-2.5 py-1 rounded-md shadow-xs pointer-events-none"
               >
@@ -956,7 +956,7 @@ function onReset() {
                 <!-- 模型擺放下拉選單 -->
                 <div
                   v-if="orientationMenuOpen"
-                  class="absolute top-full right-0 mt-1.5 w-64 bg-cream/95 backdrop-blur-md border border-clay rounded-lg shadow-lg p-1.5 z-30 animate-fade-in"
+                  class="absolute top-full right-0 mt-1.5 w-64 max-w-[calc(100vw-2rem)] bg-cream/95 backdrop-blur-md border border-clay rounded-lg shadow-lg p-1.5 z-30 animate-fade-in"
                 >
                   <div class="px-2.5 py-1 text-[10px] tracking-[0.15em] uppercase text-warm-gray border-b border-clay/50 mb-1">
                     模型擺放 ORIENTATION
@@ -987,7 +987,7 @@ function onReset() {
                 <!-- 首次切片完成提示氣泡：引導嘗試其他擺放方式 -->
                 <div
                   v-if="showOrientationTip && !orientationMenuOpen"
-                  class="absolute top-full right-0 mt-2.5 w-64 bg-charcoal text-cream rounded-lg px-3.5 py-3 shadow-lg z-30 animate-fade-in"
+                  class="absolute top-full right-0 mt-2.5 w-64 max-w-[calc(100vw-2rem)] bg-charcoal text-cream rounded-lg px-3.5 py-3 shadow-lg z-30 animate-fade-in"
                   role="status"
                 >
                   <span class="absolute -top-1.5 right-14 w-3 h-3 bg-charcoal rotate-45"></span>
@@ -1027,9 +1027,9 @@ function onReset() {
               </div>
             </div>
 
-            <!-- 右下角：模型縮放浮動控制卡片（不再獨立佔用下方方格） -->
+            <!-- 模型縮放控制卡片（手機置於預覽框下方，桌機浮動於右下角） -->
             <div
-              class="absolute bottom-3.5 right-3.5 z-20 w-56 bg-cream/92 backdrop-blur-xs border border-clay rounded-lg px-3.5 py-2.5 shadow-xs"
+              class="mt-3 w-full sm:mt-0 sm:w-56 sm:absolute sm:bottom-3.5 sm:right-3.5 sm:z-20 bg-cream/92 backdrop-blur-xs border border-clay rounded-lg px-3.5 py-2.5 shadow-xs"
             >
               <div class="flex items-center justify-between mb-1">
                 <label for="scale-slider" class="text-[10px] tracking-[0.15em] uppercase text-warm-gray font-medium">
@@ -1116,7 +1116,7 @@ function onReset() {
               <div
                 v-for="item in plateItems"
                 :key="item.id"
-                class="flex items-center justify-between gap-3 rounded border border-clay/70 bg-linen/60 px-3 py-2 text-xs"
+                class="flex flex-wrap items-center justify-between gap-2 sm:gap-3 rounded border border-clay/70 bg-linen/60 px-3 py-2 text-xs"
               >
                 <div class="min-w-0 flex-1 flex items-center gap-2">
                   <span class="truncate text-charcoal font-medium" :title="item.file.name">{{ item.file.name }}</span>

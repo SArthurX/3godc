@@ -265,7 +265,7 @@ onUnmounted(() => {
     <!-- 已選擇門市：顯示選定門市卡片與綠色勾選圖示 -->
     <div
       v-else
-      class="border border-clay bg-cream rounded p-4 flex items-center justify-between gap-4 transition-all duration-300"
+      class="border border-clay bg-cream rounded p-3.5 sm:p-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 sm:gap-4 transition-all duration-300"
     >
       <div class="flex items-start gap-3 min-w-0">
         <!-- 綠色勾選圖示 (Sage) -->
@@ -304,7 +304,7 @@ onUnmounted(() => {
     <Teleport to="body">
       <div
         v-if="isOpen"
-        class="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+        class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4"
       >
         <!-- 背景遮罩 (Backdrop) -->
         <div
@@ -314,17 +314,17 @@ onUnmounted(() => {
 
         <!-- 彈窗本體 (Modal Card) -->
         <div
-          class="relative w-full max-w-lg bg-cream border border-clay rounded-lg shadow-lg p-6 sm:p-8 z-10 animate-fade-in font-body"
+          class="relative w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-cream border border-clay rounded-lg shadow-lg p-4 sm:p-8 z-10 animate-fade-in font-body"
           role="dialog"
           aria-modal="true"
           aria-labelledby="modal-title"
         >
           <!-- 頂部標題與關閉按鈕 -->
-          <div class="flex items-start justify-between pb-4 border-b border-clay/60 mb-6">
-            <div>
+          <div class="flex items-start justify-between gap-3 pb-3 sm:pb-4 border-b border-clay/60 mb-4 sm:mb-6">
+            <div class="min-w-0">
               <div class="flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-terracotta"></span>
-                <h3 id="modal-title" class="font-heading text-xl sm:text-2xl text-charcoal font-medium">
+                <span class="w-2 h-2 rounded-full bg-terracotta shrink-0"></span>
+                <h3 id="modal-title" class="font-heading text-lg sm:text-2xl text-charcoal font-medium">
                   選擇 7-ELEVEN 取貨門市
                 </h3>
               </div>
@@ -336,7 +336,7 @@ onUnmounted(() => {
             <button
               type="button"
               @click="closeModal"
-              class="w-8 h-8 rounded-full border border-clay/60 text-warm-gray hover:text-charcoal hover:border-charcoal flex items-center justify-center transition-colors duration-200 cursor-pointer"
+              class="w-8 h-8 rounded-full border border-clay/60 text-warm-gray hover:text-charcoal hover:border-charcoal flex items-center justify-center transition-colors duration-200 cursor-pointer shrink-0"
               aria-label="關閉"
             >
               <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
@@ -346,12 +346,12 @@ onUnmounted(() => {
           </div>
 
           <!-- 門市清單（單選列） -->
-          <div class="space-y-3 mb-8">
+          <div class="space-y-2.5 sm:space-y-3 mb-5 sm:mb-8">
             <div
               v-for="store in MOCK_STORES"
               :key="store.storeId"
               @click="handleSelectStore(store.storeId)"
-              class="border rounded-lg p-4 transition-all duration-200 cursor-pointer flex items-center justify-between gap-4"
+              class="border rounded-lg p-3 sm:p-4 transition-all duration-200 cursor-pointer flex items-center justify-between gap-3 sm:gap-4"
               :class="tempSelectedId === store.storeId
                 ? 'border-terracotta bg-linen/70 shadow-xs'
                 : 'border-clay/80 hover:bg-oatmeal/60 hover:border-clay'"
@@ -380,7 +380,7 @@ onUnmounted(() => {
                       {{ store.tag }}
                     </span>
                   </div>
-                  <p class="text-xs text-warm-gray mt-1 truncate">
+                  <p class="text-xs text-warm-gray mt-1 break-words">
                     {{ store.address }}
                   </p>
                   <p class="text-[11px] text-light-gray mt-0.5 tracking-wide">
@@ -397,11 +397,11 @@ onUnmounted(() => {
           </div>
 
           <!-- 底部操作按鈕 -->
-          <div class="flex items-center justify-end gap-3 pt-4 border-t border-clay/60">
+          <div class="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3 pt-4 border-t border-clay/60">
             <button
               type="button"
               @click="closeModal"
-              class="border border-clay text-warm-gray hover:text-charcoal hover:bg-oatmeal rounded px-5 py-2.5 text-xs tracking-[0.1em] transition-colors duration-200 cursor-pointer"
+              class="w-full sm:w-auto border border-clay text-warm-gray hover:text-charcoal hover:bg-oatmeal rounded px-5 py-2.5 text-xs tracking-[0.1em] transition-colors duration-200 cursor-pointer"
             >
               取消
             </button>
@@ -409,7 +409,7 @@ onUnmounted(() => {
               type="button"
               @click="handleConfirm"
               :disabled="!tempSelectedId"
-              class="bg-terracotta text-cream hover:bg-copper rounded px-6 py-2.5 text-xs tracking-[0.1em] uppercase font-body font-normal transition-colors duration-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
+              class="w-full sm:w-auto bg-terracotta text-cream hover:bg-copper rounded px-6 py-2.5 text-xs tracking-[0.1em] uppercase font-body font-normal transition-colors duration-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
             >
               確認選擇
             </button>

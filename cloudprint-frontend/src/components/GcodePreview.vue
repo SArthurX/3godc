@@ -172,7 +172,7 @@ onUnmounted(() => {
     <!-- ── Loaded: Mode Switcher & Feature Legend (Top-Left) ────── -->
     <div
       v-if="isLoaded"
-      class="absolute top-3.5 left-3.5 z-10 bg-cream/92 backdrop-blur-xs border border-clay rounded-lg px-3 py-2.5 shadow-xs max-h-[calc(100%-7.5rem)] overflow-y-auto space-y-2.5"
+      class="absolute top-2.5 left-2.5 sm:top-3.5 sm:left-3.5 z-10 bg-cream/92 backdrop-blur-xs border border-clay rounded-lg px-2.5 sm:px-3 py-2 sm:py-2.5 shadow-xs max-w-[calc(100%-5.25rem)] sm:max-w-xs max-h-[calc(100%-7.5rem)] overflow-y-auto space-y-2 sm:space-y-2.5"
     >
       <!-- 0ms 即時切換：路徑類型 vs 成品質感 -->
       <div class="inline-flex rounded-md bg-linen/80 border border-clay/80 p-0.5 text-[11px] w-full">
@@ -221,8 +221,8 @@ onUnmounted(() => {
     <!-- ── Loaded: Layer Slider ── -->
     <div
       v-if="isLoaded"
-      class="absolute right-3.5 z-10 flex flex-col items-center gap-2 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-2 py-2.5 shadow-xs"
-      :class="standalone ? 'top-3.5 bottom-16' : 'top-14 bottom-28'"
+      class="absolute right-2.5 sm:right-3.5 z-10 flex flex-col items-center gap-2 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-1.5 sm:px-2 py-2 sm:py-2.5 shadow-xs"
+      :class="standalone ? 'top-2.5 sm:top-3.5 bottom-16' : 'top-14 bottom-28'"
     >
       <div class="text-center leading-tight">
         <div class="text-[10px] tracking-[0.1em] text-warm-gray">LAYER</div>
@@ -246,13 +246,13 @@ onUnmounted(() => {
     <!-- ── Loaded: Playback Bar ── -->
     <div
       v-if="isLoaded"
-      class="absolute left-3.5 z-10 flex items-center gap-3 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-3 py-2 shadow-xs"
-      :class="standalone ? 'bottom-3.5 right-3.5' : 'bottom-28 sm:bottom-3.5 right-3.5 sm:right-64'"
+      class="absolute left-2.5 sm:left-3.5 z-10 flex flex-wrap items-center gap-2 sm:gap-3 bg-cream/90 backdrop-blur-xs border border-clay rounded-lg px-2.5 sm:px-4 py-2 shadow-xs"
+      :class="standalone ? 'bottom-2.5 sm:bottom-3.5 right-2.5 sm:right-3.5' : 'bottom-28 sm:bottom-3.5 right-2.5 sm:right-64'"
     >
       <button
         type="button"
         @click="togglePlay"
-        class="w-8 h-8 shrink-0 rounded-full border border-clay bg-cream flex items-center justify-center text-terracotta hover:border-terracotta transition-colors"
+        class="w-7 h-7 sm:w-8 sm:h-8 shrink-0 rounded-full border border-clay bg-cream flex items-center justify-center text-terracotta hover:border-terracotta transition-colors"
         :aria-label="isPlaying ? '暫停' : '播放列印過程'"
       >
         <svg v-if="!isPlaying" class="w-3.5 h-3.5 ml-0.5" viewBox="0 0 20 20" fill="currentColor">
@@ -276,10 +276,10 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div class="flex-1 h-1 rounded-full bg-clay/60 overflow-hidden">
+      <div class="flex-1 min-w-[64px] h-1 rounded-full bg-clay/60 overflow-hidden">
         <div class="h-full bg-terracotta" :style="{ width: `${progressPercent}%` }"></div>
       </div>
-      <span class="text-[11px] text-warm-gray tabular-nums w-9 text-right">{{ progressPercent }}%</span>
+      <span class="text-[11px] text-warm-gray tabular-nums w-8 sm:w-9 text-right shrink-0">{{ progressPercent }}%</span>
 
     </div>
 

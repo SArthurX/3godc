@@ -431,41 +431,41 @@ onUnmounted(() => {
 
     <!-- ── 頂部狀態徽章 ──────────────────────────── -->
     <div
-      class="absolute z-30 flex items-center gap-2"
-      :style="isPseudoFullscreen ? { top: 'max(1rem, env(safe-area-inset-top))', left: 'max(1rem, env(safe-area-inset-left))' } : undefined"
-      :class="isPseudoFullscreen ? '' : 'top-4 left-4'"
+      class="absolute z-30 flex flex-wrap items-center gap-1.5 sm:gap-2 max-w-[calc(100%-6.5rem)] sm:max-w-[calc(100%-9rem)]"
+      :style="isPseudoFullscreen ? { top: 'max(0.75rem, env(safe-area-inset-top))', left: 'max(0.75rem, env(safe-area-inset-left))' } : undefined"
+      :class="isPseudoFullscreen ? '' : 'top-2.5 left-2.5 sm:top-4 sm:left-4'"
     >
-      <div class="flex items-center gap-2 px-3 py-1 rounded bg-charcoal/70 backdrop-blur-md text-[11px] tracking-[0.15em] text-cream font-body border border-white/10">
+      <div class="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 rounded bg-charcoal/70 backdrop-blur-md text-[10px] sm:text-[11px] tracking-[0.08em] sm:tracking-[0.15em] text-cream font-body border border-white/10 min-w-0 max-w-full">
         <template v-if="streamStatus === 'live'">
-          <span class="w-1.5 h-1.5 rounded-full bg-terracotta animate-pulse"></span>
-          <span class="uppercase">Live · Cam 01</span>
+          <span class="w-1.5 h-1.5 rounded-full bg-terracotta animate-pulse shrink-0"></span>
+          <span class="uppercase truncate">Live · Cam 01</span>
         </template>
         <template v-else-if="streamStatus === 'connecting'">
-          <span class="w-1.5 h-1.5 rounded-full bg-stone animate-pulse"></span>
-          <span class="uppercase">訊號連接中...</span>
+          <span class="w-1.5 h-1.5 rounded-full bg-stone animate-pulse shrink-0"></span>
+          <span class="uppercase truncate">訊號連接中...</span>
         </template>
         <template v-else-if="streamEnded">
-          <span class="w-1.5 h-1.5 rounded-full bg-sage/80"></span>
-          <span class="uppercase text-cream/80">監控已結束</span>
+          <span class="w-1.5 h-1.5 rounded-full bg-sage/80 shrink-0"></span>
+          <span class="uppercase text-cream/80 truncate">監控已結束</span>
         </template>
         <template v-else>
-          <span class="w-1.5 h-1.5 rounded-full bg-rose/80"></span>
-          <span class="uppercase text-rose/90">離線重試中</span>
+          <span class="w-1.5 h-1.5 rounded-full bg-rose/80 shrink-0"></span>
+          <span class="uppercase text-rose/90 truncate">離線重試中</span>
         </template>
       </div>
     </div>
 
     <!-- ── 右上：旋轉（手機滿版）與全螢幕切換 ──────── -->
     <div
-      class="absolute z-30 flex items-center gap-2"
-      :style="isPseudoFullscreen ? { top: 'max(1rem, env(safe-area-inset-top))', right: 'max(1rem, env(safe-area-inset-right))' } : undefined"
-      :class="isPseudoFullscreen ? '' : 'top-4 right-4'"
+      class="absolute z-30 flex flex-wrap items-center justify-end gap-1.5 sm:gap-2"
+      :style="isPseudoFullscreen ? { top: 'max(0.75rem, env(safe-area-inset-top))', right: 'max(0.75rem, env(safe-area-inset-right))' } : undefined"
+      :class="isPseudoFullscreen ? '' : 'top-2.5 right-2.5 sm:top-4 sm:right-4'"
     >
       <button
         v-if="isPseudoFullscreen"
         type="button"
         @click="isLandscapeRotated = !isLandscapeRotated"
-        class="h-8 px-2.5 rounded bg-charcoal/75 backdrop-blur-md border border-white/15 flex items-center gap-1 text-[11px] text-cream/90 hover:text-cream transition-colors cursor-pointer"
+        class="h-7 sm:h-8 px-2 sm:px-2.5 rounded bg-charcoal/75 backdrop-blur-md border border-white/15 flex items-center gap-1 text-[10px] sm:text-[11px] text-cream/90 hover:text-cream transition-colors cursor-pointer shrink-0"
         :title="isLandscapeRotated ? '恢復直向' : '橫向放大觀看'"
       >
         <span>↻</span>
@@ -475,8 +475,8 @@ onUnmounted(() => {
       <button
         type="button"
         @click="toggleFullscreen"
-        class="rounded bg-charcoal/75 backdrop-blur-md border border-white/15 flex items-center justify-center text-cream/90 hover:text-cream transition-colors cursor-pointer"
-        :class="isPseudoFullscreen ? 'w-8 h-8' : 'w-7 h-7'"
+        class="rounded bg-charcoal/75 backdrop-blur-md border border-white/15 flex items-center justify-center text-cream/90 hover:text-cream transition-colors cursor-pointer shrink-0"
+        :class="isPseudoFullscreen ? 'w-7 h-7 sm:w-8 sm:h-8' : 'w-7 h-7'"
         :title="isFullscreen ? '退出全螢幕' : '全螢幕觀看'"
       >
         <svg v-if="!isFullscreen" class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -516,12 +516,12 @@ onUnmounted(() => {
     </div>
 
     <!-- ── 底部機台資訊與浮水印 ────────────────────────── -->
-    <div class="absolute bottom-3 left-4 z-30 flex items-center gap-3 pointer-events-none">
+    <div class="absolute bottom-2.5 left-2.5 right-2.5 sm:bottom-3 sm:left-4 sm:right-4 z-30 flex flex-wrap items-center gap-1.5 sm:gap-3 pointer-events-none">
       <span class="text-[10px] tracking-wider text-cream/60 uppercase font-mono hidden sm:inline">
         {{ effectiveMachineLabel }} · Live Feed
       </span>
-      <span class="text-cream/30 text-[10px]">·</span>
-      <span class="text-[10px] tracking-widest text-cream/40 uppercase">
+      <span class="text-cream/30 text-[10px] hidden sm:inline">·</span>
+      <span class="text-[10px] tracking-widest text-cream/40 uppercase truncate">
         CloudPrint Atelier Studio
       </span>
     </div>

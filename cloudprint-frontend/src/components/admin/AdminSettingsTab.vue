@@ -154,16 +154,16 @@ function handleSubmit() {
 <template>
   <form @submit.prevent="handleSubmit" class="space-y-6">
     <!-- Top Save Bar -->
-    <div class="bg-linen border border-clay rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-      <div>
+    <div class="bg-linen border border-clay rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+      <div class="min-w-0">
         <h3 class="font-heading text-lg text-charcoal font-medium">
           動態計價、金流與系統設定
         </h3>
-        <p class="text-xs text-warm-gray">
+        <p class="text-xs text-warm-gray break-words">
           儲存後寫入後端 <code class="px-1 py-0.5 bg-cream rounded">data/runtime_config.json</code>，即時套用於切片試算、Worker 快取重算、結帳與前後端頁面。
         </p>
       </div>
-      <div class="flex items-center gap-2.5">
+      <div class="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
         <button
           type="button"
           @click="syncDraftFromConfig(config)"
@@ -182,7 +182,7 @@ function handleSubmit() {
     </div>
 
     <!-- 1. 計價與運費公式 + 試算預覽 -->
-    <section class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-5">
+    <section class="bg-linen border border-clay rounded-xl p-4 sm:p-6 space-y-5">
       <div class="border-b border-clay/60 pb-3">
         <h4 class="font-heading text-base text-charcoal font-medium">計價與運費公式 (Pricing & Shipping)</h4>
         <p class="text-[11px] text-warm-gray mt-0.5">
@@ -283,7 +283,7 @@ function handleSubmit() {
     </section>
 
     <!-- 2. 金流與物流設定 -->
-    <section class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-5">
+    <section class="bg-linen border border-clay rounded-xl p-4 sm:p-6 space-y-5">
       <div class="border-b border-clay/60 pb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h4 class="font-heading text-base text-charcoal font-medium">金流與物流供應商 (Payment & Logistics)</h4>
@@ -361,7 +361,7 @@ function handleSubmit() {
     </section>
 
     <!-- 3. 優惠碼管理 -->
-    <section class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-4">
+    <section class="bg-linen border border-clay rounded-xl p-4 sm:p-6 space-y-4">
       <div class="border-b border-clay/60 pb-3">
         <h4 class="font-heading text-base text-charcoal font-medium">優惠折扣碼管理 (Coupons)</h4>
         <p class="text-[11px] text-warm-gray mt-0.5">
@@ -373,26 +373,26 @@ function handleSubmit() {
         <div
           v-for="(c, idx) in draft.coupons"
           :key="c.code"
-          class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center bg-cream/80 border border-clay/70 rounded-lg p-3 text-xs"
+          class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center bg-cream/80 border border-clay/70 rounded-lg p-3 text-xs min-w-0"
         >
-          <div class="md:col-span-2 space-y-0.5">
-            <div class="font-mono font-semibold text-charcoal">{{ c.code }}</div>
+          <div class="md:col-span-2 space-y-0.5 min-w-0">
+            <div class="font-mono font-semibold text-charcoal break-all">{{ c.code }}</div>
             <div class="text-[11px]" :class="c.max_uses > 0 && c.used_count >= c.max_uses ? 'text-rose font-medium' : 'text-warm-gray'">
               已用 {{ c.used_count ?? 0 }}{{ c.max_uses > 0 ? ` / ${c.max_uses}` : '（不限）' }}
               <span v-if="c.max_uses > 0 && c.used_count >= c.max_uses">· 已額滿</span>
             </div>
           </div>
-          <div class="md:col-span-2 flex items-center gap-1.5">
+          <div class="md:col-span-2 flex items-center gap-1.5 min-w-0">
             <span class="text-warm-gray shrink-0">-NT$</span>
             <input
               v-model.number="c.discount"
               type="number"
               min="1"
               max="10000"
-              class="w-full border border-clay rounded px-2 py-1 bg-linen font-mono text-charcoal"
+              class="w-full min-w-0 border border-clay rounded px-2 py-1 bg-linen font-mono text-charcoal"
             />
           </div>
-          <div class="md:col-span-2 flex items-center gap-1.5">
+          <div class="md:col-span-2 flex items-center gap-1.5 min-w-0">
             <span class="text-warm-gray shrink-0">上限</span>
             <input
               v-model.number="c.max_uses"
@@ -400,19 +400,19 @@ function handleSubmit() {
               min="0"
               max="100000"
               title="總使用次數上限（0 表示不限）"
-              class="w-full border border-clay rounded px-2 py-1 bg-linen font-mono text-charcoal"
+              class="w-full min-w-0 border border-clay rounded px-2 py-1 bg-linen font-mono text-charcoal"
             />
           </div>
-          <div class="md:col-span-4">
+          <div class="md:col-span-4 min-w-0">
             <input
               v-model="c.description"
               type="text"
               maxlength="120"
-              class="w-full border border-clay rounded px-2.5 py-1 bg-linen text-charcoal"
+              class="w-full min-w-0 border border-clay rounded px-2.5 py-1 bg-linen text-charcoal"
               placeholder="優惠說明"
             />
           </div>
-          <div class="md:col-span-2 flex items-center justify-end gap-2.5">
+          <div class="md:col-span-2 flex flex-wrap items-center justify-between md:justify-end gap-2.5">
             <label class="inline-flex items-center gap-1.5 cursor-pointer">
               <input v-model="c.enabled" type="checkbox" class="accent-sage" />
               <span :class="c.enabled ? 'text-sage font-medium' : 'text-warm-gray'">
@@ -483,7 +483,7 @@ function handleSubmit() {
     </section>
 
     <!-- 4. 前後端共用商店資訊、鏡頭方向與運行限制 -->
-    <section class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-5">
+    <section class="bg-linen border border-clay rounded-xl p-4 sm:p-6 space-y-5">
       <div class="border-b border-clay/60 pb-3">
         <h4 class="font-heading text-base text-charcoal font-medium">商店資訊、公告、鏡頭方向與安全限制</h4>
       </div>
@@ -598,20 +598,20 @@ function handleSubmit() {
     </section>
 
     <!-- 5. 基礎建設與機密狀態 (唯讀診斷) -->
-    <section v-if="config" class="bg-linen border border-clay rounded-xl p-5 text-xs text-warm-gray space-y-3">
+    <section v-if="config" class="bg-linen border border-clay rounded-xl p-4 sm:p-5 text-xs text-warm-gray space-y-3">
       <p class="font-medium text-charcoal">基礎建設與驗證狀態（唯讀 · 機密金鑰僅存於伺服器 .env / .env.commerce）</p>
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
+        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1 min-w-0">
           <p class="text-charcoal font-medium">後台安全驗證</p>
           <p>ADMIN_TOKEN：{{ config.security?.admin_token_configured ? '✓ 已設定' : '✗ 未設定' }}</p>
           <p>Zero Trust JWT：{{ config.security?.zero_trust_jwt_configured ? '✓ 已啟用' : '未啟用' }}</p>
         </div>
-        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
+        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1 min-w-0">
           <p class="text-charcoal font-medium">切片節點</p>
           <p>模式：{{ config.slicer?.mock_slicer ? 'Mock 模擬' : 'OrcaSlicer 實切' }}</p>
           <p>遠端切片：{{ config.slicer?.remote_slicer_configured ? '✓ 已連結 Cloud Orca' : '本機切片' }}</p>
         </div>
-        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
+        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1 min-w-0">
           <p class="text-charcoal font-medium">硬體與資產</p>
           <p>已註冊列印機：{{ config.endpoints?.printers_count ?? 0 }} 台（於「印表機管理」維護）</p>
           <p>R2 公開網域：{{ config.endpoints?.r2_public_domain ? '✓ 已設定' : '未設定' }}</p>
@@ -619,10 +619,10 @@ function handleSubmit() {
           <p>Email 微服務：{{ config.endpoints?.mailer_configured ? '✓ 已連結' : '未啟用' }}</p>
           <p>Partner 介面：{{ config.endpoints?.partner_api_configured ? '✓ 已啟用' : '未啟用' }}</p>
         </div>
-        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1">
+        <div class="rounded border border-clay/60 bg-cream/70 p-3 space-y-1 min-w-0">
           <p class="text-charcoal font-medium">公開網域</p>
-          <p class="truncate" :title="config.endpoints?.public_frontend_url">前端：{{ config.endpoints?.public_frontend_url }}</p>
-          <p class="truncate" :title="config.endpoints?.public_backend_url">後端：{{ config.endpoints?.public_backend_url }}</p>
+          <p class="break-all" :title="config.endpoints?.public_frontend_url">前端：{{ config.endpoints?.public_frontend_url }}</p>
+          <p class="break-all" :title="config.endpoints?.public_backend_url">後端：{{ config.endpoints?.public_backend_url }}</p>
         </div>
       </div>
     </section>

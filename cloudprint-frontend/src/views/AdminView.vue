@@ -995,7 +995,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="max-w-6xl mx-auto px-6 py-10">
+  <div class="max-w-6xl mx-auto px-3 sm:px-6 py-5 sm:py-8">
     <!-- 載入驗證狀態 -->
     <div v-if="authChecking" class="py-24 text-center text-sm text-warm-gray">
       正在驗證管理員權限...
@@ -1035,12 +1035,12 @@ onUnmounted(() => {
     <!-- 已驗證：管理主畫面 -->
     <div v-else class="space-y-6 animate-fade-in">
       <!-- 頂部標題列 -->
-      <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-clay/60">
-        <div>
+      <div class="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-4 border-b border-clay/60">
+        <div class="min-w-0">
           <p class="text-[11px] tracking-[0.2em] uppercase text-warm-gray">Atelier Admin Console</p>
-          <h1 class="font-heading text-3xl text-charcoal font-medium">工坊訂單與機台控制台</h1>
+          <h1 class="font-heading text-2xl sm:text-3xl text-charcoal font-medium">工坊訂單與機台控制台</h1>
         </div>
-        <div class="flex items-center gap-3 text-xs">
+        <div class="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
           <span class="px-2.5 py-1 rounded-full bg-linen border border-clay text-warm-gray">
             身分：{{ identity }}
           </span>
@@ -1072,7 +1072,7 @@ onUnmounted(() => {
       </div>
 
       <!-- 多機台即時狀態與控制列 -->
-      <div class="bg-linen border border-clay rounded-xl p-5 sm:p-6 space-y-4">
+      <div class="bg-linen border border-clay rounded-xl p-4 sm:p-6 space-y-4">
         <!-- 機台切換列（多機台時可快速檢視與切換控制對象） -->
         <div v-if="printers.length > 0" class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-clay/60">
           <div class="flex flex-wrap items-center gap-2">
@@ -1274,11 +1274,11 @@ onUnmounted(() => {
       </div>
 
       <!-- 主分頁切換列（5 大模組） -->
-      <div class="flex flex-wrap items-center gap-2 border-b border-clay/70 pb-3">
+      <div class="flex items-center gap-2 overflow-x-auto pb-3 -mx-3 px-3 sm:mx-0 sm:px-0 sm:flex-wrap border-b border-clay/70">
         <button
           type="button"
           @click="activeTab = 'orders'"
-          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           :class="
             activeTab === 'orders'
               ? 'bg-charcoal text-cream'
@@ -1291,7 +1291,7 @@ onUnmounted(() => {
         <button
           type="button"
           @click="activeTab = 'printers'; fetchPrinters()"
-          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           :class="
             activeTab === 'printers'
               ? 'bg-charcoal text-cream'
@@ -1304,7 +1304,7 @@ onUnmounted(() => {
         <button
           type="button"
           @click="activeTab = 'profiles'; fetchProfiles()"
-          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           :class="
             activeTab === 'profiles'
               ? 'bg-charcoal text-cream'
@@ -1317,7 +1317,7 @@ onUnmounted(() => {
         <button
           type="button"
           @click="activeTab = 'settings'; fetchConfig()"
-          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           :class="
             activeTab === 'settings'
               ? 'bg-charcoal text-cream'
@@ -1330,7 +1330,7 @@ onUnmounted(() => {
         <button
           type="button"
           @click="activeTab = 'logs'"
-          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer"
+          class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           :class="
             activeTab === 'logs'
               ? 'bg-charcoal text-cream'
@@ -1391,9 +1391,9 @@ onUnmounted(() => {
           <div
             v-for="o in filteredOrders"
             :key="o.id || o.orderId"
-            class="bg-linen border border-clay rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+            class="bg-linen border border-clay rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 min-w-0"
           >
-            <div class="flex items-start gap-4 min-w-0 flex-1">
+            <div class="flex flex-col sm:flex-row items-start gap-3 sm:gap-4 min-w-0 flex-1 w-full">
               <OrderModelThumb
                 v-if="extractJobIdFromOrder(o)"
                 :job-id="extractJobIdFromOrder(o)"
@@ -1403,9 +1403,9 @@ onUnmounted(() => {
                 :filament-color="getOrderProfileMeta(o).filamentColor"
                 @open="openGcodeModal(o)"
               />
-              <div class="space-y-2 min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2.5">
-                <span class="font-mono text-sm font-semibold text-charcoal">{{ o.id || o.orderId }}</span>
+              <div class="space-y-2 min-w-0 flex-1 w-full">
+              <div class="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
+                <span class="font-mono text-sm font-semibold text-charcoal break-all">{{ o.id || o.orderId }}</span>
                 <span
                   v-if="o.source_app"
                   class="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-800/10 border border-emerald-800/30 text-emerald-900"
@@ -1474,24 +1474,24 @@ onUnmounted(() => {
                 </span>
               </div>
 
-              <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-warm-gray">
+              <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-warm-gray min-w-0">
                 <span>顧客：<strong class="text-charcoal font-medium">{{ o.customer?.name || '訪客' }}</strong>（{{ o.customer?.phone || '無電話' }}）</span>
-                <span>
+                <span class="min-w-0 break-all">
                   信箱：
                   <a
                     v-if="o.customer?.email || o.customer_email"
                     :href="`mailto:${o.customer?.email || o.customer_email}`"
-                    class="font-mono text-charcoal hover:text-terracotta underline decoration-clay underline-offset-2"
+                    class="font-mono text-charcoal hover:text-terracotta underline decoration-clay underline-offset-2 break-all"
                   >
                     {{ o.customer?.email || o.customer_email }}
                   </a>
                   <span v-else class="text-warm-gray/70">未填</span>
                 </span>
                 <span>金額：<strong class="text-charcoal font-medium">NT$ {{ o.pricing?.total_price ?? o.pricing?.total ?? 0 }}</strong>（{{ o.pricing?.weight_g ?? '?' }}g）</span>
-                <span v-if="o.shipping?.storeName">
+                <span v-if="o.shipping?.storeName" class="min-w-0 break-words">
                   取件：{{ o.shipping.storeName }} ({{ o.shipping.storeId || '' }})
                 </span>
-                <span class="font-mono text-[11px]">{{ o.gcode_filename || o.filename }}</span>
+                <span class="font-mono text-[11px] min-w-0 break-all">{{ o.gcode_filename || o.filename }}</span>
               </div>
 
               <div
@@ -1512,11 +1512,11 @@ onUnmounted(() => {
                 <span v-if="o.product_metadata.print_mode" class="font-mono">{{ o.product_metadata.print_mode }}</span>
               </div>
 
-              <div v-if="o.merchant_trade_no || o.trade_no || o.tracking_number || o.payment_error" class="text-[11px] flex flex-wrap gap-4">
-                <span v-if="o.tracking_number" class="text-sage font-mono font-medium">📦 物流單號：{{ o.tracking_number }}</span>
-                <span v-if="o.merchant_trade_no" class="text-warm-gray font-mono">商店單號：{{ o.merchant_trade_no }}</span>
-                <span v-if="o.trade_no" class="text-warm-gray font-mono">綠界交易號：{{ o.trade_no }}</span>
-                <span v-if="o.payment_error" class="text-rose">備註 / 錯誤：{{ o.payment_error }}</span>
+              <div v-if="o.merchant_trade_no || o.trade_no || o.tracking_number || o.payment_error" class="text-[11px] flex flex-wrap gap-x-4 gap-y-1 min-w-0">
+                <span v-if="o.tracking_number" class="text-sage font-mono font-medium break-all">📦 物流單號：{{ o.tracking_number }}</span>
+                <span v-if="o.merchant_trade_no" class="text-warm-gray font-mono break-all">商店單號：{{ o.merchant_trade_no }}</span>
+                <span v-if="o.trade_no" class="text-warm-gray font-mono break-all">綠界交易號：{{ o.trade_no }}</span>
+                <span v-if="o.payment_error" class="text-rose break-words">備註 / 錯誤：{{ o.payment_error }}</span>
               </div>
 
               <!-- 顧客回饋評價 -->
@@ -1555,7 +1555,7 @@ onUnmounted(() => {
             </div>
 
             <!-- 訂單操作按鈕（全面依目標機台 Capabilities 渲染 + 支援手動改派機台） -->
-            <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <div class="flex flex-wrap items-center gap-2 shrink-0 w-full lg:w-auto">
               <select
                 v-if="enabledPrinters.length > 1 && ['pending_payment', 'queued', 'failed', 'stopped'].includes(o.status)"
                 :value="o.resolved_printer_id || ''"

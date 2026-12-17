@@ -51,12 +51,12 @@ function onPricingFocusOut(event) {
 </script>
 
 <template>
-  <div class="min-h-screen flex flex-col">
+  <div class="min-h-screen flex flex-col overflow-x-hidden">
     <!-- ── Header ──────────────────────────────── -->
     <header class="border-b border-clay/50">
-      <div class="max-w-6xl mx-auto px-6 py-5 flex items-center justify-between">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 sm:py-5 flex flex-wrap items-center justify-between gap-y-2 gap-x-3">
         <!-- Logo -->
-        <router-link to="/" class="group flex items-center gap-3">
+        <router-link to="/" class="group flex items-center gap-2.5 sm:gap-3 shrink-0">
           <div class="w-9 h-9 rounded-full border border-clay bg-oatmeal/70 flex items-center justify-center text-charcoal group-hover:border-terracotta transition-colors duration-300">
             <BrandLogo class="w-6 h-6" />
           </div>
@@ -67,7 +67,7 @@ function onPricingFocusOut(event) {
         </router-link>
 
         <!-- Nav -->
-        <nav class="flex items-center gap-3.5 sm:gap-6">
+        <nav class="flex items-center gap-x-3 gap-y-1.5 sm:gap-6 flex-wrap justify-end">
           <!-- 價目表（最左邊，懸浮視窗） -->
           <div
             class="relative"
@@ -82,7 +82,7 @@ function onPricingFocusOut(event) {
               :aria-expanded="pricingOpen"
               aria-describedby="pricing-popover"
               @click="pricingOpen = !pricingOpen"
-              class="inline-flex items-center gap-1 text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide cursor-pointer"
+              class="inline-flex items-center gap-1 text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide cursor-pointer whitespace-nowrap"
               :class="{ 'text-charcoal': pricingOpen }"
             >
               <span>價目表</span>
@@ -106,14 +106,14 @@ function onPricingFocusOut(event) {
               id="pricing-popover"
               role="region"
               aria-label="計價方式與價目表"
-              class="absolute left-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-full pt-3 z-50 transition-all duration-200 ease-out origin-top"
+              class="fixed left-4 right-4 top-16 sm:absolute sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:top-full sm:w-80 pt-3 z-50 transition-all duration-200 ease-out origin-top"
               :class="
                 pricingOpen
                   ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto visible'
                   : 'opacity-0 scale-95 -translate-y-1 pointer-events-none invisible'
               "
             >
-              <div class="w-72 sm:w-80 rounded-xl border border-clay bg-cream/95 backdrop-blur-md p-5 shadow-xl text-left">
+              <div class="w-full sm:w-80 max-w-sm mx-auto rounded-xl border border-clay bg-cream/95 backdrop-blur-md p-5 shadow-xl text-left">
                 <div class="flex items-start justify-between border-b border-clay/60 pb-3 mb-4">
                   <div>
                     <span class="text-[10px] tracking-[0.2em] uppercase text-light-gray block mb-0.5">
@@ -194,7 +194,7 @@ function onPricingFocusOut(event) {
             <a
               :href="href"
               @click="onGuideNavClick($event, navigate)"
-              class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+              class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide whitespace-nowrap"
               :class="{ 'text-charcoal font-medium': isGuide }"
             >
               使用教學
@@ -204,7 +204,7 @@ function onPricingFocusOut(event) {
           <!-- 聯絡我們（含免責聲明） -->
           <router-link
             to="/contact"
-            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide whitespace-nowrap"
             :class="{ 'text-charcoal font-medium': isContact }"
           >
             聯絡我們
@@ -212,7 +212,7 @@ function onPricingFocusOut(event) {
 
           <router-link
             to="/"
-            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide whitespace-nowrap"
             :class="{ 'text-charcoal font-medium': isHome }"
           >
             代印服務
@@ -220,7 +220,7 @@ function onPricingFocusOut(event) {
 
           <router-link
             to="/order/search"
-            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide"
+            class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide whitespace-nowrap"
           >
             訂單查詢
           </router-link>
@@ -279,7 +279,7 @@ function onPricingFocusOut(event) {
 
     <!-- ── Footer & Contact Info (Single Compact Row) ── -->
     <footer class="border-t border-clay/50 mt-auto">
-      <div class="max-w-6xl mx-auto px-6 py-4 flex flex-col lg:flex-row items-center justify-between gap-y-2 gap-x-6 text-xs text-light-gray">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-col lg:flex-row items-center justify-between gap-y-2 gap-x-6 text-xs text-light-gray text-center">
         <div class="flex items-center gap-2 shrink-0">
           <span class="font-heading text-sm text-warm-gray">CloudPrint</span>
           <span aria-hidden="true" class="text-clay">·</span>

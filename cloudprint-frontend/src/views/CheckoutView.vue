@@ -441,17 +441,17 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-screen py-10 bg-cream">
+  <div class="min-h-screen bg-cream">
     <!-- 載入中過渡 -->
-    <div v-if="!pricingData" class="max-w-5xl mx-auto px-6 py-20 text-center font-body text-warm-gray animate-fade-in">
+    <div v-if="!pricingData" class="max-w-5xl mx-auto px-4 sm:px-6 py-16 sm:py-20 text-center font-body text-warm-gray animate-fade-in">
       <div class="w-8 h-8 mx-auto mb-4 border-2 border-clay border-t-terracotta rounded-full animate-spin"></div>
       <p class="text-xs tracking-[0.2em] uppercase font-light">正在載入訂單摘要...</p>
     </div>
 
     <!-- 結帳主要內容 -->
-    <div v-else class="max-w-5xl mx-auto px-6 animate-fade-in font-body">
+    <div v-else class="max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-12 animate-fade-in font-body">
       <!-- 頂部返回連結 -->
-      <div class="mb-8 flex items-center justify-between">
+      <div class="mb-6 sm:mb-8 flex flex-wrap items-center justify-between gap-2">
         <router-link
           to="/"
           class="inline-flex items-center gap-2 text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 group"
@@ -477,16 +477,16 @@ onMounted(() => {
       <!-- 優惠碼套用提示橫幅 -->
       <div
         v-if="appliedCoupon"
-        class="mb-6 p-4 rounded-lg bg-sage/15 border border-sage/40 flex items-center justify-between gap-4 animate-fade-in text-xs text-charcoal"
+        class="mb-6 p-4 rounded-lg bg-sage/15 border border-sage/40 flex flex-wrap items-center justify-between gap-3 animate-fade-in text-xs text-charcoal"
       >
-        <div class="flex items-center gap-2.5">
-          <span class="w-2 h-2 rounded-full bg-sage"></span>
-          <span class="font-medium">{{ promoMessage }}</span>
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="w-2 h-2 rounded-full bg-sage shrink-0"></span>
+          <span class="font-medium break-words">{{ promoMessage }}</span>
         </div>
         <button
           type="button"
           @click="cancelPromoCode"
-          class="text-stone hover:text-charcoal underline underline-offset-2 cursor-pointer text-[11px]"
+          class="text-stone hover:text-charcoal underline underline-offset-2 cursor-pointer text-[11px] shrink-0"
         >
           取消套用
         </button>
@@ -515,8 +515,8 @@ onMounted(() => {
       <!-- 兩欄式佈局 (左 2 欄 訂單摘要，右 3 欄 收件與模式) -->
       <div class="grid grid-cols-1 lg:grid-cols-5 gap-8 lg:gap-10 items-start">
         <!-- ── 左欄 (col-span-2)：訂單摘要 ──────────────────────── -->
-        <div class="lg:col-span-2">
-          <div class="bg-linen border border-clay rounded-lg p-6 sm:p-8 sticky top-8 shadow-sm">
+        <div class="lg:col-span-2 min-w-0">
+          <div class="bg-linen border border-clay rounded-lg p-5 sm:p-8 lg:sticky lg:top-8 shadow-sm min-w-0">
             <!-- 區塊標題 -->
             <div class="flex items-baseline justify-between mb-6 pb-3 border-b border-clay/60">
               <h2 class="font-heading text-2xl text-charcoal font-medium">
@@ -617,19 +617,19 @@ onMounted(() => {
               <label class="block text-[11px] tracking-[0.15em] uppercase text-warm-gray mb-2">
                 優惠折扣碼 (Promo Code)
               </label>
-              <div class="flex gap-2">
+              <div class="flex flex-col sm:flex-row gap-2">
                 <input
                   v-model="promoCodeInput"
                   type="text"
                   placeholder="輸入優惠碼"
                   @keydown.enter.prevent="applyPromoCode()"
-                  class="flex-1 border border-clay rounded px-3 py-2 bg-cream text-charcoal text-xs font-mono uppercase focus:outline-none focus:border-terracotta"
+                  class="min-w-0 flex-1 border border-clay rounded px-3 py-2 bg-cream text-charcoal text-xs font-mono uppercase focus:outline-none focus:border-terracotta"
                 />
                 <button
                   type="button"
                   :disabled="promoChecking"
                   @click="applyPromoCode()"
-                  class="px-3.5 py-2 rounded bg-stone/20 hover:bg-stone/30 disabled:opacity-50 text-charcoal text-xs font-medium cursor-pointer transition-colors"
+                  class="px-3.5 py-2 rounded bg-stone/20 hover:bg-stone/30 disabled:opacity-50 text-charcoal text-xs font-medium cursor-pointer transition-colors shrink-0"
                 >
                   {{ promoChecking ? '驗證中…' : '套用' }}
                 </button>
@@ -643,7 +643,7 @@ onMounted(() => {
             <div class="border-t border-clay my-6"></div>
 
             <!-- 總計 -->
-            <div class="flex items-baseline justify-between pt-1">
+            <div class="flex flex-wrap items-baseline justify-between gap-2 pt-1">
               <div>
                 <span class="block text-xs tracking-[0.15em] uppercase text-warm-gray">
                   應付總額
@@ -680,10 +680,10 @@ onMounted(() => {
         </div>
 
         <!-- ── 右欄 (col-span-3)：收件資訊 + 雙軌下單表單 ──────────── -->
-        <div class="lg:col-span-3">
-          <div class="bg-linen border border-clay rounded-lg p-6 sm:p-8 shadow-sm">
+        <div class="lg:col-span-3 min-w-0">
+          <div class="bg-linen border border-clay rounded-lg p-5 sm:p-8 shadow-sm min-w-0">
             <!-- 區塊標題 -->
-            <div class="flex items-baseline justify-between mb-8 pb-3 border-b border-clay/60">
+            <div class="flex flex-wrap items-baseline justify-between gap-2 mb-6 sm:mb-8 pb-3 border-b border-clay/60">
               <div>
                 <h2 class="font-heading text-2xl text-charcoal font-medium">
                   寄送方式與收件資料

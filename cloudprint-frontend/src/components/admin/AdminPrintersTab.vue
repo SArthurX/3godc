@@ -435,17 +435,17 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
 <template>
   <div class="space-y-5">
     <!-- 頂部操作列 -->
-    <div class="bg-linen border border-clay rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-      <div>
+    <div class="bg-linen border border-clay rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+      <div class="min-w-0">
         <h3 class="font-heading text-lg text-charcoal font-medium">
           多印表機群組與連線管理 (Printer Fleet)
         </h3>
-        <p class="text-xs text-warm-gray mt-0.5">
+        <p class="text-xs text-warm-gray mt-0.5 break-words">
           所有機台 IP、攝影機網址、驅動能力與 .3mf 綁定集中寫入 <code class="px-1 py-0.5 bg-cream rounded">data/runtime_config.json</code>，免修改 <code class="px-1 py-0.5 bg-cream rounded">.env</code> 即時熱重載生效。
         </p>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
         <button
           type="button"
           @click="emit('refresh')"
@@ -475,7 +475,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
     <form
       v-if="editorOpen"
       @submit.prevent="handleSubmit"
-      class="bg-cream border-2 border-terracotta/40 rounded-xl p-5 sm:p-6 space-y-5 shadow-xs"
+      class="bg-cream border-2 border-terracotta/40 rounded-xl p-4 sm:p-6 space-y-5 shadow-xs"
     >
       <div class="flex flex-wrap items-center justify-between gap-3 border-b border-clay/60 pb-3">
         <div>
@@ -623,7 +623,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             />
           </label>
 
-          <label class="block space-y-1.5 sm:col-span-3 lg:col-span-2">
+          <label class="block space-y-1.5 sm:col-span-2 lg:col-span-2 min-w-0">
             <span class="text-warm-gray">攝影機 MJPEG 串流網址（選填）</span>
             <input
               v-model="form.webcam_stream_url"
@@ -637,7 +637,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             />
           </label>
 
-          <label class="block space-y-1.5 sm:col-span-3 lg:col-span-1">
+          <label class="block space-y-1.5 sm:col-span-2 lg:col-span-1 min-w-0">
             <span class="text-warm-gray">攝影機單張快照網址（選填）</span>
             <input
               v-model="form.webcam_snapshot_url"
@@ -784,7 +784,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
                     class="w-full border border-clay rounded px-2.5 py-1.5 bg-linen text-xs text-charcoal"
                   />
                 </div>
-                <label class="sm:col-span-2 inline-flex items-center gap-1.5 text-[11px] text-warm-gray cursor-pointer justify-end">
+                <label class="sm:col-span-2 inline-flex items-center gap-1.5 text-[11px] text-warm-gray cursor-pointer justify-start sm:justify-end">
                   <input v-model="form.slot_hidden[String(s.slot)]" type="checkbox" class="accent-rose" />
                   <span>前台隱藏</span>
                 </label>
@@ -1005,18 +1005,18 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
       <div
         v-for="p in printers"
         :key="p.id"
-        class="bg-linen border rounded-xl p-5 flex flex-col justify-between gap-4"
-        :class="p.enabled ? 'border-clay' : 'border-clay/60 opacity-75'"
+        class="bg-linen border rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0"
+        :class="p.enabled !== false ? 'border-clay' : 'border-clay/60 opacity-80'"
       >
-        <div class="space-y-3">
+        <div class="space-y-3 min-w-0">
           <!-- 標題列 -->
-          <div class="flex flex-wrap items-start justify-between gap-2">
-            <div class="space-y-1">
-              <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-start justify-between gap-2.5">
+            <div class="space-y-1 min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
                 <span
                   class="w-2.5 h-2.5 rounded-full shrink-0"
                   :class="
-                    !p.enabled
+                    p.enabled === false
                       ? 'bg-stone'
                       : p.capabilities?.supports_telemetry
                         ? p.telemetry?.is_connected
@@ -1025,8 +1025,8 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
                         : 'bg-indigo-500'
                   "
                 ></span>
-                <h4 class="font-heading text-base text-charcoal font-medium">{{ p.name }}</h4>
-                <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-cream border border-clay text-warm-gray">
+                <h4 class="font-heading text-base text-charcoal font-medium break-words">{{ p.name }}</h4>
+                <span class="font-mono text-[11px] px-1.5 py-0.5 rounded bg-cream border border-clay text-warm-gray break-all">
                   {{ p.id }}
                 </span>
                 <span
@@ -1034,12 +1034,6 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
                   class="text-[10px] px-2 py-0.5 rounded-full bg-terracotta/15 text-terracotta border border-terracotta/30 font-medium"
                 >
                   ★ 預設機台
-                </span>
-                <span
-                  v-if="!p.enabled"
-                  class="text-[10px] px-2 py-0.5 rounded-full bg-stone/15 text-warm-gray border border-clay"
-                >
-                  已停用
                 </span>
               </div>
 
@@ -1088,7 +1082,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
           </div>
 
           <!-- 即時遙測或能力資訊 -->
-          <div class="rounded-lg border border-clay/60 bg-cream/75 p-3 text-xs space-y-1.5">
+          <div class="rounded-lg border border-clay/60 bg-cream/75 p-3 text-xs space-y-1.5 min-w-0">
             <template v-if="p.capabilities?.supports_telemetry">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="text-warm-gray">
@@ -1101,12 +1095,12 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
                   噴嘴 {{ p.telemetry?.nozzle_temp ?? 0 }}°C / 熱床 {{ p.telemetry?.bed_temp ?? 0 }}°C
                 </span>
               </div>
-              <p v-if="p.host" class="font-mono text-[11px] text-warm-gray truncate" :title="p.host">
+              <p v-if="p.host" class="font-mono text-[11px] text-warm-gray min-w-0 break-all" :title="p.host">
                 位址：{{ p.host }}
               </p>
               <p
                 v-if="p.driver === 'bambu_bridge' && (p.driver_options?.bambu_ip || p.driver_options?.bambu_serial || p.has_driver_secret)"
-                class="font-mono text-[11px] text-warm-gray flex flex-wrap gap-x-3 gap-y-0.5"
+                class="font-mono text-[11px] text-warm-gray flex flex-wrap gap-x-3 gap-y-0.5 min-w-0 break-all"
               >
                 <span v-if="p.driver_options?.bambu_ip">區網 IP：{{ p.driver_options.bambu_ip }}</span>
                 <span v-if="p.driver_options?.bambu_serial">序號：{{ p.driver_options.bambu_serial }}</span>
