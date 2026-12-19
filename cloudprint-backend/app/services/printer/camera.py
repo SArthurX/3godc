@@ -51,6 +51,7 @@ class CameraBroadcaster:
         self.latest_frame: Optional[bytes] = None
         self.is_camera_online: bool = False
         self.status_message: str = "攝影機未連線"
+        self.customer_stream_paused: bool = False
         self._label = label
         self._stream_url_getter = stream_url_getter or (lambda: "")
         self._headers_getter = headers_getter or (lambda: {})
@@ -120,6 +121,52 @@ class CameraBroadcaster:
             logger.info(f"🔒 [{self._label}] 已主動切斷 {closed} 條舊訂單攝影機連線（新訂單: {active_order_id}）")
         return closed
 
+    async def set_customer_stream_paused(self, paused: bool) -> bool:
+        """暫停或恢復對顧客端的即時影像推送（管理員端不受影響，仍可持續監看）。"""
+        next_paused = bool(paused)
+        self.customer_stream_paused = next_paused
+        targets: list[tuple[WebSocket, asyncio.Queue]] = []
+        async with self._lock:
+            for ws, q in list(self.subscribers.items()):
+                if not self.subscriber_orders.get(ws):
+                    continue  # 管理員連線不受影響
+                if next_paused:
+                    while not q.empty():
+                        try:
+                            q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                elif self.latest_frame:
+                    if q.full():
+                        try:
+                            q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                    try:
+                        q.put_nowait(self.latest_frame)
+                    except asyncio.QueueFull:
+                        pass
+                targets.append((ws, q))
+
+        payload = json.dumps(
+            {
+                "type": "status",
+                "connected": False if next_paused else self.is_camera_online,
+                "paused": next_paused,
+                "message": (
+                    "工坊巡檢與機台微調中，即時影像暫時關閉"
+                    if next_paused
+                    else self.status_message
+                ),
+            }
+        )
+        for ws, _ in targets:
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                pass
+        return next_paused
+
     async def handle_client(self, websocket: WebSocket, *, order_id: Optional[str] = None):
         """處理單一客戶端的 WebSocket 生命週期與流暢發送迴圈。"""
         if len(self.subscribers) >= MAX_TOTAL_SUBSCRIBERS:
@@ -137,8 +184,9 @@ class CameraBroadcaster:
             active_count = len(self.subscribers)
             logger.info(f"📹 攝影機觀看者連入 (當前線上: {active_count})")
 
-            # 若有現成最新影格，第一時間放入佇列秒開
-            if self.latest_frame:
+            # 顧客連線若處於工坊暫停對外串流狀態，不推送影格並回報中性巡檢提示
+            is_paused_customer = bool(order_id and self.customer_stream_paused)
+            if self.latest_frame and not is_paused_customer:
                 await client_queue.put(self.latest_frame)
 
             # 推送目前連線狀態
@@ -146,8 +194,13 @@ class CameraBroadcaster:
                 await websocket.send_text(
                     json.dumps({
                         "type": "status",
-                        "connected": self.is_camera_online,
-                        "message": self.status_message,
+                        "connected": False if is_paused_customer else self.is_camera_online,
+                        "paused": is_paused_customer,
+                        "message": (
+                            "工坊巡檢與機台微調中，即時影像暫時關閉"
+                            if is_paused_customer
+                            else self.status_message
+                        ),
                     })
                 )
             except Exception:
@@ -257,6 +310,8 @@ class CameraBroadcaster:
 
         async with self._lock:
             for ws in list(self.subscribers.keys()):
+                if self.customer_stream_paused and self.subscriber_orders.get(ws):
+                    continue
                 try:
                     await ws.send_text(payload)
                 except Exception:
@@ -268,6 +323,8 @@ class CameraBroadcaster:
 
         async with self._lock:
             for ws, q in list(self.subscribers.items()):
+                if self.customer_stream_paused and self.subscriber_orders.get(ws):
+                    continue
                 # 若佇列已滿（觀眾網路嚴重卡頓），滑動擠掉最舊的一張，騰出空間給新圖
                 if q.full():
                     try:

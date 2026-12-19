@@ -209,6 +209,8 @@ async def get_snapshot(
         )
 
     cam_bc = printer_registry.get_camera_broadcaster(resolved_pid)
+    if cam_bc.customer_stream_paused and not verify_admin_auth(authorization, cf_access_jwt):
+        return Response(status_code=503, content="工坊巡檢與機台微調中，即時影像暫時關閉")
     if cam_bc.latest_frame:
         return Response(content=cam_bc.latest_frame, media_type="image/jpeg")
 

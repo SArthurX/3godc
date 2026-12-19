@@ -524,6 +524,32 @@ async function toggleAutoDispatchNext(printer) {
   }
 }
 
+async function toggleCustomerCameraStream(printer) {
+  const target = printer || selectedPrinter.value
+  if (!target?.id) return
+  const nextPaused = !Boolean(target.camera_stream_paused)
+  actionBusyId.value = `__cam_pause_${target.id}`
+  try {
+    const resp = await fetch(`/api/v1/admin/printers/${encodeURIComponent(target.id)}/camera-pause`, {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ paused: nextPaused }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '切換顧客端即時畫面狀態失敗', true)
+      return
+    }
+    target.camera_stream_paused = Boolean(data.camera_stream_paused)
+    showBanner(
+      data.message ||
+        (target.camera_stream_paused ? '已暫停顧客端即時畫面' : '已恢復顧客端即時畫面')
+    )
+  } finally {
+    actionBusyId.value = ''
+  }
+}
+
 function getOrderCaps(order) {
   if (order?.printer_capabilities) return order.printer_capabilities
   return {
@@ -1360,6 +1386,26 @@ onUnmounted(() => {
             </button>
 
             <button
+              v-if="selectedCapabilities.supports_camera && selectedPrinter"
+              type="button"
+              @click="toggleCustomerCameraStream(selectedPrinter)"
+              :disabled="!!actionBusyId"
+              class="px-3.5 py-2 rounded border text-xs cursor-pointer transition-colors disabled:opacity-50"
+              :class="
+                selectedPrinter.camera_stream_paused
+                  ? 'border-amber-600 bg-amber-600 text-cream hover:bg-amber-700'
+                  : 'border-amber-600/40 bg-amber-500/10 text-amber-900 hover:bg-amber-500/20'
+              "
+              :title="
+                selectedPrinter.camera_stream_paused
+                  ? '顧客端畫面目前隱藏中（管理員仍可觀看），點此恢復對外串流'
+                  : '暫停對顧客端推送即時畫面（管理員仍可監看），方便現場巡檢或排除異常'
+              "
+            >
+              {{ selectedPrinter.camera_stream_paused ? '👁 恢復顧客畫面' : '🙈 暫停顧客畫面' }}
+            </button>
+
+            <button
               v-if="selectedCapabilities.supports_pause_resume && selectedTelemetry?.state === 'printing'"
               type="button"
               @click="pausePrint"
@@ -1905,8 +1951,10 @@ onUnmounted(() => {
       :action-busy-id="actionBusyId"
       :camera-flip-vertical="selectedPrinter?.camera_flip_vertical ?? systemConfig?.site?.camera_flip_vertical ?? true"
       :camera-mirror-horizontal="selectedPrinter?.camera_mirror_horizontal ?? systemConfig?.site?.camera_mirror_horizontal ?? false"
+      :customer-stream-paused="Boolean(selectedPrinter?.camera_stream_paused)"
       :machine-label="displayMachineName"
       @close="cameraModalOpen = false"
+      @toggle-customer-stream="toggleCustomerCameraStream(selectedPrinter)"
       @pause="pausePrint"
       @resume="resumePrint"
       @cancel="cancelActivePrint"

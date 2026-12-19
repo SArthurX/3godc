@@ -300,6 +300,7 @@ async def _build_fleet_status_list(all_orders: list[dict]) -> list[dict]:
         entry["telemetry"] = t_dict
         entry["queue_count"] = queue_counts.get(drv.printer_id, 0)
         entry["printing_order_id"] = printing_orders.get(drv.printer_id)
+        entry["camera_stream_paused"] = printer_registry.get_camera_broadcaster(drv.printer_id).customer_stream_paused
         fleet.append(entry)
     return fleet
 
@@ -1392,6 +1393,37 @@ async def admin_emergency_stop(
         )
     logger.warning(f"🚨 管理員 ({identity}) 觸發機台緊急停止 (M112, printer={req.printer_id})！")
     return await execute_emergency_stop(mark_all_printing=True, printer_id=req.printer_id)
+
+
+class CameraPauseRequest(BaseModel):
+    paused: bool = Field(..., description="True 暫停顧客端即時串流，False 恢復顧客端即時串流")
+
+
+@router.post("/printers/{printer_id}/camera-pause", summary="管理員暫停或恢復指定機台對顧客端之即時影像串流")
+async def admin_toggle_customer_camera_pause(
+    printer_id: str,
+    req: CameraPauseRequest,
+    identity: str = Depends(require_admin),
+):
+    driver = printer_registry.get(printer_id)
+    if not driver:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到指定的列印機: {printer_id}")
+    cam_bc = printer_registry.get_camera_broadcaster(driver.printer_id)
+    paused = await cam_bc.set_customer_stream_paused(req.paused)
+    if paused:
+        logger.info(f"🙈 管理員 ({identity}) 已暫停機台「{driver.name}」({driver.printer_id}) 顧客端即時串流")
+    else:
+        logger.info(f"👁️ 管理員 ({identity}) 已恢復機台「{driver.name}」({driver.printer_id}) 顧客端即時串流")
+    return {
+        "success": True,
+        "printer_id": driver.printer_id,
+        "camera_stream_paused": paused,
+        "message": (
+            f"已暫停「{driver.name}」顧客端即時畫面（管理員監控維持可見）"
+            if paused
+            else f"已恢復「{driver.name}」顧客端即時畫面！"
+        ),
+    }
 
 
 @router.post("/printer/camera/ticket", summary="管理員不限狀態隨時取得指定機台即時攝影機連線票券")

@@ -260,6 +260,16 @@ async function connectWebSocket() {
               streamStatus.value = 'offline'
               setStatusMsg('liveStream.msgEnded', null, payload.message || '')
               cleanupWebSocket()
+            } else if (payload.paused === true) {
+              streamStatus.value = 'offline'
+              if (imgEl.value) {
+                imgEl.value.removeAttribute('src')
+              }
+              if (currentBlobUrl) {
+                URL.revokeObjectURL(currentBlobUrl)
+                currentBlobUrl = null
+              }
+              setStatusMsg('liveStream.msgPausedByStudio', null, payload.message || '')
             } else if (payload.connected === false) {
               streamStatus.value = 'offline'
               setStatusMsg('liveStream.msgCameraOffline', null, payload.message || '')

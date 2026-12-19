@@ -50,6 +50,7 @@
 | `POST` | `/api/v1/admin/printer/dispatch` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 在該機台獨立互斥鎖保護下開印指定訂單或指定 `printer_id` 之 FIFO 下一筆 | 回傳 `401`（非遠端派工／未註冊機台回 `409`） |
 | `POST` | `/api/v1/admin/printer/pause`<br>`/resume` · `/cancel` · `/firmware-restart` · `/emergency-stop` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 針對指定 `printer_id`（預設系統預設機台）執行暫停、續印、溫和終止、韌體重啟或 `M112` 急停，影響範圍嚴格隔離於該機台 | 回傳 `401` / `400` / `409` |
 | `POST` | `/api/v1/admin/printer/camera/ticket` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 不限狀態隨時換取綁定 `?printer_id=` 之 60 秒一次性攝影機 WebSocket 連線票券 | 回傳 `401` |
+| `POST` | `/api/v1/admin/printers/{printer_id}/camera-pause` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 暫停／恢復單一機台的「顧客端」即時鏡頭串流與快照（管理員仍可即時監看；顧客端立即收到巡檢中提示並清除凍結畫面） | 回傳 `401`（機台不存在回 `404`） |
 | `GET/PUT` | `/api/v1/admin/config` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 檢視或熱更新計價公式（含每克材料費、每小時工時費、起印費、運費）、金流模式、優惠碼、網站設定與機台群組摘要 | 回傳 `401` |
 | `GET/POST/DELETE` | `/api/v1/admin/slicer/profiles*` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 列出、上傳、切換啟用或刪除 `data/profiles/` 中之 `.3mf` 切片設定檔（並自動同步至遠端 `orca-slicer`） | 回傳 `401` |
 | `GET/POST` | `/api/v1/admin/logs` · `/logs/stream` · `/logs/clear` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 查詢、即時 SSE 串流或清空跨服務（`backend` + `orca` + `mailer`）脫敏系統日誌（支援 `?service=` 與 `?level=` 篩選） | 回傳 `401` |
@@ -73,7 +74,7 @@
 | 方法 | 路徑 | 所在檔案 | 管理員 (`ADMIN_TOKEN`) 權限 | 顧客 (`X-Order-Token`) 權限與生命週期 |
 | :--- | :--- | :--- | :--- | :--- |
 | `POST` | `/api/v1/printer/camera/ticket` | [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) | 隨時可換取 60 秒單次有效的攝影機 WebSocket `ticket` | 僅限訂單**正於機台上實際列印中**（`status == "printing"` 且當前 G-code 檔名與訂單相符，由 `is_order_on_printer()` 驗證）或**完工後 30 分鐘內** (`finished_at` 30m 內) 可換取票券；`pending_payment` / `queued` 一律回 `403` |
-| `GET` | `/api/v1/printer/snapshot` | [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) | 隨時可擷取機台 JPEG 快照 | 需帶 `X-Order-Token` Header，放行條件同上（實際列印中或完工後 30 分鐘內） |
+| `GET` | `/api/v1/printer/snapshot` | [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) | 隨時可擷取機台 JPEG 快照（不受顧客畫面暫停影響） | 需帶 `X-Order-Token` Header，放行條件同上（實際列印中或完工後 30 分鐘內；若管理員暫停顧客畫面則回 `503`） |
 | `GET` | `/api/v1/printer/stream-info` | [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) | 隨時可查詢串流代理端點 | 需帶 `X-Order-Token` Header，放行條件同上 |
 | `WS` | `/api/v1/printer/camera/ws` | [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) & [`camera.py`](../cloudprint-backend/app/services/camera.py) | 可憑 `Authorization` Header 或一次性 `?ticket=` 連線觀看 | 顧客必須先呼叫 `POST /camera/ticket` 取得 60 秒單次有效的 `?ticket=<ticket>` 才能建立 WebSocket 連線（票券用過即焚） |
 | `POST` | `/api/v1/printer/emergency-stop` | [`printer.py`](../cloudprint-backend/app/api/v1/printer.py) | 隨時可觸發 `M112` 緊急停機 | 需帶 `X-Order-Token` Header，且由 `is_order_on_printer()` 嚴格驗證**該訂單必須正在機台上實際列印中（比對 Moonraker 狀態與 G-code 檔名）**。`pending_payment` / `queued` / 已完工訂單嚴禁觸發；觸發成功後狀態更新為 `stopped` |

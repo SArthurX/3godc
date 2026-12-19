@@ -484,6 +484,54 @@ class TestMultiPrinterFleetAPIAndPolymorphicDispatch(unittest.TestCase):
                 )
                 self.assertEqual(reprint_busy.status_code, 409)
 
+    def test_customer_camera_stream_pause_hides_customer_only(self) -> None:
+        import asyncio
+        import json
+        from app.services.printer.camera import CameraBroadcaster
+
+        async def _run() -> None:
+            bc = CameraBroadcaster(label="test_cam")
+            bc.is_camera_online = True
+            bc.status_message = "即時畫面連線中"
+
+            cust_ws = mock.AsyncMock()
+            admin_ws = mock.AsyncMock()
+            cust_q: asyncio.Queue = asyncio.Queue(maxsize=5)
+            admin_q: asyncio.Queue = asyncio.Queue(maxsize=5)
+            bc.subscribers[cust_ws] = cust_q
+            bc.subscriber_orders[cust_ws] = "ORD-CUST-1"
+            bc.subscribers[admin_ws] = admin_q
+            bc.subscriber_orders[admin_ws] = None
+
+            # 1. 暫停前：顧客與管理員都收到影格
+            await bc._dispatch_frame(b"\xff\xd8frame1\xff\xd9")
+            self.assertEqual(cust_q.qsize(), 1)
+            self.assertEqual(admin_q.qsize(), 1)
+
+            # 2. 按下暫停顧客串流：顧客佇列清空、收到 paused=True 狀態，後續影格僅送管理員
+            await bc.set_customer_stream_paused(True)
+            self.assertTrue(bc.customer_stream_paused)
+            self.assertEqual(cust_q.qsize(), 0)
+            cust_ws.send_text.assert_awaited()
+            sent_pause = json.loads(cust_ws.send_text.call_args.args[0])
+            self.assertTrue(sent_pause["paused"])
+            self.assertFalse(sent_pause["connected"])
+            admin_ws.send_text.assert_not_awaited()
+
+            await bc._dispatch_frame(b"\xff\xd8frame2\xff\xd9")
+            self.assertEqual(cust_q.qsize(), 0)
+            self.assertEqual(admin_q.qsize(), 2)
+
+            # 3. 恢復顧客串流：立刻推入最新影格並通知 paused=False
+            await bc.set_customer_stream_paused(False)
+            self.assertFalse(bc.customer_stream_paused)
+            self.assertEqual(cust_q.qsize(), 1)
+            sent_resume = json.loads(cust_ws.send_text.call_args.args[0])
+            self.assertFalse(sent_resume["paused"])
+            self.assertTrue(sent_resume["connected"])
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

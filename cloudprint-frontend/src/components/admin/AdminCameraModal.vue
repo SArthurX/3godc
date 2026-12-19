@@ -39,9 +39,13 @@ const props = defineProps({
     type: Object,
     default: () => ({}),
   },
+  customerStreamPaused: {
+    type: Boolean,
+    default: false,
+  },
 })
 
-const emit = defineEmits(['close', 'pause', 'resume', 'cancel', 'estop'])
+const emit = defineEmits(['close', 'pause', 'resume', 'cancel', 'estop', 'toggle-customer-stream'])
 
 function onKeydown(e) {
   if (e.key === 'Escape' && props.open) {
@@ -106,7 +110,13 @@ onUnmounted(() => {
         </div>
 
         <!-- Stream Body -->
-        <div class="p-4 bg-charcoal/5">
+        <div class="p-4 bg-charcoal/5 space-y-3">
+          <div
+            v-if="customerStreamPaused"
+            class="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>🙈 目前已暫停顧客端即時畫面（僅管理員可見）；處理完畢後請記得按「恢復顧客畫面」。</span>
+          </div>
           <LiveStream
             v-if="open"
             :admin-mode="true"
@@ -126,6 +136,19 @@ onUnmounted(() => {
           </p>
 
           <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              :disabled="!!actionBusyId"
+              @click="emit('toggle-customer-stream')"
+              class="px-3 py-1.5 rounded border text-xs font-medium cursor-pointer transition-colors disabled:opacity-50"
+              :class="
+                customerStreamPaused
+                  ? 'border-amber-600 bg-amber-600 text-cream hover:bg-amber-700'
+                  : 'border-amber-600/40 bg-amber-500/10 text-amber-900 hover:bg-amber-500/20'
+              "
+            >
+              {{ customerStreamPaused ? '👁 恢復顧客畫面' : '🙈 暫停顧客畫面' }}
+            </button>
             <button
               v-if="capabilities?.supports_pause_resume !== false && printer?.state === 'printing'"
               type="button"
