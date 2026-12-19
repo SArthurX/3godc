@@ -107,7 +107,7 @@ const disclaimers = [
   },
   {
     title: '六、建模結構風險與列印瑕疵處理原則',
-    body: '列印蝦疵多數源於模型本身之建模問題（例如懸空結構缺乏足夠支撐、壁厚過薄、接觸底面積過小或重心不穩等結構問題）；若有大型物件需求，建議可拆分為多個部件分次列印後再行組裝，以提升成型成功率。若因模型結構或支撐問題導致列印瑕疵，因機台工時與線材皆已實際耗損，恕不退還任何費用，我們仍會將具列印瑕疵之成品妥善包裝並完成出貨。',
+    body: '列印瑕疵多數源於模型本身之建模問題（例如懸空結構缺乏足夠支撐、壁厚過薄、接觸底面積過小或重心不穩等結構問題）；若有大型物件需求，建議可拆分為多個部件分次列印後再行組裝，以提升成型成功率。若因模型結構或支撐問題導致列印瑕疵，因機台工時與線材皆已實際耗損，恕不退還任何費用，我們仍會將具列印瑕疵之成品妥善包裝並完成出貨。',
   },
 ]
 </script>
@@ -137,7 +137,7 @@ const disclaimers = [
       <address class="not-italic">
         <dl
           class="grid grid-cols-1 gap-x-8 gap-y-5 text-sm"
-          :class="contactInfo.phone ? 'sm:grid-cols-2' : 'sm:grid-cols-3'"
+          :class="contactInfo.lineUrl ? 'sm:grid-cols-2' : 'sm:grid-cols-3'"
         >
           <div class="min-w-0">
             <dt class="text-xs tracking-[0.15em] uppercase text-light-gray mb-1">電子信箱 Email</dt>
@@ -153,14 +153,17 @@ const disclaimers = [
             </dd>
           </div>
 
-          <div v-if="contactInfo.phone">
-            <dt class="text-xs tracking-[0.15em] uppercase text-light-gray mb-1">聯絡電話 Phone</dt>
+          <div v-if="contactInfo.lineUrl">
+            <dt class="text-xs tracking-[0.15em] uppercase text-light-gray mb-1">官方 LINE</dt>
             <dd class="text-charcoal font-medium">
               <a
-                :href="`tel:${contactInfo.phone}`"
-                class="hover:text-terracotta transition-colors underline underline-offset-4"
+                :href="contactInfo.lineUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1.5 hover:text-terracotta transition-colors underline underline-offset-4"
               >
-                {{ contactInfo.phone }}
+                <span class="w-2 h-2 rounded-full bg-[#06C755] shrink-0" aria-hidden="true"></span>
+                <span>加入官方 LINE 好友 ↗</span>
               </a>
             </dd>
           </div>

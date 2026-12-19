@@ -239,6 +239,7 @@ class SiteConfigPatch(BaseModel):
     site_announcement: str = Field(default="", max_length=240)
     contact_email: str = Field(default="", max_length=120)
     contact_phone: str = Field(default="", max_length=40)
+    contact_line_url: str | None = Field(default=None, max_length=200)
     contact_hours: str = Field(default="", max_length=80)
     contact_location: str = Field(default="", max_length=80)
     camera_flip_vertical: bool = True

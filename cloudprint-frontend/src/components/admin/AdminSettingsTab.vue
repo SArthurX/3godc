@@ -47,6 +47,7 @@ const draft = reactive({
     site_announcement: '',
     contact_email: '',
     contact_phone: '',
+    contact_line_url: '',
     contact_hours: '',
     contact_location: '',
     camera_flip_vertical: true,
@@ -539,6 +540,17 @@ function handleSubmit() {
             v-model="draft.site.contact_phone"
             type="text"
             placeholder="09xx-xxx-xxx"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
+          />
+        </label>
+
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray">官方 LINE 連結（留空將沿用 Worker 環境變數設定）</span>
+          <input
+            v-model="draft.site.contact_line_url"
+            type="url"
+            maxlength="200"
+            placeholder="https://lin.ee/xxxxxxx"
             class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
           />
         </label>

@@ -84,6 +84,7 @@ async def get_public_site_config():
     return {
         "email": site["contact_email"],
         "phone": site["contact_phone"],
+        "line_url": site["contact_line_url"],
         "hours": site["contact_hours"],
         "location": site["contact_location"],
         "announcement": site["site_announcement"],

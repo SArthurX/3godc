@@ -61,6 +61,7 @@ async function routeRequest(request, env, ctx) {
     if (url.pathname === '/api/v1/site-config' && request.method === 'GET') {
       const fallbackEmail = env.CONTACT_EMAIL || env.VITE_CONTACT_EMAIL || ''
       const fallbackPhone = env.CONTACT_PHONE || env.VITE_CONTACT_PHONE || ''
+      const fallbackLineUrl = env.CONTACT_LINE_URL || env.VITE_CONTACT_LINE_URL || ''
       const wsBaseUrl = env.TUNNEL_BACKEND_URL
         ? String(env.TUNNEL_BACKEND_URL).trim().replace(/^http/i, 'ws').replace(/\/+$/, '')
         : ''
@@ -83,6 +84,7 @@ async function routeRequest(request, env, ctx) {
                 ...backendCfg,
                 email: backendCfg?.email || fallbackEmail,
                 phone: backendCfg?.phone || fallbackPhone,
+                line_url: backendCfg?.line_url || fallbackLineUrl,
                 ws_base_url: wsBaseUrl || backendCfg?.ws_base_url || '',
               },
               200,
@@ -95,6 +97,7 @@ async function routeRequest(request, env, ctx) {
         {
           email: fallbackEmail,
           phone: fallbackPhone,
+          line_url: fallbackLineUrl,
           ws_base_url: wsBaseUrl,
         },
         200,

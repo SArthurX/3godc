@@ -36,6 +36,15 @@ logger = logging.getLogger(__name__)
 RUNTIME_CONFIG_FILE = Path("./data/runtime_config.json")
 _COUPON_CODE_RE = re.compile(r"^[A-Z0-9_-]{2,32}$")
 
+
+def _normalize_contact_line_url(raw_url: Any) -> str:
+    cleaned = str(raw_url or "").strip()[:200]
+    if not cleaned:
+        return ""
+    if cleaned.startswith(("https://", "http://")):
+        return cleaned
+    return ""
+
 DEFAULT_COUPONS: list[dict[str, Any]] = [
     {
         "code": "WELCOME20",
@@ -212,6 +221,7 @@ class RuntimeConfigStore:
             "site_announcement": str(raw.get("site_announcement") or "").strip()[:240],
             "contact_email": str(raw.get("contact_email") or "").strip()[:120],
             "contact_phone": str(raw.get("contact_phone") or "").strip()[:40],
+            "contact_line_url": _normalize_contact_line_url(raw.get("contact_line_url")),
             "contact_hours": str(raw.get("contact_hours") or "").strip()[:80],
             "contact_location": str(raw.get("contact_location") or "").strip()[:80],
             "camera_flip_vertical": bool(raw.get("camera_flip_vertical", True)),
@@ -484,6 +494,8 @@ class RuntimeConfigStore:
                 ):
                     if key in in_s:
                         cur_s[key] = str(in_s[key] or "").strip()[:limit]
+                if "contact_line_url" in in_s and in_s["contact_line_url"] is not None:
+                    cur_s["contact_line_url"] = _normalize_contact_line_url(in_s["contact_line_url"])
                 if "camera_flip_vertical" in in_s:
                     cur_s["camera_flip_vertical"] = bool(in_s["camera_flip_vertical"])
                 if "camera_mirror_horizontal" in in_s:

@@ -15,6 +15,7 @@ export const pricingInfo = reactive({
 export const contactInfo = reactive({
   email: import.meta.env.VITE_CONTACT_EMAIL || '',
   phone: import.meta.env.VITE_CONTACT_PHONE || '',
+  lineUrl: import.meta.env.VITE_CONTACT_LINE_URL || '',
   hours: '',
   location: '',
 })
@@ -295,6 +296,7 @@ export function applySiteConfigPayload(data) {
 
   if (data.email) contactInfo.email = data.email
   if (data.phone) contactInfo.phone = data.phone
+  if (data.line_url !== undefined) contactInfo.lineUrl = String(data.line_url || '').trim()
   if (typeof data.hours === 'string' && data.hours) contactInfo.hours = data.hours
   if (typeof data.location === 'string' && data.location) contactInfo.location = data.location
   if (typeof data.announcement === 'string') siteMeta.announcement = data.announcement
