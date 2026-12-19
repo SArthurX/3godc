@@ -1765,6 +1765,95 @@ class TestBambuHeatingAndTimelineStatus(unittest.TestCase):
         )
         self.assertEqual(resolve_timeline_status(t_klipper_print), "printing")
 
+    def test_order_sync_ignores_stale_finish_on_same_filename_reprint_and_start_print_clears_cache(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from app.main import _decide_printing_order_action
+        from app.services.printer.moonraker import PrinterTelemetry
+
+        t0 = datetime(2026, 12, 19, 4, 7, 45, tzinfo=timezone.utc)
+        order = {
+            "id": "CP20261219-be39ce",
+            "status": "printing",
+            "gcode_filename": "9d021065618f.gcode",
+            "started_at": t0.isoformat(),
+            "seen_on_printer": False,
+        }
+
+        # 1. 重印同檔名剛開印 3 秒：機台仍殘留上一單 FINISH (COMPLETE) + 同檔名，絕不可誤判完工
+        stale_complete = PrinterTelemetry(
+            state=PrinterState.COMPLETE,
+            is_connected=True,
+            filename="9d021065618f.gcode",
+            progress=1.0,
+        )
+        self.assertEqual(
+            _decide_printing_order_action(order, stale_complete, now_dt=t0 + timedelta(seconds=3)),
+            "keep",
+        )
+        # 即使過了 40 秒仍從未進入 PRINTING，依然不可誤判 completed
+        self.assertEqual(
+            _decide_printing_order_action(order, stale_complete, now_dt=t0 + timedelta(seconds=40)),
+            "keep",
+        )
+        # 超過 120 秒始終未啟動 → 標記 fail_never_started（不誤發完工信）
+        self.assertEqual(
+            _decide_printing_order_action(order, stale_complete, now_dt=t0 + timedelta(seconds=125)),
+            "fail_never_started",
+        )
+
+        # 2. 8 秒後機台進入 PREPARE/PRINTING（即使副檔名為 .gcode.3mf）→ 標記 seen_on_printer
+        active_print = PrinterTelemetry(
+            state=PrinterState.PRINTING,
+            is_connected=True,
+            filename="9d021065618f.gcode.3mf",
+            progress=0.0,
+            is_preparing=True,
+        )
+        self.assertEqual(
+            _decide_printing_order_action(order, active_print, now_dt=t0 + timedelta(seconds=8)),
+            "mark_seen",
+        )
+
+        # 3. 確認上機後，若 Bambu 階段切換短暫回傳同檔名 STANDBY，仍維持 keep 不誤判完工
+        order["seen_on_printer"] = True
+        brief_standby = PrinterTelemetry(
+            state=PrinterState.STANDBY,
+            is_connected=True,
+            filename="9d021065618f.gcode",
+        )
+        self.assertEqual(
+            _decide_printing_order_action(order, brief_standby, now_dt=t0 + timedelta(seconds=20)),
+            "keep",
+        )
+
+        # 4. 實際印完回報 COMPLETE → 正常轉 completed
+        self.assertEqual(
+            _decide_printing_order_action(order, stale_complete, now_dt=t0 + timedelta(seconds=600)),
+            "complete",
+        )
+
+        # 5. BambuMQTTClient.start_print() 發送成功後立即清除殘留 FINISH 狀態
+        mqtt_mod = self._load_bambu_mqtt_module()
+        client = mqtt_mod.BambuMQTTClient(host="192.168.0.100", serial="0300CA5B2000084", access_code="12345678")
+        client._connected = True
+        client._publish = mock.MagicMock(return_value=True)
+        client.apply_report_payload({
+            "print": {
+                "gcode_state": "FINISH",
+                "stg_cur": 255,
+                "mc_percent": 100,
+                "layer_num": 120,
+                "total_layer_num": 120,
+                "subtask_name": "9d021065618f.gcode",
+            }
+        })
+        self.assertEqual(client.get_telemetry()["state"], "complete")
+        self.assertTrue(client.start_print("9d021065618f.gcode.3mf", subtask_name="9d021065618f.gcode"))
+        after_start = client.get_telemetry()
+        self.assertEqual(after_start["state"], "standby")
+        self.assertEqual(after_start["mc_percent"], 0)
+        self.assertEqual(after_start["layer_num"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

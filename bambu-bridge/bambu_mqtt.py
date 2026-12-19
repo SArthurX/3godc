@@ -544,7 +544,21 @@ class BambuMQTTClient:
             ]
             print_cmd["ams_mapping"] = cleaned_mapping or [0]
         payload = {"print": print_cmd}
-        return self._publish(payload)
+        ok = self._publish(payload)
+        if ok:
+            # 立即清除上一筆任務殘留的 FINISH / FAILED 終態，避免剛開印前幾秒 /telemetry 回傳舊完工狀態
+            with self._lock:
+                prev_st = str(self._raw_print.get("gcode_state") or "").strip().upper()
+                if prev_st in ("FINISH", "FAILED", "IDLE", ""):
+                    self._raw_print["gcode_state"] = "IDLE"
+                    self._raw_print["mc_percent"] = 0
+                    self._raw_print["layer_num"] = 0
+                    self._raw_print["total_layer_num"] = 0
+                    self._raw_print["stg_cur"] = -1
+                    self._raw_print["subtask_name"] = clean_subtask
+                    self._last_mapped_state = "standby"
+                    self._print_started_ts = None
+        return ok
 
     def pause_print(self) -> bool:
         return self._publish(

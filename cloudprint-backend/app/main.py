@@ -46,12 +46,92 @@ def _parse_iso_dt(value: object) -> datetime | None:
         return None
 
 
+def _normalize_print_stem(filename: str) -> str:
+    name = Path(filename or "").name.strip().lower()
+    for suffix in (".gcode.3mf", ".3mf", ".gcode"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _print_filenames_match(order_file: str, current_file: str) -> bool:
+    a = Path(order_file or "").name.strip().lower()
+    b = Path(current_file or "").name.strip().lower()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    stem_a = _normalize_print_stem(a)
+    stem_b = _normalize_print_stem(b)
+    return bool(stem_a and stem_a == stem_b)
+
+
+def _decide_printing_order_action(
+    order: dict,
+    telemetry,
+    *,
+    now_dt: datetime,
+    startup_grace_sec: float = 30.0,
+    never_started_timeout_sec: float = 120.0,
+) -> str:
+    """
+    判定 printing 訂單在本次背景遙測輪詢應採取的狀態動作：
+    - "keep"               維持 printing 不動
+    - "mark_seen"          首次確認機台實際進入本單列印／預熱，寫入 seen_on_printer=True
+    - "complete"           確認曾經印過且機台已完工，轉 completed 並排程完工信
+    - "fail"               機台回報 error / cancelled，轉 failed
+    - "fail_never_started" 開印後逾時始終未偵測到機台開印，轉 failed（不誤發完工信）
+    """
+    from app.services.printer.moonraker import PrinterState
+
+    current = Path(telemetry.filename or "").name
+    order_file = Path(order.get("gcode_filename") or order.get("filename") or "").name
+    mine = _print_filenames_match(order_file, current)
+    is_generic_plate = (not current) or current.lower().startswith("plate_")
+    seen_on_printer = bool(order.get("seen_on_printer"))
+    started_dt = _parse_iso_dt(order.get("started_at")) or _parse_iso_dt(order.get("created_at"))
+    elapsed_sec = max(0.0, (now_dt - started_dt).total_seconds()) if started_dt else never_started_timeout_sec
+
+    if telemetry.state in (PrinterState.PRINTING, PrinterState.PAUSED):
+        if mine or (not seen_on_printer and is_generic_plate and elapsed_sec < never_started_timeout_sec):
+            return "keep" if seen_on_printer else "mark_seen"
+        if seen_on_printer:
+            return "complete"
+        if elapsed_sec >= never_started_timeout_sec:
+            return "fail_never_started"
+        return "keep"
+
+    if not telemetry.is_connected:
+        return "keep"
+
+    # 尚未親眼見過機台進入本單 PRINTING/PAUSED 前，絕不可因上一筆殘留的 FINISH/COMPLETE 誤判完工
+    if not seen_on_printer:
+        if elapsed_sec < startup_grace_sec:
+            return "keep"
+        if telemetry.state in (PrinterState.ERROR, PrinterState.CANCELLED):
+            return "fail"
+        if elapsed_sec >= never_started_timeout_sec and telemetry.state in (
+            PrinterState.STANDBY,
+            PrinterState.COMPLETE,
+        ):
+            return "fail_never_started"
+        return "keep"
+
+    # 已確認上機列印過（seen_on_printer=True）
+    if telemetry.state == PrinterState.COMPLETE:
+        return "complete"
+    if telemetry.state in (PrinterState.ERROR, PrinterState.CANCELLED):
+        return "fail"
+    if telemetry.state == PrinterState.STANDBY and not mine:
+        return "complete"
+    return "keep"
+
+
 async def _order_status_sync():
     """多機台背景排程：每 5 秒巡迴所有支援遙測之列印機，廣播 SSE 並精準同步該機台之 printing 訂單。"""
     from app.commerce.router import schedule_partner_status_callback
     from app.services.notifications.mailer import schedule_order_completed_email
     from app.services.orders.store import order_store
-    from app.services.printer.moonraker import PrinterState
     from app.services.printer.registry import printer_registry
 
     startup_grace_sec = 30.0
@@ -87,49 +167,48 @@ async def _order_status_sync():
                         if not oid:
                             continue
                         order_file = Path(o.get("gcode_filename") or o.get("filename") or "").name
-                        mine = bool(order_file and order_file == current)
-                        seen_on_printer = bool(o.get("seen_on_printer"))
-                        transitioned_event = ""
-                        updated_order = None
-
-                        if mine and t.state in (PrinterState.PRINTING, PrinterState.PAUSED):
-                            if not seen_on_printer:
-                                order_store.update(oid, {"seen_on_printer": True})
-                                o["seen_on_printer"] = True
+                        action = _decide_printing_order_action(
+                            o,
+                            t,
+                            now_dt=now_dt,
+                            startup_grace_sec=startup_grace_sec,
+                            never_started_timeout_sec=never_started_timeout_sec,
+                        )
+                        if action == "keep":
+                            continue
+                        if action == "mark_seen":
+                            order_store.update(oid, {"seen_on_printer": True})
+                            o["seen_on_printer"] = True
+                            logger.info(
+                                f"🖨️ 訂單 {oid} 已於機台 {drv.printer_id} 確認進入列印 "
+                                f"(狀態: {t.state.value}, 檔案: {current or order_file})"
+                            )
                             continue
 
-                        if mine and t.state == PrinterState.COMPLETE:
+                        transitioned_event = ""
+                        updated_order = None
+                        if action == "complete":
+                            logger.info(
+                                f"🏁 訂單 {oid} 列印完成 (機台: {drv.printer_id}, "
+                                f"狀態: {t.state.value}, 檔案: {current or order_file})"
+                            )
                             updated_order = order_store.update(oid, {"status": "completed", "finished_at": now_iso})
                             schedule_order_completed_email(oid)
                             transitioned_event = "completed"
-                        elif mine and t.state in (PrinterState.ERROR, PrinterState.CANCELLED):
+                        elif action == "fail":
+                            logger.warning(
+                                f"❌ 訂單 {oid} 列印異常或取消 (機台: {drv.printer_id}, "
+                                f"狀態: {t.state.value}, 檔案: {current or order_file})"
+                            )
                             updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
                             transitioned_event = "failed"
-                        elif not mine and t.is_connected:
-                            started_dt = _parse_iso_dt(o.get("started_at")) or _parse_iso_dt(o.get("created_at"))
-                            elapsed_sec = (now_dt - started_dt).total_seconds() if started_dt else never_started_timeout_sec
-
-                            # 剛下發開印後保留啟動寬限期，等待 Klipper/Moonraker 載入檔案並回報 printing
-                            if not seen_on_printer and elapsed_sec < startup_grace_sec:
-                                continue
-
-                            if t.state in (PrinterState.ERROR, PrinterState.CANCELLED):
-                                updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
-                                transitioned_event = "failed"
-                            elif t.state == PrinterState.COMPLETE or (
-                                seen_on_printer
-                                and t.state in (PrinterState.STANDBY, PrinterState.PRINTING, PrinterState.PAUSED)
-                            ):
-                                updated_order = order_store.update(oid, {"status": "completed", "finished_at": now_iso})
-                                schedule_order_completed_email(oid)
-                                transitioned_event = "completed"
-                            elif not seen_on_printer and elapsed_sec >= never_started_timeout_sec and t.state == PrinterState.STANDBY:
-                                logger.warning(
-                                    f"⚠️ 訂單 {oid} 開印後超過 {int(never_started_timeout_sec)} 秒仍未在機台 "
-                                    f"{drv.printer_id} 偵測到列印狀態，標記為 failed（不誤發完工信）"
-                                )
-                                updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
-                                transitioned_event = "failed"
+                        elif action == "fail_never_started":
+                            logger.warning(
+                                f"⚠️ 訂單 {oid} 開印後超過 {int(never_started_timeout_sec)} 秒仍未在機台 "
+                                f"{drv.printer_id} 偵測到列印狀態（目前狀態: {t.state.value}），標記為 failed（不誤發完工信）"
+                            )
+                            updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                            transitioned_event = "failed"
 
                         if transitioned_event and updated_order:
                             schedule_partner_status_callback(updated_order, transitioned_event)

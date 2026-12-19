@@ -26,6 +26,14 @@ COMPLETED_CAMERA_GRACE_SEC = 60.0  # 完工後 1 分鐘內可觀看成品，逾�
 _camera_tickets: dict[str, tuple[float, str | None, str | None]] = {}
 
 
+def _normalize_stem(filename: str) -> str:
+    name = Path(filename or "").name.strip().lower()
+    for suffix in (".gcode.3mf", ".3mf", ".gcode"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
 def is_order_on_printer(order: dict, telemetry) -> bool:
     """訂單必須是 printing，且機台當下正在印這張訂單的 G-code。"""
     if order.get("status") != "printing":
@@ -35,7 +43,17 @@ def is_order_on_printer(order: dict, telemetry) -> bool:
     expected_name = order.get("gcode_filename") or order.get("filename")
     if not expected_name:
         return False
-    return Path(telemetry.filename or "").name == Path(expected_name).name
+    cur = Path(telemetry.filename or "").name.strip().lower()
+    exp = Path(expected_name).name.strip().lower()
+    if cur == exp:
+        return True
+    stem_exp = _normalize_stem(exp)
+    if cur and stem_exp and _normalize_stem(cur) == stem_exp:
+        return True
+    # Bambu LAN 模式若回報通用 plate_1.gcode 且訂單已確認上機 (seen_on_printer)，仍視為本單列印中
+    if order.get("seen_on_printer") and (not cur or cur.startswith("plate_")):
+        return True
+    return False
 
 
 def has_other_printing_order_on_printer(
