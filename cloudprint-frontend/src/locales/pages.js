@@ -74,7 +74,7 @@ export const pagesZh = {
     ecpayCtaMulti: '前往綠界安全付款（刷卡 / 轉帳）',
     cvsPickupTitle: '7-11 店到店取貨',
     onlineOrderBadge: '線上下單',
-    cvsDescEcpay: '付款完成後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市取貨（請攜帶證件領取）。',
+    cvsDescEcpay: '付款完成後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市取貨。',
     cvsDescDirect: '送出訂單後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市取貨。',
     shippingShortLabel: '運費',
     fieldName: '收件人真實姓名',

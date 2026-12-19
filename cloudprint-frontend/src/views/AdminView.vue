@@ -5,6 +5,7 @@ import AdminLogsTab from '../components/admin/AdminLogsTab.vue'
 import AdminPrintersTab from '../components/admin/AdminPrintersTab.vue'
 import AdminProfilesTab from '../components/admin/AdminProfilesTab.vue'
 import AdminSettingsTab from '../components/admin/AdminSettingsTab.vue'
+import AdminStatsTab from '../components/admin/AdminStatsTab.vue'
 import OrderGcodeModal from '../components/OrderGcodeModal.vue'
 import OrderModelThumb from '../components/OrderModelThumb.vue'
 import { loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
@@ -25,9 +26,12 @@ const downloadingModelId = ref('')
 const bannerMessage = ref('')
 const bannerIsError = ref(false)
 
-const activeTab = ref('orders') // 'orders' | 'printers' | 'profiles' | 'settings' | 'logs'
+const activeTab = ref('orders') // 'orders' | 'printers' | 'profiles' | 'stats' | 'settings' | 'logs'
 const cameraModalOpen = ref(false)
 const gcodePreviewOrder = ref(null)
+const sliceStats = ref(null)
+const sliceStatsLoading = ref(false)
+const telegramBusy = ref(false)
 
 const statusFilter = ref('all')
 const printerFilter = ref('all')
@@ -962,6 +966,59 @@ async function saveRuntimeConfig(payload) {
   }
 }
 
+async function fetchSliceStats() {
+  sliceStatsLoading.value = true
+  try {
+    const resp = await fetch('/api/v1/admin/stats/slices?days=14', { headers: buildHeaders() })
+    if (!resp.ok) return
+    sliceStats.value = await resp.json()
+  } catch (_) {
+  } finally {
+    sliceStatsLoading.value = false
+  }
+}
+
+async function testTelegramNotification({ bot_token, chat_id }) {
+  telegramBusy.value = true
+  try {
+    const resp = await fetch('/api/v1/admin/notifications/telegram/test', {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ bot_token: bot_token || null, chat_id: chat_id || null }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || 'Telegram 測試推播失敗', true)
+      return
+    }
+    showBanner(data.message || '已發送 Telegram 測試推播！')
+  } finally {
+    telegramBusy.value = false
+  }
+}
+
+async function detectTelegramChat({ bot_token, onDetected }) {
+  telegramBusy.value = true
+  try {
+    const resp = await fetch('/api/v1/admin/notifications/telegram/detect-chat', {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ bot_token: bot_token || null }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '無法偵測 Telegram Chat ID', true)
+      return
+    }
+    if (typeof onDetected === 'function') {
+      onDetected(data.chat_id)
+    }
+    showBanner(`已偵測到 Chat ID：${data.chat_id}（${data.label || data.chat_type || 'Telegram'}），請記得按儲存套用！`)
+  } finally {
+    telegramBusy.value = false
+  }
+}
+
 function getOrderNote(order) {
   return String(
     order?.shipping?.combineNotes ||
@@ -1504,6 +1561,19 @@ onUnmounted(() => {
 
         <button
           type="button"
+          @click="activeTab = 'stats'; fetchSliceStats()"
+          class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+          :class="
+            activeTab === 'stats'
+              ? 'bg-charcoal text-cream'
+              : 'bg-linen border border-clay text-warm-gray hover:text-charcoal'
+          "
+        >
+          📊 切片統計
+        </button>
+
+        <button
+          type="button"
           @click="activeTab = 'settings'; fetchConfig()"
           class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
           :class="
@@ -1915,12 +1985,23 @@ onUnmounted(() => {
         @refresh="fetchProfiles"
       />
 
-      <!-- 分頁四：計價、金流、優惠碼與系統設定 -->
+      <!-- 分頁四：切片使用量與轉換統計 -->
+      <AdminStatsTab
+        v-else-if="activeTab === 'stats'"
+        :stats="sliceStats"
+        :loading="sliceStatsLoading"
+        @refresh="fetchSliceStats"
+      />
+
+      <!-- 分頁五：計價、金流、優惠碼與系統設定 -->
       <AdminSettingsTab
         v-else-if="activeTab === 'settings'"
         :config="systemConfig"
         :saving="savingConfig"
+        :telegram-busy="telegramBusy"
         @save="saveRuntimeConfig"
+        @test-telegram="testTelegramNotification"
+        @detect-telegram-chat="detectTelegramChat"
       />
 
       <!-- 分頁五：即時系統日誌監測 (SSE) -->

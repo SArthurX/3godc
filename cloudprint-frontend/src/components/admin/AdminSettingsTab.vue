@@ -11,9 +11,13 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  telegramBusy: {
+    type: Boolean,
+    default: false,
+  },
 })
 
-const emit = defineEmits(['save'])
+const emit = defineEmits(['save', 'test-telegram', 'detect-telegram-chat'])
 
 const previewWeightG = ref(25)
 const previewTimeMin = ref(90)
@@ -57,6 +61,13 @@ const draft = reactive({
     max_upload_size_mb: 50,
     slice_timeout_sec: 120,
   },
+  notifications: {
+    telegram_enabled: true,
+    telegram_bot_token: '',
+    clear_telegram_bot_token: false,
+    telegram_chat_id: '',
+    admin_order_email_enabled: true,
+  },
 })
 
 function syncDraftFromConfig(cfg) {
@@ -72,6 +83,13 @@ function syncDraftFromConfig(cfg) {
   }
   if (cfg.site) Object.assign(draft.site, cfg.site)
   if (cfg.operations) Object.assign(draft.operations, cfg.operations)
+  if (cfg.notifications) {
+    draft.notifications.telegram_enabled = Boolean(cfg.notifications.telegram_enabled)
+    draft.notifications.telegram_chat_id = String(cfg.notifications.telegram_chat_id || '')
+    draft.notifications.admin_order_email_enabled = Boolean(cfg.notifications.admin_order_email_enabled)
+    draft.notifications.telegram_bot_token = ''
+    draft.notifications.clear_telegram_bot_token = false
+  }
 }
 
 watch(() => props.config, (val) => syncDraftFromConfig(val), { immediate: true, deep: true })
@@ -136,6 +154,16 @@ function removeCoupon(idx) {
 }
 
 function handleSubmit() {
+  const notifPatch = {
+    telegram_enabled: Boolean(draft.notifications.telegram_enabled),
+    telegram_chat_id: String(draft.notifications.telegram_chat_id || '').trim(),
+    admin_order_email_enabled: Boolean(draft.notifications.admin_order_email_enabled),
+    clear_telegram_bot_token: Boolean(draft.notifications.clear_telegram_bot_token),
+  }
+  if (draft.notifications.telegram_bot_token.trim()) {
+    notifPatch.telegram_bot_token = draft.notifications.telegram_bot_token.trim()
+  }
+
   emit('save', {
     pricing: { ...draft.pricing },
     commerce: { ...draft.commerce },
@@ -148,6 +176,23 @@ function handleSubmit() {
     })),
     site: { ...draft.site },
     operations: { ...draft.operations },
+    notifications: notifPatch,
+  })
+}
+
+function handleDetectTelegramChat() {
+  emit('detect-telegram-chat', {
+    bot_token: draft.notifications.telegram_bot_token.trim() || null,
+    onDetected(chatId) {
+      if (chatId) draft.notifications.telegram_chat_id = String(chatId)
+    },
+  })
+}
+
+function handleTestTelegram() {
+  emit('test-telegram', {
+    bot_token: draft.notifications.telegram_bot_token.trim() || null,
+    chat_id: draft.notifications.telegram_chat_id.trim() || null,
   })
 }
 </script>
@@ -606,6 +651,104 @@ function handleSubmit() {
           <input v-model="draft.site.camera_mirror_horizontal" type="checkbox" class="accent-terracotta w-4 h-4" />
           <span class="text-charcoal">攝影機畫面左右鏡像翻轉</span>
         </label>
+      </div>
+    </section>
+
+    <!-- 4.5 即時通知設定（Telegram Bot 與管理員新訂單 Email） -->
+    <section class="bg-linen border border-clay rounded-xl p-4 sm:p-6 space-y-5">
+      <div class="border-b border-clay/60 pb-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 class="font-heading text-base text-charcoal font-medium">管理員即時通知 (Telegram Bot & Email)</h4>
+          <p class="text-[11px] text-warm-gray mt-0.5">
+            新訂單付款成立、列印完工、機台異常急停、顧客留言／回饋／改門市時主動通知；Bot Token 採唯寫遮罩儲存（權限 0600）
+          </p>
+        </div>
+        <span
+          class="px-2 py-0.5 rounded border text-[11px]"
+          :class="
+            config?.notifications?.has_telegram_bot_token && config?.notifications?.telegram_chat_id
+              ? 'bg-sage/15 text-sage border-sage/30'
+              : 'bg-cream text-warm-gray border-clay'
+          "
+        >
+          Telegram Bot：{{
+            config?.notifications?.has_telegram_bot_token && config?.notifications?.telegram_chat_id
+              ? '✓ 已就緒'
+              : '尚未完成設定'
+          }}
+        </span>
+      </div>
+
+      <div class="flex flex-wrap gap-3 text-xs">
+        <label class="inline-flex items-center gap-2 px-3 py-2 rounded border border-clay bg-cream cursor-pointer">
+          <input v-model="draft.notifications.admin_order_email_enabled" type="checkbox" class="accent-terracotta w-4 h-4" />
+          <span class="text-charcoal">新訂單付款成立時寄送通知信至工作室客服信箱</span>
+        </label>
+        <label class="inline-flex items-center gap-2 px-3 py-2 rounded border border-clay bg-cream cursor-pointer">
+          <input v-model="draft.notifications.telegram_enabled" type="checkbox" class="accent-terracotta w-4 h-4" />
+          <span class="text-charcoal">啟用 Telegram Bot 即時推播</span>
+        </label>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+        <label class="block space-y-1.5">
+          <span class="text-warm-gray flex items-center justify-between gap-2">
+            <span>Telegram Bot Token（唯寫遮罩）</span>
+            <span v-if="config?.notifications?.has_telegram_bot_token" class="text-[11px] text-sage">
+              {{ config.notifications.telegram_bot_token_from_env ? '✓ 來自 .env' : '✓ 已儲存（留空保留原值）' }}
+            </span>
+          </span>
+          <input
+            v-model="draft.notifications.telegram_bot_token"
+            type="password"
+            autocomplete="new-password"
+            :placeholder="config?.notifications?.has_telegram_bot_token ? '••••••••••（如需更換請貼入新 Token）' : '123456789:AAH...'"
+            class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+          />
+          <label
+            v-if="config?.notifications?.has_telegram_bot_token && !config?.notifications?.telegram_bot_token_from_env"
+            class="inline-flex items-center gap-1.5 text-[11px] text-rose cursor-pointer"
+          >
+            <input v-model="draft.notifications.clear_telegram_bot_token" type="checkbox" class="accent-rose" />
+            <span>清除已儲存的 Bot Token</span>
+          </label>
+        </label>
+
+        <div class="space-y-1.5">
+          <label class="block space-y-1.5">
+            <span class="text-warm-gray">Telegram Chat ID（先到 Telegram 對 Bot 傳 /start 再按自動偵測）</span>
+            <div class="flex gap-2">
+              <input
+                v-model="draft.notifications.telegram_chat_id"
+                type="text"
+                placeholder="例：123456789"
+                class="flex-1 min-w-0 border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"
+              />
+              <button
+                type="button"
+                @click="handleDetectTelegramChat"
+                :disabled="telegramBusy"
+                class="px-3 py-2 rounded border border-clay bg-cream hover:border-terracotta text-charcoal whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                🔍 自動偵測
+              </button>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+        <p class="text-[11px] text-warm-gray">
+          填完 Token 與 Chat ID 後可先按右側測試推播，確認收到訊息後記得點上方「儲存設定並立即生效」。
+        </p>
+        <button
+          type="button"
+          @click="handleTestTelegram"
+          :disabled="telegramBusy"
+          class="px-3.5 py-2 rounded border border-terracotta/50 bg-terracotta/10 hover:bg-terracotta/20 text-charcoal font-medium cursor-pointer disabled:opacity-50"
+        >
+          {{ telegramBusy ? '發送中…' : '🔔 發送 Telegram 測試推播' }}
+        </button>
       </div>
     </section>
 
