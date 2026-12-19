@@ -510,7 +510,8 @@ class SlicerService:
             cmd.extend(["--orient", "0"])
 
         cmd.append("--ensure-on-bed")
-        cmd.extend(["--arrange", "1"])
+        # 停用 i3 機型預設的 --align-to-y-axis 與自由旋轉，避免排盤把規則零件依凸包對角線轉成斜角
+        cmd.extend(["--arrange", "1", "--align-to-y-axis=0", "--allow-rotations=0"])
 
         extracted_cfg_path = output_dir / "profile_settings.json"
         base_cfg_bytes = select_filament_slot_in_cfg(profile.cli_settings_json, filament_slot)

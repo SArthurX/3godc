@@ -111,8 +111,9 @@ def build_orca_command(
         cmd.append("--ensure-on-bed")
 
     # 多色保留 .3mf 時不可自動排盤 (--arrange 1)，避免破壞組合件 Assembly 相對座標與擦料塔位置
+    # 停用 i3 機型預設的 --align-to-y-axis 與自由旋轉，避免排盤把規則方塊／支架依凸包對角線轉成斜角
     if not has_preserved_3mf:
-        cmd.extend(["--arrange", "1"])
+        cmd.extend(["--arrange", "1", "--align-to-y-axis=0", "--allow-rotations=0"])
 
     cmd.extend(["--load-settings", str(extracted_cfg_path.resolve())])
     cmd.extend(["--outputdir", str(output_dir.resolve())])

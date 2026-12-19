@@ -160,6 +160,8 @@ class TestSlicerModulesSplit(unittest.TestCase):
             self.assertIn("--arrange", cmd)
             arrange_idx = cmd.index("--arrange")
             self.assertEqual(cmd[arrange_idx + 1], "1")
+            self.assertIn("--align-to-y-axis=0", cmd)
+            self.assertIn("--allow-rotations=0", cmd)
             self.assertIn("--ground-largest-face", cmd)
             self.assertEqual(cmd[-2], str(stl_a.resolve()))
             self.assertEqual(cmd[-1], str(stl_b.resolve()))
