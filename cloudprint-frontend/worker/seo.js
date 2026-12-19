@@ -870,10 +870,11 @@ export async function enhanceHtmlResponse(response, url, env) {
 
   const transformed = rewriter.transform(response)
   const headers = new Headers(transformed.headers)
-  // 內容已於邊緣動態改寫，移除原始靜態 index.html 的 ETag 以免快取不一致
+  // 內容已於邊緣動態改寫，移除原始靜態 index.html 的 ETag 以免快取不一致；
+  // HTML 採 no-cache/must-revalidate，避免新版部署後殘留舊 index.html 指向已刪除的 hashed chunk
   headers.delete('etag')
   headers.delete('last-modified')
-  headers.set('Cache-Control', seo.indexable && !isDev ? 'public, max-age=60' : 'no-store')
+  headers.set('Cache-Control', seo.indexable && !isDev ? 'public, max-age=0, must-revalidate' : 'no-store')
   if (!seo.indexable || isDev) {
     headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive')
   }

@@ -156,9 +156,10 @@ async function routeRequest(request, env, ctx) {
       (!/\.[a-z0-9]{2,6}$/i.test(url.pathname) || url.pathname.endsWith('.html'))
 
     let assetRequest = request
+    let cleanHeaders = null
     if (isHtmlNavigation) {
       // 移除條件式快取標頭，確保能取得完整 200 HTML 供 HTMLRewriter 注入最新動態 SEO/JSON-LD
-      const cleanHeaders = new Headers(request.headers)
+      cleanHeaders = new Headers(request.headers)
       cleanHeaders.delete('if-none-match')
       cleanHeaders.delete('if-modified-since')
       assetRequest = new Request(request.url, {
@@ -167,9 +168,29 @@ async function routeRequest(request, env, ctx) {
       })
     }
 
-    const assetResp = await env.ASSETS.fetch(assetRequest)
+    let assetResp = await env.ASSETS.fetch(assetRequest)
     if (isHtmlNavigation) {
+      // not_found_handling="none" 下，SPA 路由（如 /guide、/contact）需由 Worker 明確回落至根目錄 index.html，
+      // 避免缺失的 /assets/*.js 誤回 200 text/html 造成動態載入 MIME 錯誤
+      if (assetResp.status === 404 && url.pathname !== '/') {
+        const spaRootUrl = new URL('/', url.origin)
+        assetResp = await env.ASSETS.fetch(
+          new Request(spaRootUrl.toString(), {
+            method: request.method,
+            headers: cleanHeaders || request.headers,
+          })
+        )
+      }
       return enhanceHtmlResponse(assetResp, url, env)
+    }
+
+    // 靜態資源路徑（如舊版已移除的 /assets/*.js）若意外回傳 HTML，強制改回 404 讓前端自動復原
+    const assetContentType = (assetResp.headers.get('content-type') || '').toLowerCase()
+    if (assetResp.status === 200 && assetContentType.includes('text/html')) {
+      return new Response('Not Found', {
+        status: 404,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+      })
     }
     return assetResp
 }

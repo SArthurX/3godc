@@ -118,6 +118,41 @@ router.afterEach((to) => {
   upsertCanonical(canonical)
 })
 
+const CHUNK_RELOAD_KEY = 'cloudprint_chunk_reload_at'
+
+function reloadOnceForStaleChunk(targetPath) {
+  try {
+    const now = Date.now()
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
+    if (now - last < 15000) return
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(now))
+  } catch (_) {}
+  if (targetPath && typeof targetPath === 'string') {
+    window.location.assign(targetPath)
+  } else {
+    window.location.reload()
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault()
+    reloadOnceForStaleChunk()
+  })
+}
+
+router.onError((error, to) => {
+  const msg = String(error?.message || error || '')
+  if (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('Loading chunk')
+  ) {
+    reloadOnceForStaleChunk(to?.fullPath)
+  }
+})
+
 /* ── App ──────────────────────────────────────── */
 const app = createApp(App)
 app.use(router)
