@@ -220,6 +220,16 @@ function loadStoredPricing() {
   return null
 }
 
+function formatPrintDuration(seconds) {
+  if (seconds == null || !Number.isFinite(Number(seconds)) || Number(seconds) <= 0) return ''
+  const totalMin = Math.max(1, Math.round(Number(seconds) / 60))
+  const h = Math.floor(totalMin / 60)
+  const m = totalMin % 60
+  if (h > 0 && m > 0) return `約 ${h} 小時 ${m} 分鐘`
+  if (h > 0) return `約 ${h} 小時`
+  return `約 ${m} 分鐘`
+}
+
 function formatCurrency(val) {
   if (val === undefined || val === null || isNaN(val)) return '0'
   return Number(val).toLocaleString('zh-TW')
@@ -585,7 +595,7 @@ onMounted(() => {
                   預估列印工時
                 </span>
                 <span class="font-medium text-charcoal">
-                  {{ pricingData.estimated_print_time_human || '約 2 小時' }}
+                  {{ pricingData.estimated_print_time_human || formatPrintDuration(pricingData.estimated_print_time_sec ?? pricingData.print_time_sec) || '—' }}
                 </span>
               </div>
             </div>

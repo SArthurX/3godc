@@ -511,11 +511,22 @@ const displayWeight = computed(() => {
   return Number.isFinite(num) ? `${num.toFixed(1).replace(/\.0$/, '')} g` : `${raw} g`
 })
 
+function formatPrintDuration(seconds) {
+  if (seconds == null || !Number.isFinite(Number(seconds)) || Number(seconds) <= 0) return ''
+  const totalMin = Math.max(1, Math.round(Number(seconds) / 60))
+  const h = Math.floor(totalMin / 60)
+  const m = totalMin % 60
+  if (h > 0 && m > 0) return `約 ${h} 小時 ${m} 分鐘`
+  if (h > 0) return `約 ${h} 小時`
+  return `約 ${m} 分鐘`
+}
+
 const displayEstimatedTime = computed(() => {
   return (
     orderData.value?.item?.estimatedTime ||
     orderData.value?.pricing?.estimated_print_time_human ||
     orderData.value?.estimated_print_time_human ||
+    formatPrintDuration(orderData.value?.pricing?.print_time_sec ?? orderData.value?.print_time_sec) ||
     '—'
   )
 })
@@ -776,7 +787,7 @@ async function checkOrderSource() {
       orderData.value = null
       hasOrderData.value = false
       searchQuery.value = currentId
-      searchError.value = res.detail || '查詢此訂單需提供正確的存取權杖 (access_token) 或訂單聯絡電話。'
+      searchError.value = res.detail || '查詢此訂單需透過訂單專屬連結或輸入訂購時的聯絡手機號碼驗證。'
       return
     }
   }
@@ -831,7 +842,7 @@ async function handleSearch(customId) {
       return
     } else if (resp.status === 403) {
       const err = await resp.json().catch(() => ({}))
-      searchError.value = err.detail || '查詢此訂單需提供正確的存取權杖 (access_token) 或訂單聯絡電話。'
+      searchError.value = err.detail || '查詢此訂單需透過訂單專屬連結或輸入訂購時的聯絡手機號碼驗證。'
       return
     }
   } catch (e) {
@@ -1034,12 +1045,12 @@ onUnmounted(() => {
         <form @submit.prevent="handleSearch()" class="space-y-4">
           <div class="relative text-left">
             <label class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2 font-body">
-              訂單編號或存取代碼 (Order ID / Access Token)
+              訂單編號 (Order ID)
             </label>
             <input
               v-model="searchQuery"
               type="text"
-              placeholder="例如 CP20261029-xxxx 或專屬 Access Token"
+              placeholder="例如 CP20261029-xxxx"
               class="w-full border border-clay rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta transition-colors text-sm font-body tracking-wider"
               required
             />
@@ -1535,8 +1546,8 @@ onUnmounted(() => {
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-12">
           <!-- 1. Customer & Delivery Info -->
-          <div class="space-y-4 min-w-0">
-            <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-col gap-4 min-w-0">
+            <div class="min-h-5 flex flex-wrap items-center justify-between gap-2">
               <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
                 <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
                 收件與配送資訊
@@ -1549,7 +1560,7 @@ onUnmounted(() => {
               </span>
             </div>
 
-            <div class="bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
+            <div class="flex-1 flex flex-col bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
               <div>
                 <span class="text-light-gray tracking-wide">訂購人：</span>
                 <span class="font-medium ml-1 break-words">{{ displayCustomerName }}</span>
@@ -1579,12 +1590,12 @@ onUnmounted(() => {
               </div>
 
               <!-- 已出貨鎖定提示 -->
-              <div v-if="orderStatus === 'shipped'" class="pt-2 border-t border-clay/40 text-[11px] text-warm-gray">
+              <div v-if="orderStatus === 'shipped'" class="mt-auto pt-2 border-t border-clay/40 text-[11px] text-warm-gray">
                 已出貨，收件資訊已鎖定
               </div>
 
               <!-- 更正取件門市／收件資訊按鈕 -->
-              <div v-else-if="canEditShipping" class="pt-2 border-t border-clay/40">
+              <div v-else-if="canEditShipping" class="mt-auto pt-2 border-t border-clay/40">
                 <button
                   type="button"
                   @click="toggleShippingEdit"
@@ -1713,12 +1724,14 @@ onUnmounted(() => {
           </div>
 
           <!-- 2. Craft & Material Specs -->
-          <div class="space-y-4 min-w-0">
-            <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
-              <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
-              作品與列印規格
-            </h3>
-            <div class="bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
+          <div class="flex flex-col gap-4 min-w-0">
+            <div class="min-h-5 flex items-center justify-between gap-2">
+              <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
+                作品與列印規格
+              </h3>
+            </div>
+            <div class="flex-1 flex flex-col bg-cream/60 rounded border border-clay/60 p-4 space-y-2.5 text-xs text-charcoal">
               <div v-if="orderJobId" class="flex items-center gap-3 pb-2.5 border-b border-clay/40">
                 <OrderModelThumb
                   :job-id="orderJobId"
@@ -1764,7 +1777,7 @@ onUnmounted(() => {
                 <span class="text-light-gray tracking-wide">內部結構：</span>
                 <span class="ml-1">{{ orderData?.item?.infill || (slicerConfig.infillDensity ? `${slicerConfig.infillDensity} 幾何填充` : '—') }}</span>
               </div>
-              <div class="pt-2 border-t border-clay/40 flex flex-wrap justify-between gap-2 text-[11px] text-warm-gray">
+              <div class="mt-auto pt-2 border-t border-clay/40 flex flex-wrap justify-between gap-2 text-[11px] text-warm-gray">
                 <span>模型淨重：{{ displayWeight }}</span>
                 <span>印製耗時：{{ displayEstimatedTime }}</span>
               </div>
@@ -1772,12 +1785,14 @@ onUnmounted(() => {
           </div>
 
           <!-- 3. Pricing & Payment Breakdown -->
-          <div class="space-y-4 min-w-0">
-            <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
-              <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
-              費用明細與付款
-            </h3>
-            <div class="bg-cream/60 rounded border border-clay/60 p-4 text-xs space-y-2.5">
+          <div class="flex flex-col gap-4 min-w-0">
+            <div class="min-h-5 flex items-center justify-between gap-2">
+              <h3 class="text-xs tracking-[0.15em] uppercase text-warm-gray font-medium flex items-center gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-clay"></span>
+                費用明細與付款
+              </h3>
+            </div>
+            <div class="flex-1 flex flex-col bg-cream/60 rounded border border-clay/60 p-4 text-xs space-y-2.5">
               <div class="flex items-center justify-between text-warm-gray">
                 <span>模型成型與材質費用</span>
                 <span class="text-charcoal font-medium">{{ displayMaterialCost != null ? `NT$ ${displayMaterialCost}` : '—' }}</span>
@@ -1791,7 +1806,7 @@ onUnmounted(() => {
                 <span class="font-medium">- NT$ {{ displayDiscount }}</span>
               </div>
 
-              <div class="pt-3 border-t border-clay/60 flex items-baseline justify-between">
+              <div class="mt-auto pt-3 border-t border-clay/60 flex items-baseline justify-between">
                 <span class="font-body text-charcoal font-medium tracking-wide">訂單總金額</span>
                 <div class="text-right">
                   <span class="font-heading text-2xl text-terracotta font-medium tracking-tight">

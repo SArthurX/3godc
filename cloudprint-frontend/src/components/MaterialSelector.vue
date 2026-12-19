@@ -71,14 +71,9 @@ const fleetSummaryText = computed(() => {
   const idle = Number(props.fleetStatus?.idleCount || 0)
   const queued = Number(props.fleetStatus?.queuedOrders || 0)
   if (total <= 0) return ''
-  if (idle > 0) {
-    return total > 1
-      ? `${idle} / ${total} 台機台閒置 · 自動分配`
-      : '機台閒置 · 可立即排程'
-  }
-  return queued > 0
-    ? `${total} 台運轉中 · 排隊 ${queued} 單`
-    : `${total} 台機台運轉中 · 自動排程`
+  if (idle > 0) return '目前有空機'
+  if (queued > 0) return `機台忙碌中 · 前面有 ${queued} 單排隊`
+  return '機台忙碌中 · 目前無排隊'
 })
 
 const activeVolumeText = computed(() => formatVolume(props.activeMaterial?.maxBuildVolume))
