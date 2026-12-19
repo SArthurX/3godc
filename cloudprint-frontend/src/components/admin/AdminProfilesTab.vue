@@ -36,17 +36,52 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
+  printers: {
+    type: Array,
+    default: () => [],
+  },
 })
 
-const emit = defineEmits(['activate', 'upload', 'delete', 'refresh'])
+const emit = defineEmits(['activate', 'bind-printer', 'upload', 'delete', 'refresh'])
 
 const fileInputRef = ref(null)
 const pendingFile = ref(null)
 const customProfileId = ref('')
 const setActiveAfterUpload = ref(false)
+const bindPrinterIdAfterUpload = ref('')
 const localError = ref('')
 const dragOver = ref(false)
 const confirmDeleteId = ref('')
+
+const hasPrinters = computed(() => props.printers.length > 0)
+
+function getBoundPrinters(profileId) {
+  return props.printers.filter((p) => {
+    const pids = Array.isArray(p.profile_ids) ? p.profile_ids : []
+    if (pids.length > 0) return pids.includes(profileId)
+    return Boolean(props.activeProfileId && profileId === props.activeProfileId)
+  })
+}
+
+function isExplicitlyBoundTo(profileId, printer) {
+  const pids = Array.isArray(printer?.profile_ids) ? printer.profile_ids : []
+  if (pids.length > 0) return pids.includes(profileId)
+  return Boolean(props.activeProfileId && profileId === props.activeProfileId)
+}
+
+function isProfileInUse(prof) {
+  if (hasPrinters.value) {
+    return getBoundPrinters(prof.profile_id).length > 0 || prof.profile_id === props.activeProfileId
+  }
+  return Boolean(prof.is_active || prof.profile_id === props.activeProfileId)
+}
+
+function isProfileHighlighted(prof) {
+  if (hasPrinters.value) {
+    return getBoundPrinters(prof.profile_id).length > 0
+  }
+  return Boolean(prof.is_active || prof.profile_id === props.activeProfileId)
+}
 
 const activeProfile = computed(() =>
   props.profiles.find((p) => p.profile_id === props.activeProfileId || p.is_active) || null
@@ -74,13 +109,20 @@ watch(
 )
 
 const queuedMismatchCount = computed(() => {
-  if (!activeProfile.value) return 0
-  return props.orders.filter(
-    (o) =>
-      o.status === 'queued' &&
-      ((o.profile_id && o.profile_id !== activeProfile.value.profile_id) ||
-        (o.config_hash && o.config_hash !== activeProfile.value.config_hash))
-  ).length
+  return props.orders.filter((o) => {
+    if (o.status !== 'queued') return false
+    const targetPrinter = props.printers.find(
+      (p) => p.id === (o.resolved_printer_id || o.printer_id)
+    )
+    if (targetPrinter && Array.isArray(targetPrinter.profile_ids) && targetPrinter.profile_ids.length > 0) {
+      return Boolean(o.profile_id && !targetPrinter.profile_ids.includes(o.profile_id))
+    }
+    if (!activeProfile.value) return false
+    return Boolean(
+      (o.profile_id && o.profile_id !== activeProfile.value.profile_id) ||
+        (o.config_hash && o.config_hash !== activeProfile.value.config_hash)
+    )
+  }).length
 })
 
 const effectiveUploadError = computed(() => localError.value || props.uploadError)
@@ -146,7 +188,8 @@ function submitUpload() {
   emit('upload', {
     file: pendingFile.value,
     profileId: cleanId,
-    setActive: setActiveAfterUpload.value,
+    setActive: hasPrinters.value ? false : setActiveAfterUpload.value,
+    printerId: hasPrinters.value ? bindPrinterIdAfterUpload.value : '',
   })
 }
 
@@ -239,7 +282,20 @@ function requestDelete(profileId) {
           />
         </label>
 
-        <label class="sm:col-span-4 flex items-center gap-2 text-xs text-charcoal py-2 cursor-pointer select-none">
+        <label v-if="hasPrinters" class="sm:col-span-4 block space-y-1">
+          <span class="text-[11px] text-warm-gray block">上傳後直接綁定至機台</span>
+          <select
+            v-model="bindPrinterIdAfterUpload"
+            class="w-full px-3 py-2 rounded border border-clay bg-linen text-xs text-charcoal focus:outline-none focus:border-terracotta"
+          >
+            <option value="">僅儲存，稍後再綁定</option>
+            <option v-for="p in printers" :key="'upload-bind-' + p.id" :value="p.id">
+              綁定至「{{ p.name }}」({{ p.id }})
+            </option>
+          </select>
+        </label>
+
+        <label v-else class="sm:col-span-4 flex items-center gap-2 text-xs text-charcoal py-2 cursor-pointer select-none">
           <input
             v-model="setActiveAfterUpload"
             type="checkbox"
@@ -273,7 +329,7 @@ function requestDelete(profileId) {
       v-if="queuedMismatchCount > 0"
       class="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-900 leading-relaxed"
     >
-      ⚠ 目前排隊佇列中有 <strong>{{ queuedMismatchCount }} 筆</strong>訂單是在其他 3MF 設定檔／雜湊下切片的；為確保線材與溫度安全，開印調度會自動擋下與目前啟用設定檔不一致的任務（提醒顧客重切或切換回原設定檔後再下發）。
+      ⚠ 目前排隊佇列中有 <strong>{{ queuedMismatchCount }} 筆</strong>訂單與其歸屬機台目前綁定的 3MF 設定檔不一致；為確保線材與溫度安全，開印調度會自動擋下不一致的任務（請重新切片或切回原綁定設定檔）。
     </div>
 
     <!-- 無設定檔提示 -->
@@ -291,7 +347,7 @@ function requestDelete(profileId) {
         :key="prof.profile_id"
         class="rounded-xl border p-4 sm:p-5 transition-all flex flex-col justify-between gap-4 min-w-0"
         :class="
-          prof.is_active || prof.profile_id === activeProfileId
+          isProfileHighlighted(prof)
             ? 'bg-cream border-terracotta shadow-xs ring-1 ring-terracotta/25'
             : 'bg-linen border-clay hover:border-stone'
         "
@@ -339,8 +395,17 @@ function requestDelete(profileId) {
                   >
                     {{ prof.filament_type || '未標示' }}
                   </span>
+                  <template v-if="hasPrinters">
+                    <span
+                      v-for="bp in getBoundPrinters(prof.profile_id)"
+                      :key="prof.profile_id + '-bp-' + bp.id"
+                      class="px-2 py-0.5 rounded-full text-[11px] font-medium border border-sage/40 bg-sage/15 text-sage"
+                    >
+                      ✓ {{ bp.name }}
+                    </span>
+                  </template>
                   <span
-                    v-if="prof.is_active || prof.profile_id === activeProfileId"
+                    v-else-if="prof.is_active || prof.profile_id === activeProfileId"
                     class="px-2 py-0.5 rounded-full text-[11px] font-medium border border-sage/40 bg-sage/15 text-sage"
                   >
                     ✓ 目前啟用中
@@ -452,9 +517,32 @@ function requestDelete(profileId) {
           </div>
         </div>
 
-        <!-- Switch & Delete Actions -->
+        <!-- Per-Printer Bind & Delete Actions -->
         <div class="pt-3 border-t border-clay/60 flex flex-wrap items-center justify-between gap-2.5">
-          <span class="text-[11px] text-warm-gray break-words min-w-0">
+          <div v-if="hasPrinters" class="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+            <button
+              v-for="p in printers"
+              :key="prof.profile_id + '-bind-' + p.id"
+              type="button"
+              :disabled="isExplicitlyBoundTo(prof.profile_id, p) || switchingId === `${prof.profile_id}:${p.id}`"
+              @click="emit('bind-printer', { profileId: prof.profile_id, printerId: p.id })"
+              class="px-3 py-1.5 rounded text-xs font-medium transition-colors cursor-pointer disabled:cursor-default shrink-0"
+              :class="
+                isExplicitlyBoundTo(prof.profile_id, p)
+                  ? 'bg-sage/15 text-sage border border-sage/35'
+                  : 'bg-terracotta/10 text-terracotta border border-terracotta/30 hover:bg-terracotta hover:text-cream disabled:opacity-50'
+              "
+            >
+              {{
+                switchingId === `${prof.profile_id}:${p.id}`
+                  ? '綁定中…'
+                  : isExplicitlyBoundTo(prof.profile_id, p)
+                    ? `✓ 已綁定 ${p.name}`
+                    : `綁定至 ${p.name}`
+              }}
+            </button>
+          </div>
+          <span v-else class="text-[11px] text-warm-gray break-words min-w-0">
             {{
               prof.is_active || prof.profile_id === activeProfileId
                 ? '目前所有新模型都將以此設定檔切片與計價'
@@ -463,7 +551,7 @@ function requestDelete(profileId) {
           </span>
 
           <div class="flex flex-wrap items-center gap-2 shrink-0">
-            <template v-if="!(prof.is_active || prof.profile_id === activeProfileId)">
+            <template v-if="!isProfileInUse(prof)">
               <button
                 v-if="confirmDeleteId === prof.profile_id"
                 type="button"
@@ -494,6 +582,7 @@ function requestDelete(profileId) {
             </template>
 
             <button
+              v-if="!hasPrinters"
               type="button"
               :disabled="prof.is_active || prof.profile_id === activeProfileId || switchingId === prof.profile_id"
               @click="emit('activate', prof.profile_id)"
@@ -515,21 +604,6 @@ function requestDelete(profileId) {
           </div>
         </div>
       </div>
-    </div>
-
-    <!-- 多機台群控擴充架構預覽說明 -->
-    <div class="rounded-xl border border-clay bg-cream/70 p-4 sm:p-5 text-xs text-warm-gray space-y-2">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <p class="font-medium text-charcoal">
-          🖨️ 多機台群控擴充預留欄位 (Printer Fleet Registry Roadmap)
-        </p>
-        <span class="px-2 py-0.5 rounded bg-linen border border-clay font-mono text-[10px]">
-          目前節點：1 台活躍機台
-        </span>
-      </div>
-      <p class="leading-relaxed">
-        目前系統將所有訂單綁定 <code class="px-1 py-0.5 bg-linen rounded">profile_id</code> 與 <code class="px-1 py-0.5 bg-linen rounded">config_hash</code>。日後擴充多台不同材質／尺寸的 Klipper 印表機時，只需替每台機器建立獨立 <code class="px-1 py-0.5 bg-linen rounded">printer_id</code> 與標籤（如「Ender-PLA-白」「Bambu-PETG-黑」），佇列調度便會依「材質標籤相符 ＋ 機台空閒 ＋ FIFO」自動分配給對應機台開印。
-      </p>
     </div>
   </div>
 </template>

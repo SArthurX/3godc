@@ -394,6 +394,62 @@ class TestAdminProfileUploadAndDefaults(unittest.TestCase):
                 self.assertEqual(del_old.status_code, 200)
                 self.assertFalse((custom_dir / "custom_245.3mf").exists())
 
+                # 7. 多機台依機型獨立綁定 3MF（不互相覆蓋），且被任一機台綁定中不可刪除 (409)
+                isolated_store.upsert_printer(
+                    {
+                        "id": "ender_a",
+                        "name": "Ender-3 Main",
+                        "driver": "moonraker",
+                        "host": "http://192.168.0.156:7125",
+                        "profile_ids": ["second"],
+                        "is_default": True,
+                    },
+                    is_create=True,
+                )
+                isolated_store.upsert_printer(
+                    {
+                        "id": "bambu_a1",
+                        "name": "Bambu A1 Mini",
+                        "driver": "bambu_bridge",
+                        "host": "http://127.0.0.1:8090",
+                        "profile_ids": [],
+                        "is_default": False,
+                    },
+                    is_create=True,
+                )
+                bambu_upload = client.post(
+                    "/api/v1/admin/slicer/profiles",
+                    headers=auth_headers,
+                    files={"file": ("bambu_a1m.3mf", _make_sample_3mf_bytes({"printable_height": "180"}), "application/octet-stream")},
+                    data={"profile_id": "bambu_a1m", "printer_id": "bambu_a1"},
+                )
+                self.assertEqual(bambu_upload.status_code, 200, bambu_upload.text)
+                self.assertEqual(isolated_store.get_printer("bambu_a1")["profile_ids"], ["bambu_a1m"])
+                self.assertEqual(isolated_store.get_printer("ender_a")["profile_ids"], ["second"])
+                # 非預設機台綁定不應篡改全域保底設定檔
+                self.assertEqual(bambu_upload.json()["active_profile_id"], "second")
+
+                # 被 bambu_a1 綁定中的 bambu_a1m 應受 409 保護不可刪除
+                del_bound = client.delete(
+                    "/api/v1/admin/slicer/profiles/bambu_a1m",
+                    headers=auth_headers,
+                )
+                self.assertEqual(del_bound.status_code, 409)
+
+                # 改綁至 second 後即可正常刪除 bambu_a1m
+                rebind = client.post(
+                    "/api/v1/admin/slicer/profiles/second/activate",
+                    headers=auth_headers,
+                    json={"printer_id": "bambu_a1"},
+                )
+                self.assertEqual(rebind.status_code, 200, rebind.text)
+                self.assertEqual(isolated_store.get_printer("bambu_a1")["profile_ids"], ["second"])
+                del_unbound = client.delete(
+                    "/api/v1/admin/slicer/profiles/bambu_a1m",
+                    headers=auth_headers,
+                )
+                self.assertEqual(del_unbound.status_code, 200)
+
 
 class TestECPayCreditFlow(unittest.TestCase):
     """驗證綠界 Credit 單一物流（7-11 店到店）完整結帳、重新付款、Webhook 核銷與主動對帳。"""

@@ -13,10 +13,11 @@ import json
 import logging
 from pathlib import Path
 import re
+from typing import Any
 from urllib.parse import quote
 import zipfile
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
 import httpx
 from pydantic import BaseModel, Field
@@ -1489,11 +1490,16 @@ async def admin_list_profiles(identity: str = Depends(require_admin)):
     }
 
 
+class ProfileActivateRequest(BaseModel):
+    printer_id: str | None = Field(default=None, max_length=64, description="要綁定此 3MF 設定檔的目標列印機 ID")
+
+
 @router.post("/slicer/profiles", summary="管理員上傳並驗證 OrcaSlicer .3mf 切片設定檔")
 async def admin_upload_profile(
     file: UploadFile = File(..., description="從 OrcaSlicer 匯出的 .3mf 專案檔（上限 25MB）"),
     profile_id: str | None = Form(None, description="設定檔代號（選填，預設使用檔名）"),
     set_active: bool = Form(False, description="上傳後是否立即設為預設啟用設定檔"),
+    printer_id: str | None = Form(None, description="上傳後要直接綁定的列印機 ID（選填）"),
     identity: str = Depends(require_admin),
 ):
     raw_name = (file.filename or "").strip()
@@ -1502,6 +1508,16 @@ async def admin_upload_profile(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="僅接受副檔名為 .3mf 的 OrcaSlicer 專案設定檔",
         )
+
+    target_printer_id = (printer_id or "").strip().lower()
+    target_printer_cfg = None
+    if target_printer_id:
+        target_printer_cfg = runtime_config.get_printer(target_printer_id)
+        if not target_printer_cfg:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"找不到指定的列印機: {target_printer_id}",
+            )
 
     candidate_id = (profile_id or "").strip() or Path(raw_name).stem
     chunks: list[bytes] = []
@@ -1522,16 +1538,28 @@ async def admin_upload_profile(
     raw_bytes = b"".join(chunks)
     chunks.clear()
 
+    should_set_active = bool(set_active or (target_printer_cfg and target_printer_cfg.get("is_default")))
     try:
-        prof = profile_manager.save_profile(raw_bytes, candidate_id, set_active=set_active)
+        prof = profile_manager.save_profile(raw_bytes, candidate_id, set_active=should_set_active)
     except SlicerProfileError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
+
+    bound_printer_name = ""
+    fleet_out = None
+    if target_printer_cfg is not None:
+        saved_printer = runtime_config.upsert_printer(
+            {"id": target_printer_id, "profile_ids": [prof.profile_id]},
+            is_create=False,
+        )
+        bound_printer_name = str(saved_printer.get("name") or target_printer_id)
+        printer_registry.reload()
+        fleet_out = await _build_fleet_status_list(order_store.list_all(limit=None))
 
     synced, sync_warning = await _sync_profile_to_remote(prof.profile_id, raw_bytes)
     active_id, profiles = profile_manager.list_profiles()
     logger.info(
         f"🧵 管理員 ({identity}) 上傳 3MF 設定檔 '{prof.profile_id}.3mf' "
-        f"(set_active={set_active}, synced={synced})"
+        f"(set_active={should_set_active}, printer_id={target_printer_id or '-'}, synced={synced})"
     )
     slot_summary = (
         f"共 {len(prof.filament_slots)} 槽："
@@ -1539,18 +1567,23 @@ async def admin_upload_profile(
         if len(prof.filament_slots) > 1
         else f"{prof.filament_type}・{prof.filament_name}"
     )
-    return {
+    suffix_msg = (
+        f"，並綁定至機台「{bound_printer_name}」！"
+        if bound_printer_name
+        else ("，並設為目前預設！" if set_active else "！")
+    )
+    resp_body: dict[str, Any] = {
         "success": True,
         "active_profile_id": active_id,
         "profile": prof.to_dict(active_id=active_id),
         "profiles": [p.to_dict(active_id=active_id) for p in profiles],
         "orca_synced": synced,
         "orca_sync_warning": sync_warning,
-        "message": (
-            f"已安全驗證並儲存「{prof.profile_id}.3mf」（{slot_summary}）"
-            + ("，並設為目前預設！" if set_active else "！")
-        ),
+        "message": f"已安全驗證並儲存「{prof.profile_id}.3mf」（{slot_summary}）{suffix_msg}",
     }
+    if fleet_out is not None:
+        resp_body["printers"] = fleet_out
+    return resp_body
 
 
 @router.delete("/slicer/profiles/{profile_id}", summary="管理員刪除後台上傳的 .3mf 設定檔")
@@ -1560,6 +1593,21 @@ async def admin_delete_profile(
 ):
     try:
         clean_id = profile_manager.validate_profile_id(profile_id)
+    except SlicerProfileError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
+
+    bound_printers = [
+        str(p.get("name") or p.get("id"))
+        for p in runtime_config.get_printers()
+        if clean_id in (p.get("profile_ids") or [])
+    ]
+    if bound_printers:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"設定檔「{clean_id}.3mf」目前正綁定於機台「{'、'.join(bound_printers)}」，請先為該機台切換其他設定檔後再刪除。",
+        )
+
+    try:
         profile_manager.delete_profile(clean_id)
     except SlicerProfileError as e:
         if e.code == "PROFILE_NOT_FOUND":
@@ -1582,11 +1630,49 @@ async def admin_delete_profile(
     }
 
 
-@router.post("/slicer/profiles/{profile_id}/activate", summary="管理員切換目前啟用的 3MF 切片設定檔")
+@router.post("/slicer/profiles/{profile_id}/activate", summary="管理員將 3MF 切片設定檔綁定至指定機台或設為保底預設")
 async def admin_activate_profile(
     profile_id: str,
+    req: ProfileActivateRequest | None = Body(default=None),
     identity: str = Depends(require_admin),
 ):
+    target_printer_id = ((req.printer_id if req else None) or "").strip().lower()
+    if target_printer_id:
+        printer_cfg = runtime_config.get_printer(target_printer_id)
+        if not printer_cfg:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"找不到指定的列印機: {target_printer_id}",
+            )
+        try:
+            prof = profile_manager.get_profile(profile_id)
+        except SlicerProfileError as e:
+            code = status.HTTP_404_NOT_FOUND if e.code == "PROFILE_NOT_FOUND" else status.HTTP_422_UNPROCESSABLE_CONTENT
+            raise HTTPException(status_code=code, detail=str(e))
+
+        saved_printer = runtime_config.upsert_printer(
+            {"id": target_printer_id, "profile_ids": [prof.profile_id]},
+            is_create=False,
+        )
+        if saved_printer.get("is_default"):
+            profile_manager.set_active_profile_id(prof.profile_id)
+        printer_registry.reload()
+        fleet_out = await _build_fleet_status_list(order_store.list_all(limit=None))
+        active_id, profiles = profile_manager.list_profiles()
+        printer_name = str(saved_printer.get("name") or target_printer_id)
+        logger.info(
+            f"🧵 管理員 ({identity}) 已將 3MF 設定檔 '{prof.profile_id}' 綁定至機台 '{target_printer_id}' ({printer_name})"
+        )
+        return {
+            "success": True,
+            "printer_id": target_printer_id,
+            "active_profile_id": active_id,
+            "profile": prof.to_dict(active_id=active_id),
+            "profiles": [p.to_dict(active_id=active_id) for p in profiles],
+            "printers": fleet_out,
+            "message": f"已將「{prof.profile_id}.3mf」綁定至機台「{printer_name}」！",
+        }
+
     try:
         prof = profile_manager.set_active_profile_id(profile_id)
     except SlicerProfileError as e:

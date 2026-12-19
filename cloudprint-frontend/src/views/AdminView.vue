@@ -783,7 +783,35 @@ async function activateProfile(profileId) {
   }
 }
 
-async function uploadProfile({ file, profileId, setActive }) {
+async function bindProfileToPrinter({ profileId, printerId }) {
+  if (!profileId || !printerId) return
+  switchingProfileId.value = `${profileId}:${printerId}`
+  try {
+    const resp = await fetch(`/api/v1/admin/slicer/profiles/${encodeURIComponent(profileId)}/activate`, {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ printer_id: printerId }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || '綁定機台 3MF 設定檔失敗', true)
+      return
+    }
+    profiles.value = data.profiles || profiles.value
+    if (data.active_profile_id !== undefined) {
+      activeProfileId.value = data.active_profile_id || activeProfileId.value
+    }
+    if (Array.isArray(data.printers)) {
+      printers.value = data.printers
+    }
+    showBanner(data.message || `已將 ${profileId}.3mf 綁定至機台`)
+    await Promise.all([fetchConfig(), loadSiteConfig(true)])
+  } finally {
+    switchingProfileId.value = ''
+  }
+}
+
+async function uploadProfile({ file, profileId, setActive, printerId }) {
   if (!file) return
   uploadingProfile.value = true
   profileUploadError.value = ''
@@ -806,6 +834,9 @@ async function uploadProfile({ file, profileId, setActive }) {
       formData.append('profile_id', profileId)
     }
     formData.append('set_active', setActive ? 'true' : 'false')
+    if (printerId) {
+      formData.append('printer_id', printerId)
+    }
 
     const resp = await fetch('/api/v1/admin/slicer/profiles', {
       method: 'POST',
@@ -834,6 +865,9 @@ async function uploadProfile({ file, profileId, setActive }) {
     profiles.value = data.profiles || profiles.value
     if (data.active_profile_id !== undefined) {
       activeProfileId.value = data.active_profile_id || ''
+    }
+    if (Array.isArray(data.printers)) {
+      printers.value = data.printers
     }
     const baseMsg = data.message || `已上傳 ${data.profile?.profile_id || ''}.3mf`
     const finalMsg = data.orca_sync_warning ? `${baseMsg}（注意：${data.orca_sync_warning}）` : baseMsg
@@ -868,6 +902,9 @@ async function deleteProfile(profileId) {
     profiles.value = data.profiles || profiles.value
     if (data.active_profile_id !== undefined) {
       activeProfileId.value = data.active_profile_id || ''
+    }
+    if (Array.isArray(data.printers)) {
+      printers.value = data.printers
     }
     const baseMsg = data.message || `已刪除 ${profileId}.3mf`
     const finalMsg = data.orca_sync_warning ? `${baseMsg}（注意：${data.orca_sync_warning}）` : baseMsg
@@ -1813,10 +1850,11 @@ onUnmounted(() => {
         @clear-test-result="draftPrinterTestResult = null"
       />
 
-      <!-- 分頁三：3MF 設定檔與材質切換 -->
+      <!-- 分頁三：3MF 設定檔與機台綁定 -->
       <AdminProfilesTab
         v-else-if="activeTab === 'profiles'"
         :profiles="profiles"
+        :printers="printers"
         :active-profile-id="activeProfileId"
         :loading="profilesLoading"
         :switching-id="switchingProfileId"
@@ -1825,6 +1863,7 @@ onUnmounted(() => {
         :upload-error="profileUploadError"
         :orders="orders"
         @activate="activateProfile"
+        @bind-printer="bindProfileToPrinter"
         @upload="uploadProfile"
         @delete="deleteProfile"
         @refresh="fetchProfiles"
