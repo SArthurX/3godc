@@ -365,12 +365,12 @@ async def create_checkout(req: UnifiedCheckoutRequest):
 
     final_total = max(0, subtotal - discount_amount)
 
-    # 4. 決定是否啟用外部金流供應商（若優惠碼全額折抵至 0 元則免跳轉直接入隊；線上金流最低金額保護為 5 元）
+    # 4. 決定是否啟用外部金流供應商（若優惠碼全額折抵至 0 元則免跳轉直接入隊；線上金流最低金額保護為 6 元）
     gateway = get_payment_gateway()
     if gateway and final_total <= 0:
         gateway = None
-    elif gateway and final_total < 5:
-        final_total = 5
+    elif gateway and final_total < 6:
+        final_total = 6
     now = datetime.now(timezone.utc)
     order_id = f"CP{now.strftime('%Y%m%d')}-{secrets.token_hex(3)}"
     access_token = secrets.token_urlsafe(24)

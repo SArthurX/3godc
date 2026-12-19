@@ -160,12 +160,12 @@ const rawDiscountedTotal = computed(() => {
 })
 
 const minGatewayFloorApplied = computed(() => {
-  return commerceConfig.paymentProvider === 'ecpay' && rawDiscountedTotal.value > 0 && rawDiscountedTotal.value < 5
+  return commerceConfig.paymentProvider === 'ecpay' && rawDiscountedTotal.value > 0 && rawDiscountedTotal.value < 6
 })
 
 const finalTotal = computed(() => {
-  // 優惠碼可折抵整筆總額（含運費）；若折後剩 1~4 元且啟用綠界金流，依規範保底 NT$ 5
-  return minGatewayFloorApplied.value ? 5 : rawDiscountedTotal.value
+  // 優惠碼可折抵整筆總額（含運費）；若折後剩 1~5 元且啟用綠界金流，依規範保底 NT$ 6
+  return minGatewayFloorApplied.value ? 6 : rawDiscountedTotal.value
 })
 
 // ── 從 sessionStorage 讀取報價資料 ──────────────────────
@@ -648,7 +648,7 @@ onMounted(() => {
                   v-if="minGatewayFloorApplied"
                   class="block text-[11px] text-warm-gray mt-1"
                 >
-                  依綠界金流最低交易金額規範，實付保底 NT$ 5
+                  依綠界金流最低交易金額規範，實付保底 NT$ 6
                 </span>
                 <span
                   v-else-if="finalTotal === 0 && discountAmount > 0"
@@ -660,7 +660,7 @@ onMounted(() => {
             </div>
 
             <div class="mt-8 pt-5 border-t border-clay/60 text-[11px] text-warm-gray leading-relaxed font-light">
-              <p>✦ 每一件作品印製完成後，均由職人手作拆除支撐結構、細心修整邊緣，確認無誤後寄出。</p>
+              <p>✦ 每一件作品印製完成，確認無誤後寄出。</p>
             </div>
           </div>
         </div>

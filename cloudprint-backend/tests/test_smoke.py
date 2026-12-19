@@ -859,7 +859,7 @@ class TestECPayCreditFlow(unittest.TestCase):
                 self.assertEqual(released_validate.status_code, 200)
                 self.assertTrue(released_validate.json()["valid"])
 
-                # 9a-2. 優惠碼可折抵整筆總額（含運費）：折至 1~4 元時綠界保底 5 元；折至 0 元則免跳轉直接入隊
+                # 9a-2. 優惠碼可折抵整筆總額（含運費）：折至 1~5 元時綠界保底 6 元；折至 0 元則免跳轉直接入隊
                 cfg_store.update(
                     {
                         "coupons": [
@@ -880,8 +880,8 @@ class TestECPayCreditFlow(unittest.TestCase):
                 )
                 self.assertEqual(near_free.status_code, 200, near_free.text)
                 self.assertEqual(near_free.json()["status"], "pending_payment")
-                self.assertEqual(near_free.json()["pricing"]["total_price"], 5)
-                self.assertEqual(near_free.json()["form_fields"]["TotalAmount"], "5")
+                self.assertEqual(near_free.json()["pricing"]["total_price"], 6)
+                self.assertEqual(near_free.json()["form_fields"]["TotalAmount"], "6")
 
                 full_free = client.post(
                     "/api/v1/commerce/checkout",
