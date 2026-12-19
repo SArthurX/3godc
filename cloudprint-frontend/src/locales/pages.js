@@ -372,7 +372,8 @@ export const pagesZh = {
       '不需要加 LINE 等待人工回覆，也不必先學會 3D 建模。從準備檔案、自動切片即時報價到 7-11 超商取貨，三分鐘帶你快速上手 CloudPrint。',
     ctaUploadNow: '立即上傳模型試算',
     ctaQuickTour: '快速卡片導覽',
-    statRateLabel: '耗材計價',
+    statRateLabel: '印製計價',
+    minuteUnit: '分',
     statMinFee: '起印 NT$ {price} / 件',
     statPickupLabel: '7-11 取貨',
     statShipFee: '運費 NT$ {price}',
@@ -412,8 +413,10 @@ export const pagesZh = {
     visualScaleOrig: '原始',
     visualScaleMaxFit: '最大可印',
     visualSampleTitle: '自動切片試算範例（{weight} g）',
+    visualSampleTitleWithTime: '自動切片試算範例（{weight} g · {minutes} 分鐘）',
     visualInstantBadge: '免問價 · 秒出價',
     visualMaterialRow: '材料費（NT$ {perGram}/g，起印 NT$ {minFee}）',
+    visualPrintRowWithTime: '印製費（NT$ {perGram}/g + {perMin}/分，起印 NT$ {minFee}）',
     visualShippingRow: '7-11 超商取貨運費',
     visualTotalLabel: '預估總金額',
     visualCheckoutBtn: '前往結帳 →',
@@ -449,11 +452,15 @@ export const pagesZh = {
     step3ShortTitle: '即時透明報價',
     step3Summary:
       '系統會以 OrcaSlicer 雲端切片引擎計算實際耗材克重（含必要支撐），幾秒內算出明確總價，價格完全公開透明。',
+    step3SummaryWithTime:
+      '系統會以 OrcaSlicer 雲端切片引擎計算實際耗材克重（含必要支撐）與預估列印工時，幾秒內算出明確總價，價格完全公開透明。',
     step3Bullet1: '目前線材：{material}，耗材計價 NT$ {pricePerGram} / g',
+    step3Bullet1WithTime: '目前線材：{material}，耗材 NT$ {pricePerGram}/g ＋ 機台工時 NT$ {pricePerMin}/分鐘',
     step3Bullet2: '最低起印費 NT$ {minPrintFee} / 件',
     step3Bullet3Free: '7-11 店到店運費 NT$ {cvsFee}，材料費滿 NT$ {freeThreshold} 免運',
     step3Bullet3Flat: '統一 7-11 超商取貨，運費 NT$ {cvsFee}',
     step3Tip: '公式：材料費 = max(起印費, ⌈克重 × 單價⌉)，確認滿意再下單，試算完全免費。',
+    step3TipWithTime: '公式：印製費 = max(起印費, ⌈克重 × 單價 + 分鐘 × 工時費⌉)，確認滿意再下單，試算完全免費。',
     step4Eyebrow: 'CHECKOUT & LIVE MONITOR',
     step4Title: '選 7-11 門市刷卡下單，全程看即時影像',
     step4ShortTitle: '下單與即時監看',
@@ -469,9 +476,9 @@ export const pagesZh = {
     note2Title: '成品表面會有紋路嗎？',
     note2Body:
       'FDM 屬於逐層堆疊成型工藝，成品表面具有細緻自然層紋與微小接縫線，一般尺寸公差約 ±0.2 mm 至 ±0.5%，這也是 3D 列印特有的手作質感。',
-    note3Title: 'PLA 材質日常使用要注意什麼？',
+    note3Title: 'PETG 與 PLA 材質日常使用要注意什麼？',
     note3Body:
-      'PLA 熱變形溫度約 50°C–55°C，請避開夏日密閉車廂、洗碗機或盛裝熱飲；成品亦未經食品容器或醫療器材認證，適合擺飾、花器與日常收納小物。',
+      'PLA 熱變形溫度約 50°C–55°C、PETG 約 65°C–75°C，均請避開夏日密閉車廂、洗碗機或盛裝熱飲；成品未經食品容器或醫療器材認證，適合擺飾、花器與日常收納小物。',
     note4Title: '模型太大印不下怎麼辦？',
     note4Body:
       '上傳後若提示超出成型範圍，可先點右下角縮放卡片的「最大可印」等比縮小；若是大型作品，建議拆分成多個部件分次列印後再行組裝。',
@@ -518,7 +525,7 @@ export const pagesZh = {
       '熱熔堆積（FDM）為逐層堆疊成型工藝，成品表面具有自然層紋、接縫線（Z-Seam）及移除支撐材後之微小接觸痕跡，均屬正常物理現象。一般尺寸公差約為 ±0.2 mm 至 ±0.5%；極薄壁、微小細節或特殊懸空結構可能因材料收縮產生些微形變，恕無法保證與工業射出成型具備同等表面精度或結構強度。',
     disclaimer3Title: '三、材質耐溫與使用安全限制',
     disclaimer3Body:
-      '預設 PLA 工藝線材之熱變形溫度約為 50°C–55°C，請勿將成品置於高溫環境（如夏日密閉車廂、洗碗機、烘碗機或盛裝熱飲），以免軟化變形。列印成品未經食品容器或醫療器材認證，請勿直接接觸未包裝食品、用於承重結構或影響人身安全之零件；因不當使用所生之損害，本工作室概不負責。',
+      '常用 3D 列印線材之熱變形溫度分別約為 PLA 50°C–55°C、PETG 65°C–75°C，請勿將成品置於高溫環境（如夏日密閉車廂、洗碗機、烘碗機或盛裝熱飲），以免軟化變形。列印成品未經食品容器或醫療器材認證，請勿直接接觸未包裝食品、用於承重結構或影響人身安全之零件；因不當使用所生之損害，本工作室概不負責。',
     disclaimer4Title: '四、違禁品拒印原則',
     disclaimer4Body:
       '嚴禁委託列印槍砲彈藥零件、管制刀械、危險物品、開鎖工具或違反法令與善良風俗之物件。本工作室保有審視並無條件取消訂單、拒絕列印之權利。',
@@ -901,10 +908,11 @@ export const pagesEn = {
     heroEyebrow: 'User Guide · How It Works',
     heroTitle: 'Four Steps from Digital File to Everyday Object',
     heroSubtitle:
-      'No messaging back and forth for quotes, and no 3D modeling skills needed. Upload a file, get an instant slicing quote, and pick up at 7-ELEVEN in minutes.',
+      'No messaging back and forth for quotes, and no 3D modeling skills needed. Get started in 3 minutes — from uploading your file and getting an instant slicing quote to 7-ELEVEN store pickup.',
     ctaUploadNow: 'Upload & Get Quote',
     ctaQuickTour: 'Quick Tour',
-    statRateLabel: 'Material Rate',
+    statRateLabel: 'Print Rate',
+    minuteUnit: 'min',
     statMinFee: 'Min NT$ {price} / order',
     statPickupLabel: '7-ELEVEN Pickup',
     statShipFee: 'Shipping NT$ {price}',
@@ -944,8 +952,10 @@ export const pagesEn = {
     visualScaleOrig: 'Original',
     visualScaleMaxFit: 'Max Fit',
     visualSampleTitle: 'Sample Auto-Quote ({weight} g)',
+    visualSampleTitleWithTime: 'Sample Auto-Quote ({weight} g · {minutes} min)',
     visualInstantBadge: 'Instant Quote',
     visualMaterialRow: 'Material (NT$ {perGram}/g, min NT$ {minFee})',
+    visualPrintRowWithTime: 'Print fee (NT$ {perGram}/g + {perMin}/min, min NT$ {minFee})',
     visualShippingRow: '7-ELEVEN Pickup Shipping',
     visualTotalLabel: 'Estimated Total',
     visualCheckoutBtn: 'Checkout →',
@@ -982,12 +992,17 @@ export const pagesEn = {
     step3ShortTitle: 'Instant Quote',
     step3Summary:
       'Our cloud OrcaSlicer engine calculates exact filament weight (including supports) and gives you a clear, upfront price in seconds.',
+    step3SummaryWithTime:
+      'Our cloud OrcaSlicer engine calculates exact filament weight (including supports) and estimated print time for a clear, upfront price in seconds.',
     step3Bullet1: 'Active filament: {material} at NT$ {pricePerGram} / g',
+    step3Bullet1WithTime: 'Filaments: {material} — NT$ {pricePerGram}/g + NT$ {pricePerMin}/min machine time',
     step3Bullet2: 'Minimum print fee: NT$ {minPrintFee} / order',
     step3Bullet3Free: '7-ELEVEN pickup NT$ {cvsFee} (free on material ≥ NT$ {freeThreshold})',
     step3Bullet3Flat: 'Flat-rate 7-ELEVEN store pickup: NT$ {cvsFee}',
     step3Tip:
       'Formula: Material Fee = max(Min Fee, ⌈Weight × Rate⌉). Quoting is completely free — order only when satisfied.',
+    step3TipWithTime:
+      'Formula: Print Fee = max(Min Fee, ⌈Weight × Rate + Mins × Time Rate⌉). Quoting is completely free — order only when satisfied.',
     step4Eyebrow: 'CHECKOUT & LIVE MONITOR',
     step4Title: 'Checkout & Watch Your Print Live',
     step4ShortTitle: 'Order & Watch Live',
@@ -1004,9 +1019,9 @@ export const pagesEn = {
     note2Title: 'Will the print show layer lines?',
     note2Body:
       'FDM builds objects layer by layer, so fine layer lines and a subtle Z-seam are natural. Typical dimensional tolerance is ±0.2 mm to ±0.5%, giving each piece its handcrafted character.',
-    note3Title: 'How should I care for PLA prints?',
+    note3Title: 'How should I care for PETG & PLA prints?',
     note3Body:
-      'PLA softens around 50°C–55°C—keep prints out of hot cars, dishwashers, and hot drinks. Prints are not food-safe or medical-grade certified; ideal for vases, decor, and organizers.',
+      'PLA softens around 50°C–55°C and PETG around 65°C–75°C—keep prints out of hot cars, dishwashers, and hot drinks. Prints are not food-safe or medical-grade certified; ideal for vases, decor, and organizers.',
     note4Title: 'What if my model exceeds the build volume?',
     note4Body:
       'Click "Max Fit" in the bottom-right scale panel to proportionally shrink it to fit the bed. For large projects, split the design into parts and assemble after printing.',
@@ -1053,7 +1068,7 @@ export const pagesEn = {
       'Fused Deposition Modeling (FDM) builds parts layer by layer; visible layer lines, a Z-seam, and minor contact marks where supports are removed are normal physical traits. Typical dimensional tolerance is ±0.2 mm to ±0.5%. Very thin walls, fine details, or steep overhangs may show slight shrinkage or deformation and cannot be guaranteed to match injection-molded finish or strength.',
     disclaimer3Title: '3. Material Heat Resistance & Safety Limitations',
     disclaimer3Body:
-      'Standard artisan PLA has a heat deflection temperature of roughly 50°C–55°C. Keep prints away from high-heat environments (such as hot parked cars, dishwashers, dryers, or hot liquids) to prevent warping. Printed items are not certified for food contact or medical use—do not use with unpackaged food, load-bearing structures, or safety-critical parts. We are not liable for damage caused by improper use.',
+      'Common 3D printing filaments have heat deflection temperatures of roughly 50°C–55°C (PLA) and 65°C–75°C (PETG). Keep prints away from high-heat environments (such as hot parked cars, dishwashers, dryers, or hot liquids) to prevent warping. Printed items are not certified for food contact or medical use—do not use with unpackaged food, load-bearing structures, or safety-critical parts. We are not liable for damage caused by improper use.',
     disclaimer4Title: '4. Prohibited Items Policy',
     disclaimer4Body:
       'We strictly prohibit printing firearm or ammunition components, regulated weapons, hazardous items, lockpicking tools, or anything violating laws or public morals. Our studio reserves the right to inspect files and unconditionally cancel or refuse any order.',

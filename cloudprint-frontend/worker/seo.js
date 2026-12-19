@@ -206,8 +206,8 @@ function buildFaqItems(summary) {
       answer: `目前線材設定為 ${summary.materialLabel}，最大成型範圍為 ${summary.buildVolumeText}。網頁提供 10% 至 200% 模型縮放拉桿與「最大可印」快速適配，並支援「原始設計」、「面積最大貼床」與「演算法最少支撐」三種擺放策略。`,
     },
     {
-      question: 'FDM 3D 列印的公差與 PLA 耐溫限制為何？',
-      answer: 'FDM 熱熔堆積屬於逐層堆疊工藝，成品會有自然層紋與接縫線（Z-Seam），一般尺寸公差約為 ±0.2 mm 至 ±0.5%。PLA 線材的熱變形溫度約為 50°C–55°C，請避免置於高溫環境（如夏日密閉車內、洗碗機或盛裝熱飲），且成品未經食品容器或醫療器材認證。',
+      question: 'FDM 3D 列印的公差與 PETG／PLA 耐溫限制為何？',
+      answer: 'FDM 熱熔堆積屬於逐層堆疊工藝，成品會有自然層紋與接縫線（Z-Seam），一般尺寸公差約為 ±0.2 mm 至 ±0.5%。常用線材熱變形溫度分別約為 PLA 50°C–55°C、PETG 65°C–75°C，請避免置於高溫環境（如夏日密閉車內、洗碗機或盛裝熱飲），且成品未經食品容器或醫療器材認證。',
     },
     {
       question: '如何付款與取貨？可以看到列印過程嗎？',
@@ -263,8 +263,8 @@ export function resolveRouteSeo(pathname, origin, cfg) {
       key: 'contact',
       indexable: true,
       canonical: `${origin}/contact`,
-      title: `聯絡我們與 3D 代印須知（公差、PLA 耐溫、免責聲明）｜${SITE_NAME}`,
-      description: `CloudPrint 3D 列印代印工作室聯絡方式、FDM 工藝層紋與 ±0.2mm 公差說明、PLA 50°C–55°C 耐溫限制、智慧財產權授權與客製化退換貨條款。`,
+      title: `聯絡我們與 3D 代印須知（公差、PETG/PLA 耐溫、免責聲明）｜${SITE_NAME}`,
+      description: `CloudPrint 3D 列印代印工作室聯絡方式、FDM 工藝層紋與 ±0.2mm 公差說明、PETG 與 PLA 耐溫限制、智慧財產權授權與客製化退換貨條款。`,
       robots: 'index, follow, max-image-preview:large, max-snippet:-1',
       ogType: 'website',
       ogImage,

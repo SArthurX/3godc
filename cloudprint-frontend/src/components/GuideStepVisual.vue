@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from 'vue'
-import { pricingInfo } from '../composables/useSiteConfig.js'
+import { pricingInfo, formatPricePerMinute } from '../composables/useSiteConfig.js'
 import { useI18n } from '../composables/useI18n.js'
 
 const { t } = useI18n()
@@ -16,12 +16,17 @@ const props = defineProps({
   },
 })
 
-// 動態試算範例（以 42.5g 迷你花瓶示範，會隨後台即時計價公式自動更新）
+// 動態試算範例（以 42.5g / 60 分鐘迷你花瓶示範，會隨後台即時計價公式自動更新）
 const sampleWeight = 42.5
+const sampleMinutes = 60
+const hasTimeFee = computed(() => Number(pricingInfo.pricePerHour || 0) > 0)
+const pricePerMinLabel = computed(() => formatPricePerMinute(pricingInfo.pricePerHour))
 const sampleMaterialFee = computed(() => {
   const minFee = Number(pricingInfo.minPrintFee || 80)
   const perGram = Number(pricingInfo.pricePerGram || 3)
-  return Math.max(minFee, Math.ceil(sampleWeight * perGram))
+  const perHour = Math.max(0, Number(pricingInfo.pricePerHour || 0))
+  const timeCost = perHour > 0 ? (sampleMinutes / 60) * perHour : 0
+  return Math.max(minFee, Math.ceil(sampleWeight * perGram + timeCost))
 })
 const sampleShippingFee = computed(() => {
   const threshold = Number(pricingInfo.freeShippingThreshold || 0)
@@ -150,7 +155,13 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
       <div class="flex items-center justify-between border-b border-clay/60 pb-2 mb-2.5">
         <div>
           <p class="text-[10px] tracking-[0.16em] uppercase text-light-gray">SAMPLE ESTIMATE</p>
-          <p class="text-xs font-medium text-charcoal">{{ t('guide.visualSampleTitle', { weight: sampleWeight }) }}</p>
+          <p class="text-xs font-medium text-charcoal">
+            {{
+              hasTimeFee
+                ? t('guide.visualSampleTitleWithTime', { weight: sampleWeight, minutes: sampleMinutes })
+                : t('guide.visualSampleTitle', { weight: sampleWeight })
+            }}
+          </p>
         </div>
         <span class="rounded-full bg-sage/15 border border-sage/30 px-2 py-0.5 text-[10px] font-medium text-sage">
           {{ t('guide.visualInstantBadge') }}
@@ -158,9 +169,15 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
       </div>
 
       <dl class="space-y-1.5 text-[11px] mb-3">
-        <div class="flex items-center justify-between">
-          <dt class="text-warm-gray">{{ t('guide.visualMaterialRow', { perGram: pricingInfo.pricePerGram, minFee: pricingInfo.minPrintFee }) }}</dt>
-          <dd class="font-mono font-medium text-charcoal">NT$ {{ sampleMaterialFee }}</dd>
+        <div class="flex items-center justify-between gap-2">
+          <dt class="text-warm-gray">
+            {{
+              hasTimeFee
+                ? t('guide.visualPrintRowWithTime', { perGram: pricingInfo.pricePerGram, perMin: pricePerMinLabel, minFee: pricingInfo.minPrintFee })
+                : t('guide.visualMaterialRow', { perGram: pricingInfo.pricePerGram, minFee: pricingInfo.minPrintFee })
+            }}
+          </dt>
+          <dd class="font-mono font-medium text-charcoal shrink-0">NT$ {{ sampleMaterialFee }}</dd>
         </div>
         <div class="flex items-center justify-between">
           <dt class="text-warm-gray">{{ t('guide.visualShippingRow') }}</dt>

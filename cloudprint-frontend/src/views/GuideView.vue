@@ -2,15 +2,37 @@
 import { computed, onMounted } from 'vue'
 import GuideStepVisual from '../components/GuideStepVisual.vue'
 import { buildGuideSteps, buildGuideCraftNotes } from '../data/guideSteps.js'
-import { pricingInfo, slicerConfig, siteMeta, loadSiteConfig } from '../composables/useSiteConfig.js'
+import {
+  pricingInfo,
+  slicerConfig,
+  siteMeta,
+  availableMaterials,
+  loadSiteConfig,
+  formatPricePerMinute,
+} from '../composables/useSiteConfig.js'
 import { useOnboardingGuide } from '../composables/useOnboardingGuide.js'
 import { useI18n } from '../composables/useI18n.js'
 
 const { t } = useI18n()
 const { markSeen, openModal } = useOnboardingGuide()
 
-const steps = computed(() => buildGuideSteps({ pricingInfo, slicerConfig, siteMeta, t }))
+const steps = computed(() =>
+  buildGuideSteps({ pricingInfo, slicerConfig, siteMeta, availableMaterials, t })
+)
 const craftNotes = computed(() => buildGuideCraftNotes(t))
+const pricePerMinuteLabel = computed(() => formatPricePerMinute(pricingInfo.pricePerHour))
+const displayMaterialText = computed(() => {
+  const mats = Array.isArray(availableMaterials) ? availableMaterials : []
+  if (mats.length > 1) {
+    const types = [...new Set(mats.map((m) => String(m.filamentType || '').trim()).filter(Boolean))]
+    if (types.length > 0) {
+      return t('pricingGuide.multiMaterialBadge', { types: types.join(' / '), count: mats.length })
+    }
+    return t('pricingGuide.multiColorCount', { count: mats.length })
+  }
+  const raw = String(pricingInfo.material || slicerConfig.filamentType || t('guide.defaultMaterial')).trim()
+  return raw.replace(/\s*@[^）)]+/g, '').trim()
+})
 const buildVolumeText = computed(() => {
   const bv = slicerConfig.buildVolume
   return bv ? `${bv.x} × ${bv.y} × ${bv.z} mm` : t('guide.buildVolumeFallback')
@@ -62,7 +84,10 @@ onMounted(() => {
         <div class="rounded-xl border border-clay/80 bg-cream/80 px-4 py-3">
           <dt class="text-[10px] tracking-[0.16em] uppercase text-light-gray mb-1">{{ t('guide.statRateLabel') }}</dt>
           <dd class="text-sm font-medium text-charcoal tabular-nums">
-            NT$ {{ pricingInfo.pricePerGram }} / g
+            <span>NT$ {{ pricingInfo.pricePerGram }}/g</span>
+            <span v-if="pricingInfo.pricePerHour > 0" class="text-xs font-normal text-warm-gray">
+              + {{ pricePerMinuteLabel }}/{{ t('guide.minuteUnit') }}
+            </span>
             <span class="block text-[11px] font-normal text-warm-gray mt-0.5">
               {{ t('guide.statMinFee', { price: pricingInfo.minPrintFee }) }}
             </span>
@@ -84,8 +109,8 @@ onMounted(() => {
 
         <div class="rounded-xl border border-clay/80 bg-cream/80 px-4 py-3">
           <dt class="text-[10px] tracking-[0.16em] uppercase text-light-gray mb-1">{{ t('guide.statMaterialLabel') }}</dt>
-          <dd class="text-sm font-medium text-charcoal truncate" :title="pricingInfo.material || 'PLA'">
-            {{ pricingInfo.material || slicerConfig.filamentType || t('guide.defaultMaterial') }}
+          <dd class="text-sm font-medium text-charcoal truncate" :title="displayMaterialText">
+            {{ displayMaterialText }}
             <span class="block text-[11px] font-normal text-warm-gray mt-0.5">
               {{ t('guide.statFormats') }}
             </span>
@@ -94,8 +119,8 @@ onMounted(() => {
 
         <div class="rounded-xl border border-clay/80 bg-cream/80 px-4 py-3">
           <dt class="text-[10px] tracking-[0.16em] uppercase text-light-gray mb-1">{{ t('guide.statBuildVolLabel') }}</dt>
-          <dd class="text-sm font-medium text-charcoal font-mono">
-            {{ buildVolumeText }}
+          <dd class="text-xs sm:text-sm font-medium text-charcoal font-mono">
+            <span class="whitespace-nowrap">{{ buildVolumeText }}</span>
             <span class="block text-[11px] font-sans font-normal text-warm-gray mt-0.5">
               {{ t('guide.statMaxModels') }}
             </span>

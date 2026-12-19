@@ -3,7 +3,7 @@ import { computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import GuideStepVisual from './GuideStepVisual.vue'
 import { buildGuideSteps } from '../data/guideSteps.js'
-import { pricingInfo, slicerConfig, siteMeta } from '../composables/useSiteConfig.js'
+import { pricingInfo, slicerConfig, siteMeta, availableMaterials } from '../composables/useSiteConfig.js'
 import { useOnboardingGuide } from '../composables/useOnboardingGuide.js'
 import { useI18n } from '../composables/useI18n.js'
 
@@ -12,7 +12,9 @@ const router = useRouter()
 const route = useRoute()
 const { isModalOpen, activeStep, closeModal } = useOnboardingGuide()
 
-const steps = computed(() => buildGuideSteps({ pricingInfo, slicerConfig, siteMeta, t }))
+const steps = computed(() =>
+  buildGuideSteps({ pricingInfo, slicerConfig, siteMeta, availableMaterials, t })
+)
 const currentStep = computed(() => steps.value[activeStep.value] || steps.value[0])
 const isFirst = computed(() => activeStep.value === 0)
 const isLast = computed(() => activeStep.value === steps.value.length - 1)
@@ -76,17 +78,17 @@ onUnmounted(() => {
     <Transition name="guide-modal">
       <div
         v-if="isModalOpen"
-        class="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-charcoal/45 backdrop-blur-xs"
+        class="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-charcoal/45 backdrop-blur-xs overflow-y-auto"
         role="dialog"
         aria-modal="true"
         :aria-labelledby="`guide-modal-title-${currentStep.key}`"
         @click.self="closeModal"
       >
         <div
-          class="relative w-full max-w-lg rounded-2xl border border-clay bg-cream shadow-2xl overflow-hidden"
+          class="relative mx-auto my-auto w-full max-w-lg max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3rem)] flex flex-col rounded-2xl border border-clay bg-cream shadow-2xl overflow-hidden"
         >
           <!-- ── Top Header & Step Progress ── -->
-          <div class="flex items-center justify-between px-6 pt-5 pb-3">
+          <div class="shrink-0 flex items-center justify-between px-6 pt-5 pb-3">
             <div>
               <p class="text-[10px] tracking-[0.22em] uppercase text-light-gray">
                 QUICK GUIDE · {{ currentStep.num }} / 0{{ steps.length }}
@@ -125,7 +127,7 @@ onUnmounted(() => {
           </div>
 
           <!-- ── Step Content ── -->
-          <div class="px-6 pb-5">
+          <div class="flex-1 min-h-0 overflow-y-auto px-6 pb-5">
             <GuideStepVisual :step="currentStep.key" compact />
 
             <div class="mt-5">
@@ -156,7 +158,7 @@ onUnmounted(() => {
           </div>
 
           <!-- ── Footer Actions ── -->
-          <div class="flex flex-wrap items-center justify-between gap-3 border-t border-clay/60 bg-linen/50 px-6 py-4">
+          <div class="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-clay/60 bg-linen/50 px-6 py-4">
             <div class="flex items-center gap-3">
               <button
                 v-if="!isFirst"
