@@ -30,6 +30,8 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+# 抑制 httpx 每 5 秒一次的遙測輪詢 INFO 雜訊，避免洗掉管理後台日誌緩衝區
+logging.getLogger("httpx").setLevel(logging.WARNING)
 install_log_stream_handler()
 logger = logging.getLogger(__name__)
 

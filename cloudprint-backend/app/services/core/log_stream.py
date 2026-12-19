@@ -65,7 +65,7 @@ def matches_log_filter(entry: dict[str, Any], *, min_levelno: int = 0, query: st
 class InMemoryLogBroadcaster(logging.Handler):
     """將 Python logging 紀錄寫入固定大小環形緩衝區，並即時非同步廣播給訂閱的管理後台。"""
 
-    def __init__(self, *, max_entries: int = 1000, max_subscribers: int = 20, queue_size: int = 250) -> None:
+    def __init__(self, *, max_entries: int = 4000, max_subscribers: int = 20, queue_size: int = 250) -> None:
         super().__init__(level=logging.DEBUG)
         self.max_entries = max_entries
         self.max_subscribers = max_subscribers
@@ -163,7 +163,7 @@ class InMemoryLogBroadcaster(logging.Handler):
             self._subscribers.pop(sub_id, None)
 
 
-log_broadcaster = InMemoryLogBroadcaster(max_entries=1000, max_subscribers=20, queue_size=250)
+log_broadcaster = InMemoryLogBroadcaster(max_entries=4000, max_subscribers=20, queue_size=250)
 
 
 def install_log_stream_handler() -> None:

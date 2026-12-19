@@ -5,7 +5,7 @@ const props = defineProps({
   adminToken: { type: String, default: '' },
 })
 
-const MAX_CLIENT_ENTRIES = 1200
+const MAX_CLIENT_ENTRIES = 4000
 const LEVEL_WEIGHT = {
   ALL: 0,
   DEBUG: 10,
@@ -36,7 +36,7 @@ const servicesStatus = ref({
   orca: { state: 'unconfigured', detail: '' },
   mailer: { state: 'unconfigured', detail: '' },
 })
-const bufferStats = ref({ buffered: 0, capacity: 1000, subscribers: 0 })
+const bufferStats = ref({ buffered: 0, capacity: 4000, subscribers: 0 })
 const clearingServer = ref(false)
 const copied = ref(false)
 
@@ -244,7 +244,7 @@ async function startStream() {
   streamController = controller
 
   try {
-    const resp = await fetch('/api/v1/admin/logs/stream?service=all&tail=300', {
+    const resp = await fetch('/api/v1/admin/logs/stream?service=all&tail=1000', {
       method: 'GET',
       headers: buildHeaders({ Accept: 'text/event-stream' }),
       signal: controller.signal,

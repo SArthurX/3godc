@@ -1726,7 +1726,7 @@ async def _fetch_remote_log_snapshot(
             resp = await client.get(
                 f"{base_url}/logs",
                 headers=headers,
-                params={"limit": limit, "level": level, "q": q},
+                params={"limit": min(limit, 800), "level": level, "q": q},
             )
         if resp.status_code != 200:
             return [], {"state": "error", "detail": f"HTTP {resp.status_code}"}
@@ -1744,7 +1744,7 @@ async def _fetch_remote_log_snapshot(
 
 @router.get("/logs", summary="管理員查詢最近系統日誌（支援彙總 Backend / Orca / Mailer）")
 async def admin_get_logs(
-    limit: int = Query(default=200, ge=1, le=1000, description="回傳最近筆數"),
+    limit: int = Query(default=200, ge=1, le=3000, description="回傳最近筆數"),
     level: str = Query(default="ALL", max_length=16, description="最低等級：ALL / DEBUG / INFO / WARNING / ERROR"),
     q: str = Query(default="", max_length=120, description="關鍵字過濾"),
     service: str = Query(default="all", max_length=16, description="來源服務：all / backend / orca / mailer"),
@@ -1796,7 +1796,7 @@ async def admin_get_logs(
 
 @router.get("/logs/stream", summary="管理員即時訂閱多服務日誌串流 (SSE：Backend + Orca + Mailer)")
 async def admin_stream_logs(
-    tail: int = Query(default=200, ge=0, le=1000, description="連線初期回填最近幾筆日誌"),
+    tail: int = Query(default=200, ge=0, le=3000, description="連線初期回填最近幾筆日誌"),
     level: str = Query(default="ALL", max_length=16, description="最低等級過濾"),
     q: str = Query(default="", max_length=120, description="關鍵字過濾"),
     service: str = Query(default="all", max_length=16, description="來源服務：all / backend / orca / mailer"),
