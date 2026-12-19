@@ -226,7 +226,7 @@ function buildFaqItems(summary) {
 export function resolveRouteSeo(pathname, origin, cfg) {
   const normalizedPath = pathname === '/' ? '/' : pathname.replace(/\/+$/, '')
   const summary = summarizeConfig(cfg)
-  const ogImage = `${origin}/og-image.jpg`
+  const ogImage = `${origin}/og-image.jpg?v=2`
   const freeNote =
     summary.freeThreshold > 0 ? `，滿 NT$ ${summary.freeThreshold} 免運` : ''
 
