@@ -1398,6 +1398,18 @@ async def admin_camera_ticket(
     driver = printer_registry.get(printer_id)
     resolved_pid = driver.printer_id if driver else printer_id
     if driver is not None:
+        if not driver.config.enabled:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"機台「{driver.name}」已停用，暫不啟動攝影機抓流。",
+            )
+        if driver.capabilities.supports_telemetry:
+            latest_t = printer_registry.get_broadcaster(driver.printer_id).latest_telemetry
+            if latest_t is not None and not latest_t.is_connected:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"機台「{driver.name}」目前離線或關機中，暫不啟動攝影機抓流。",
+                )
         flip_v = bool(driver.config.camera_flip_vertical)
         mirror_h = bool(driver.config.camera_mirror_horizontal)
     else:

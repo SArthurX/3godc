@@ -1247,7 +1247,15 @@ onUnmounted(() => {
               v-if="selectedCapabilities.supports_camera"
               type="button"
               @click="cameraModalOpen = true"
-              class="px-3.5 py-2 rounded border border-clay bg-cream hover:border-terracotta text-xs text-charcoal cursor-pointer transition-colors"
+              :disabled="!selectedPrinter.enabled || (selectedCapabilities.supports_telemetry && !selectedTelemetry?.is_connected)"
+              :title="
+                !selectedPrinter.enabled
+                  ? '機台已停用'
+                  : selectedCapabilities.supports_telemetry && !selectedTelemetry?.is_connected
+                    ? '機台離線或關機中，暫無法開啟鏡頭'
+                    : '開啟即時鏡頭'
+              "
+              class="px-3.5 py-2 rounded border border-clay bg-cream hover:border-terracotta text-xs text-charcoal cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               📷 即時鏡頭
             </button>

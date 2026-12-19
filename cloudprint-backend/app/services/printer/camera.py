@@ -281,6 +281,7 @@ class CameraBroadcaster:
 
     async def _upstream_reader_loop(self):
         """背景持續從上游拉取串流，採用二進位 SOI/EOI 標記掃描。"""
+        retry_delay = 3
         while len(self.subscribers) > 0:
             stream_url = (self._stream_url_getter() or "").strip()
             if not stream_url:
@@ -301,6 +302,7 @@ class CameraBroadcaster:
                         if response.status_code != 200:
                             raise ConnectionError(f"攝影機回傳 HTTP {response.status_code}")
 
+                        retry_delay = 3
                         await self._broadcast_status(True, "攝影機已連線")
                         logger.info("🟢 攝影機訊號源已連線並開始推流")
 
@@ -337,14 +339,15 @@ class CameraBroadcaster:
                 logger.info("🛑 攝影機串流任務取消")
                 break
             except Exception as e:
-                logger.warning(f"⚠️ 攝影機連線異常: {e}，3 秒後自動重試...")
+                logger.warning(f"⚠️ 攝影機連線異常: {e}，{retry_delay} 秒後自動重試...")
                 self.latest_frame = None
                 await self._broadcast_status(False, "攝影機未連線或關閉中")
 
                 try:
-                    await asyncio.sleep(3)
+                    await asyncio.sleep(retry_delay)
                 except asyncio.CancelledError:
                     break
+                retry_delay = min(30, retry_delay * 2)
 
         self.latest_frame = None
         self.is_camera_online = False

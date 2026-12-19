@@ -171,11 +171,12 @@ async function connectWebSocket() {
     const ticketResp = await fetch(endpoint, { method: 'POST', headers })
     if (!ticketResp.ok) {
       streamStatus.value = 'offline'
+      const errBody = await ticketResp.json().catch(() => ({}))
       if (props.adminMode) {
         statusMessage.value =
           ticketResp.status === 401 || ticketResp.status === 403
             ? '請先登入管理員驗證憑證再開啟即時監控'
-            : `管理後台視訊授權失敗 (HTTP ${ticketResp.status})`
+            : errBody.detail || `管理後台視訊授權失敗 (HTTP ${ticketResp.status})`
       } else {
         if (ticketResp.status === 403 && (props.status === 'completed' || props.status === 'shipped')) {
           streamEnded.value = true
