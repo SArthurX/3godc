@@ -148,26 +148,31 @@ function cancel() {
     </div>
 
     <!-- URL 輸入 -->
-    <form v-if="status === 'idle' || status === 'resolving'" class="flex gap-2" @submit.prevent="submit">
-      <input
-        id="printables-url"
-        v-model="url"
-        type="url"
-        inputmode="url"
-        placeholder="https://www.printables.com/model/..."
-        :disabled="status === 'resolving'"
-        aria-label="Printables 模型網址"
-        class="flex-1 min-w-0 px-4 py-3 rounded-lg border border-clay bg-cream text-sm text-charcoal placeholder:text-light-gray focus:outline-none focus:border-terracotta transition-colors disabled:opacity-60"
-      />
-      <button
-        id="printables-submit"
-        type="submit"
-        :disabled="status === 'resolving' || !url.trim()"
-        class="shrink-0 px-5 py-3 rounded-lg border border-terracotta text-terracotta text-sm tracking-wide hover:bg-terracotta hover:text-cream transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-      >
-        {{ status === 'resolving' ? '解析中…' : '匯入模型' }}
-      </button>
-    </form>
+    <div v-if="status === 'idle' || status === 'resolving'">
+      <form class="flex gap-2" @submit.prevent="submit">
+        <input
+          id="printables-url"
+          v-model="url"
+          type="url"
+          inputmode="url"
+          placeholder="https://www.printables.com/model/..."
+          :disabled="status === 'resolving'"
+          aria-label="Printables 模型網址"
+          class="flex-1 min-w-0 px-4 py-3 rounded-lg border border-clay bg-cream text-sm text-charcoal placeholder:text-light-gray focus:outline-none focus:border-terracotta transition-colors disabled:opacity-60"
+        />
+        <button
+          id="printables-submit"
+          type="submit"
+          :disabled="status === 'resolving' || !url.trim()"
+          class="shrink-0 px-5 py-3 rounded-lg border border-terracotta text-terracotta text-sm tracking-wide hover:bg-terracotta hover:text-cream transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {{ status === 'resolving' ? '解析中…' : '匯入模型' }}
+        </button>
+      </form>
+      <p class="mt-2 text-[11px] text-light-gray">
+        Printables 功能因官方政策可能有所改動，若下載失敗請至官方頁面下載模型後上傳。
+      </p>
+    </div>
 
     <!-- 多檔案：讓使用者選擇 -->
     <div v-else class="rounded-lg border border-clay bg-cream/70 p-4">
