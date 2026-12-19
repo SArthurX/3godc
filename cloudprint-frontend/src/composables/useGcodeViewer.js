@@ -16,6 +16,20 @@ export const EXTRUSION_WIDTH_MM = 0.46
 const PLAYBACK_SECONDS_1X = 60
 const HIDDEN_Y = -1e6
 
+export function normalizeFilamentHex(hex, fallback = '#D8CFC2') {
+  if (typeof hex !== 'string') return fallback
+  const trimmed = hex.trim()
+  if (!trimmed) return fallback
+  const bare = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed
+  if (/^[0-9a-fA-F]{8}$/.test(bare)) {
+    return `#${bare.slice(0, 6)}`
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(bare) || /^[0-9a-fA-F]{3}$/.test(bare)) {
+    return `#${bare}`
+  }
+  return trimmed
+}
+
 // OrcaSlicer ;TYPE: 名稱 → 顯示名稱與精修工藝色票
 export const FEATURE_STYLES = {
   'Outer wall': { label: '外牆', color: '#E09B5B' },
@@ -525,7 +539,7 @@ export function useGcodeViewer() {
       uniforms: {
         uHalfWidth: { value: EXTRUSION_WIDTH_MM * 0.5 },
         uHalfHeight: { value: layerH * 0.54 },
-        uFilamentColor: { value: new THREE.Color(filamentColorHex || '#D8CFC2') },
+        uFilamentColor: { value: new THREE.Color(normalizeFilamentHex(filamentColorHex)) },
         uRealisticMode: { value: viewMode.value === 'realistic' ? 1.0 : 0.0 },
         uMinY: { value: minY },
         uModelHeight: { value: modelHeight },
@@ -556,7 +570,7 @@ export function useGcodeViewer() {
   }
 
   const setFilamentColor = (hex) => {
-    const clean = typeof hex === 'string' && hex.trim() ? hex.trim() : '#D8CFC2'
+    const clean = normalizeFilamentHex(hex)
     filamentColorHex = clean
     if (material?.uniforms?.uFilamentColor) {
       material.uniforms.uFilamentColor.value.set(clean)

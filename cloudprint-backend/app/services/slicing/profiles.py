@@ -165,6 +165,21 @@ class ThreeMFProfile:
         }
 
 
+def normalize_color_hex(raw: object) -> str:
+    """正規化線材色票為標準 #RRGGBB（自動裁切 Bambu/Orca 8 碼 RGBA 色票的 alpha 尾碼）。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    s = text.lstrip("#").upper()
+    if len(s) == 8 and all(ch in "0123456789ABCDEF" for ch in s):
+        return f"#{s[:6]}"
+    if len(s) == 6 and all(ch in "0123456789ABCDEF" for ch in s):
+        return f"#{s}"
+    if len(s) == 3 and all(ch in "0123456789ABCDEF" for ch in s):
+        return f"#{s}"
+    return text
+
+
 def _first_str(val: object) -> str:
     if isinstance(val, list):
         for item in val:
@@ -282,7 +297,9 @@ def _extract_filament_slots(
                 "label": label,
                 "filament_name": _at_str(raw_names, idx, default_name),
                 "filament_type": _at_str(raw_types, idx, default_type),
-                "filament_color": _at_str(proj.get("filament_colour") or proj.get("filament_color"), idx, default_color),
+                "filament_color": normalize_color_hex(
+                    _at_str(proj.get("filament_colour") or proj.get("filament_color"), idx, default_color)
+                ),
                 "filament_vendor": _at_str(proj.get("filament_vendor"), idx, default_vendor),
                 "filament_density": _at_float(
                     proj.get("filament_density"),
@@ -552,7 +569,7 @@ def _parse_3mf_bytes(
     process_name = _require_str(proj.get("print_settings_id"), "print_settings_id", filename)
     filament_name = _require_str(proj.get("filament_settings_id"), "filament_settings_id", filename)
     filament_type = _require_str(proj.get("filament_type"), "filament_type", filename)
-    filament_color = _first_str(proj.get("filament_colour") or proj.get("filament_color"))
+    filament_color = normalize_color_hex(_first_str(proj.get("filament_colour") or proj.get("filament_color")))
     filament_vendor = _first_str(proj.get("filament_vendor"))
     filament_density = _require_float(proj.get("filament_density"), "filament_density", filename, min_val=0.3, max_val=10.0)
     layer_height = _require_float(proj.get("layer_height"), "layer_height", filename, min_val=0.04, max_val=1.5)
@@ -836,3 +853,86 @@ def load_3mf_profile(profile_id: str | None = None) -> ThreeMFProfile:
 def compute_slicer_config_hash(profile_id: str | None = None) -> str:
     """計算指定（或當前啟用）的 3MF 設定檔指紋 (8 碼)。"""
     return profile_manager.get_profile(profile_id).config_hash
+
+
+def _has_valid_build_volume(bv: object) -> bool:
+    if not isinstance(bv, dict):
+        return False
+    try:
+        return float(bv.get("x") or 0) > 0 and float(bv.get("y") or 0) > 0 and float(bv.get("z") or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def resolve_order_filament_meta(order: dict[str, Any], driver: Any = None) -> dict[str, Any]:
+    """為訂單解析或補齊線材色票、材質名稱與熱床尺寸（相容未持久化 filament_color 之舊訂單）。"""
+    resolved_color = normalize_color_hex(order.get("filament_color"))
+    resolved_type = str(order.get("filament_type") or "").strip()
+    resolved_display_name = str(order.get("filament_display_name") or "").strip()
+    raw_bv = order.get("build_volume")
+    resolved_bv: dict[str, float] | None = raw_bv if _has_valid_build_volume(raw_bv) else None
+
+    if not (resolved_color and resolved_bv and resolved_type and resolved_display_name):
+        prof: ThreeMFProfile | None = None
+        cand_ids: list[str | None] = []
+        order_pid = str(order.get("profile_id") or "").strip()
+        if order_pid:
+            cand_ids.append(order_pid)
+        if driver is not None and getattr(driver, "config", None) is not None:
+            for pid in getattr(driver.config, "profile_ids", None) or []:
+                clean_pid = str(pid or "").strip()
+                if clean_pid and clean_pid not in cand_ids:
+                    cand_ids.append(clean_pid)
+        cand_ids.append(None)
+
+        for cand_pid in cand_ids:
+            try:
+                prof = load_3mf_profile(cand_pid)
+                break
+            except SlicerProfileError:
+                continue
+
+        if prof is not None:
+            raw_slot = order.get("ams_slot") if order.get("ams_slot") is not None else order.get("filament_slot")
+            slot_idx: int | None = None
+            slot_meta: dict[str, Any] | None = None
+            if raw_slot is not None and raw_slot != "":
+                try:
+                    slot_idx = int(raw_slot)
+                    slot_meta = prof.get_slot(slot_idx)
+                except (ValueError, TypeError, SlicerProfileError):
+                    slot_idx = None
+                    slot_meta = None
+
+            if not resolved_color:
+                resolved_color = normalize_color_hex(
+                    (slot_meta or {}).get("filament_color") or prof.filament_color
+                )
+            if not resolved_type:
+                resolved_type = str((slot_meta or {}).get("filament_type") or prof.filament_type or "").strip()
+            if not resolved_display_name:
+                if slot_idx is not None and driver is not None and getattr(driver, "config", None) is not None:
+                    opts = getattr(driver.config, "driver_options", None) or {}
+                    resolved_display_name = str(opts.get(f"slot_label_{slot_idx}", "")).strip()
+                elif slot_idx is None and driver is not None and getattr(driver, "config", None) is not None:
+                    resolved_display_name = str(getattr(driver.config, "material_label", "") or "").strip()
+                if not resolved_display_name:
+                    raw_name = str((slot_meta or {}).get("filament_name") or prof.filament_name or "").strip()
+                    resolved_display_name = re.sub(r"\s*@.*$", "", raw_name).strip() or resolved_type
+            if resolved_bv is None:
+                resolved_bv = {
+                    "x": prof.build_volume[0],
+                    "y": prof.build_volume[1],
+                    "z": prof.build_volume[2],
+                }
+
+    out: dict[str, Any] = {}
+    if resolved_color:
+        out["filament_color"] = resolved_color
+    if resolved_type:
+        out["filament_type"] = resolved_type
+    if resolved_display_name:
+        out["filament_display_name"] = resolved_display_name
+    if resolved_bv is not None:
+        out["build_volume"] = resolved_bv
+    return out

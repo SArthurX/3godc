@@ -106,6 +106,10 @@ class SliceEstimateResponse(BaseModel):
         default=None,
         description="多槽 3MF 本次切片所使用的耗材槽位 (0-based)",
     )
+    filament_color: str | None = Field(
+        default=None,
+        description="此次切片對應耗材之色票 (#RRGGBB)",
+    )
     source_models: list[dict] = Field(
         default_factory=list,
         description="已保存的原始上傳模型清單 ([{key, r2_key, filename}])",

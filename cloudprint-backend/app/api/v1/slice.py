@@ -28,6 +28,7 @@ from app.services.printer.registry import printer_registry
 from app.services.printer.selector import find_material_entry, select_candidate_for_material
 from app.services.slicing.stl_utils import StlParseError, scale_stl, stl_dimensions
 from app.services.slicing.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
+from app.services.slicing.profiles import normalize_color_hex
 from app.services.slicing.slicer import (
     slicer_service,
     profile_manager,
@@ -582,6 +583,9 @@ async def slice_estimate(
 
     # ── 6. 回傳結果 ──────────────────────────────
     gcode_filename = result.gcode_path.name if result.gcode_path else None
+    resolved_filament_color = normalize_color_hex(
+        profile.get_slot(effective_filament_slot).get("filament_color") or profile.filament_color
+    )
 
     return SliceEstimateResponse(
         model_weight_g=round(result.weight_g, 2),
@@ -603,6 +607,7 @@ async def slice_estimate(
         profile_id=profile.profile_id,
         printer_id=resolved_printer_id,
         filament_slot=effective_filament_slot,
+        filament_color=resolved_filament_color or None,
         source_models=source_models,
     )
 

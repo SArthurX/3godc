@@ -913,8 +913,23 @@ function getOrderProfileMeta(order) {
     (order?.profile_id && profiles.value.find((p) => p.profile_id === order.profile_id)) ||
     activeProfile.value ||
     null
-  const bv = matched?.build_volume || slicerConfig.buildVolume || null
-  const color = matched?.filament_color || slicerConfig.filamentColor || ''
+  const rawSlot = order?.ams_slot ?? order?.filament_slot
+  const slotNum =
+    rawSlot !== null && rawSlot !== undefined && rawSlot !== '' && Number.isInteger(Number(rawSlot))
+      ? Number(rawSlot)
+      : null
+  const matchedSlot =
+    slotNum !== null && Array.isArray(matched?.filament_slots)
+      ? matched.filament_slots.find((s) => Number(s.slot) === slotNum) || null
+      : null
+  const bv = order?.build_volume || matched?.build_volume || slicerConfig.buildVolume || null
+  const color = String(
+    order?.filament_color ||
+      matchedSlot?.filament_color ||
+      matched?.filament_color ||
+      slicerConfig.filamentColor ||
+      ''
+  ).trim()
   return { buildVolume: bv, filamentColor: color }
 }
 
@@ -1203,7 +1218,9 @@ onUnmounted(() => {
                     ? '已停用'
                     : selectedCapabilities.supports_telemetry
                       ? selectedTelemetry?.is_connected
-                        ? selectedTelemetry.state || '已連線'
+                        ? selectedTelemetry.timeline_status === 'heating'
+                          ? '預熱準備中'
+                          : selectedTelemetry.state || '已連線'
                         : '離線 / 未連線'
                       : '手動／檔案匯出履約就緒'
                 }}

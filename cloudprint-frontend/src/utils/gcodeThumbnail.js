@@ -8,6 +8,7 @@ import {
   FILAMENT_VERTEX_SHADER,
   SUPPORT_NAMES,
   buildUnitTubeGeometry,
+  normalizeFilamentHex,
 } from '../composables/useGcodeViewer.js'
 
 const THUMB_SIZE = 384
@@ -178,9 +179,10 @@ function renderToolpathToDataUrl(data, filamentColorHex) {
   const layerH = Math.min(0.4, Math.max(0.08, Number(data.layerHeight) || 0.2))
 
   // 若使用太淺的白色線材，在米色底會對比偏低，微調至溫暖陶土／砂岩色讓輪廓更立體
+  const normalizedHex = normalizeFilamentHex(filamentColorHex, '')
   const effectiveHex =
-    filamentColorHex && filamentColorHex.trim() && filamentColorHex.trim().toLowerCase() !== '#ffffff'
-      ? filamentColorHex.trim()
+    normalizedHex && normalizedHex.toLowerCase() !== '#ffffff' && normalizedHex.toLowerCase() !== '#fff'
+      ? normalizedHex
       : '#D27A54'
 
   const material = new THREE.ShaderMaterial({
@@ -273,7 +275,8 @@ export function getGcodeThumbnail(jobId, { buildVolume = null, filamentColor = '
   const cleanId = String(jobId || '').trim()
   if (!cleanId) return Promise.resolve(null)
 
-  const cacheKey = `${cleanId}:${filamentColor || ''}`
+  const normColor = normalizeFilamentHex(filamentColor, '')
+  const cacheKey = `${cleanId}:${normColor}`
   if (thumbCache.has(cacheKey)) {
     return Promise.resolve(thumbCache.get(cacheKey))
   }
@@ -295,7 +298,7 @@ export function getGcodeThumbnail(jobId, { buildVolume = null, filamentColor = '
             resolve(parsed.thumbnailDataUrl)
             return
           }
-          const url = renderToolpathToDataUrl(parsed, filamentColor)
+          const url = renderToolpathToDataUrl(parsed, normColor)
           putCache(cacheKey, url)
           resolve(url)
         } catch (err) {

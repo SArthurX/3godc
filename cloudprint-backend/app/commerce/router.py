@@ -40,6 +40,7 @@ from app.services.notifications.mailer import (
 from app.services.slicing.gcode_utils import scan_gcode_safety
 from app.services.orders.store import order_store
 from app.services.core.runtime_config import calculate_order_pricing, runtime_config
+from app.services.slicing.profiles import normalize_color_hex
 from app.services.slicing.slicer import (
     SlicerProfileError,
     load_3mf_profile,
@@ -411,6 +412,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             except SlicerProfileError:
                 continue
 
+    active_prof = None
     active_profile_id = None
     active_config_hash = None
     resolved_slot = req.ams_slot if req.ams_slot is not None else req.filament_slot
@@ -441,15 +443,40 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             profile_id=active_profile_id or "",
         )
 
+    assigned_drv = preferred_driver or printer_registry.get(resolved_pid)
+    resolved_filament_color = normalize_color_hex(
+        (resolved_slot_meta or {}).get("filament_color")
+        or (active_prof.filament_color if active_prof is not None else "")
+    )
+    resolved_filament_type = str(
+        (resolved_slot_meta or {}).get("filament_type")
+        or (active_prof.filament_type if active_prof is not None else "")
+    ).strip()
+    resolved_build_volume = (
+        {
+            "x": active_prof.build_volume[0],
+            "y": active_prof.build_volume[1],
+            "z": active_prof.build_volume[2],
+        }
+        if active_prof is not None
+        else None
+    )
+
     slot_display_name = ""
     if resolved_slot is not None:
-        assigned_drv = preferred_driver or printer_registry.get(resolved_pid)
         if assigned_drv is not None:
             slot_display_name = str(
                 (assigned_drv.config.driver_options or {}).get(f"slot_label_{resolved_slot}", "")
             ).strip()
         if not slot_display_name and resolved_slot_meta:
-            slot_display_name = str(resolved_slot_meta.get("filament_type") or "")
+            raw_slot_name = str(resolved_slot_meta.get("filament_name") or "").strip()
+            slot_display_name = re.sub(r"\s*@.*$", "", raw_slot_name).strip() or resolved_filament_type
+    else:
+        if assigned_drv is not None:
+            slot_display_name = str(assigned_drv.config.material_label or "").strip()
+        if not slot_display_name and active_prof is not None:
+            raw_prof_name = str(active_prof.filament_name or "").strip()
+            slot_display_name = re.sub(r"\s*@.*$", "", raw_prof_name).strip() or resolved_filament_type
 
     clean_source_models = _sanitize_source_models(req.source_models)
 
@@ -470,14 +497,15 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         "config_hash": active_config_hash,
         "printer_id": resolved_pid,
         **({"source_models": clean_source_models} if clean_source_models else {}),
+        **({"filament_type": resolved_filament_type} if resolved_filament_type else {}),
+        **({"filament_color": resolved_filament_color} if resolved_filament_color else {}),
+        **({"filament_display_name": slot_display_name} if slot_display_name else {}),
+        **({"build_volume": resolved_build_volume} if resolved_build_volume else {}),
         **(
             {
                 "filament_slot": resolved_slot,
                 "ams_slot": resolved_slot,
                 "filament_slot_label": (resolved_slot_meta or {}).get("label") or f"A{resolved_slot + 1}",
-                "filament_type": (resolved_slot_meta or {}).get("filament_type") or "",
-                "filament_color": (resolved_slot_meta or {}).get("filament_color") or "",
-                "filament_display_name": slot_display_name,
             }
             if resolved_slot is not None
             else {}
@@ -521,6 +549,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             "provider": "none",
             "order_id": order_id,
             "printer_id": resolved_pid,
+            "filament_color": resolved_filament_color,
             "access_token": access_token,
             "tracking_url": tracking_url,
             "status": "queued",
@@ -606,6 +635,7 @@ def _start_gateway_session(order_record: dict, gateway: PaymentGateway) -> dict:
         "provider": session.provider,
         "order_id": order_id,
         "printer_id": str(order_record.get("printer_id") or ""),
+        "filament_color": str(order_record.get("filament_color") or ""),
         "access_token": access_token,
         "tracking_url": tracking_url,
         "status": "pending_payment",

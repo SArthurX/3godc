@@ -132,10 +132,20 @@ const displayMaterialLabel = computed(() => {
   })
 })
 
+const selectedSlotMeta = computed(() => {
+  const rawSlot = pricingData.value?.ams_slot ?? pricingData.value?.filament_slot
+  if (rawSlot === null || rawSlot === undefined || rawSlot === '') return null
+  const slotNum = Number(rawSlot)
+  if (!Number.isInteger(slotNum)) return null
+  const slots = selectedPrinterMeta.value?.filamentSlots
+  return Array.isArray(slots) ? slots.find((s) => Number(s.slot) === slotNum) || null : null
+})
+
 const displayFilamentColor = computed(
   () =>
     String(
       pricingData.value?.filament_color ||
+        selectedSlotMeta.value?.filamentColor ||
         selectedPrinterMeta.value?.filamentColor ||
         slicerConfig.filamentColor ||
         ''
@@ -315,11 +325,26 @@ async function handleFormSubmit(formData) {
     const buildVolumeLabel = bv && bv.x && bv.y && bv.z ? ` (${bv.x}×${bv.y}×${bv.z}mm)` : ''
     const printerModelLabel = `雲端自動派工${buildVolumeLabel}`
 
+    const resolvedSlot =
+      pricingData.value?.ams_slot !== undefined && pricingData.value?.ams_slot !== null
+        ? pricingData.value.ams_slot
+        : pricingData.value?.filament_slot !== undefined && pricingData.value?.filament_slot !== null
+          ? pricingData.value.filament_slot
+          : null
+    const resolvedColor = printResult?.filament_color || displayFilamentColor.value || ''
+
     const orderData = {
       orderId: finalOrderId,
       id: finalOrderId,
       access_token: accessToken,
       tracking_url: trackingUrl,
+      gcode_filename: gcodeFile,
+      printer_id: printResult?.printer_id || pricingData.value?.printer_id || null,
+      profile_id: pricingData.value?.profile_id || null,
+      ...(resolvedSlot !== null ? { filament_slot: resolvedSlot, ams_slot: resolvedSlot } : {}),
+      ...(resolvedColor ? { filament_color: resolvedColor } : {}),
+      ...(materialLabel && materialLabel !== '—' ? { filament_display_name: materialLabel } : {}),
+      ...(bv ? { build_volume: bv } : {}),
       createdAt: new Date().toLocaleDateString('zh-TW', {
         year: 'numeric',
         month: 'long',

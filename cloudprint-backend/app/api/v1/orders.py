@@ -19,8 +19,10 @@ from pydantic import BaseModel, Field
 
 from app.services.notifications.mailer import schedule_order_feedback_email
 from app.services.orders.store import order_store, sanitize_order_for_public
+from app.services.printer.dispatcher import resolve_timeline_status
 from app.services.printer.moonraker import PrinterState
 from app.services.printer.registry import printer_registry
+from app.services.slicing.profiles import resolve_order_filament_meta
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -155,6 +157,7 @@ async def _resolve_and_authorize_order(
         if order.get("status") == "printing":
             if is_mine and telemetry.state in (PrinterState.PRINTING, PrinterState.PAUSED):
                 enriched["status"] = "printing"
+                enriched["timeline_status"] = resolve_timeline_status(telemetry)
                 enriched["progress"] = round(telemetry.progress * 100, 1)
             elif is_mine and telemetry.state == PrinterState.COMPLETE:
                 enriched["progress"] = 100
@@ -178,6 +181,7 @@ async def _resolve_and_authorize_order(
     )
     if "filename" in enriched and enriched["filename"]:
         enriched["filename"] = "model_print.gcode"
+    enriched.update(resolve_order_filament_meta(enriched, driver=driver))
 
     return sanitize_order_for_public(enriched)
 
@@ -223,6 +227,7 @@ async def stream_order_updates(
         out = dict(data)
         if out.get("filename"):
             out["filename"] = "model_print.gcode"
+        out.update(resolve_order_filament_meta(out, driver=printer_registry.resolve_for_order(out)))
         return out
 
     async def event_generator():
@@ -395,8 +400,12 @@ async def update_order_shipping(
     updates["customer"] = customer
 
     updated = order_store.update(oid, updates) or {**order, **updates}
+    enriched_updated = dict(updated)
+    enriched_updated.update(
+        resolve_order_filament_meta(enriched_updated, driver=printer_registry.resolve_for_order(enriched_updated))
+    )
     return {
         "success": True,
-        "order": sanitize_order_for_public(updated),
+        "order": sanitize_order_for_public(enriched_updated),
         "message": "已成功更新您的取件門市與收件資訊！",
     }

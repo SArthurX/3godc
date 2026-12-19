@@ -8,7 +8,7 @@ import OrderModelThumb from '../components/OrderModelThumb.vue'
 import OrderGcodeModal from '../components/OrderGcodeModal.vue'
 import StoreSelector from '../components/StoreSelector.vue'
 import { usePrinterTelemetry } from '../composables/usePrinterTelemetry.js'
-import { loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
+import { availablePrinters, loadSiteConfig, slicerConfig } from '../composables/useSiteConfig.js'
 import { rememberOrderToken, submitGatewayPostForm } from '../utils/paymentForm.js'
 import { extractJobIdFromOrder } from '../utils/gcodeThumbnail.js'
 
@@ -326,7 +326,7 @@ const orderStatus = computed(() => {
   if (connected.value && telemetry.value.state && telemetry.value.state !== 'unknown') {
     return telemetry.value.timeline_status || 'printing'
   }
-  return orderData.value?.status || 'queued'
+  return orderData.value?.timeline_status || orderData.value?.status || 'queued'
 })
 
 const paymentError = computed(() => orderData.value?.payment_error || '')
@@ -369,6 +369,68 @@ const streamUrl = computed(() => telemetry.value.stream_url || '')
 // ── 訂單顯示欄位正規化（相容後端 snake_case 與結帳暫存 camelCase，不誤顯示範假資料） ──
 const displayFilename = computed(() => orderData.value?.item?.filename || orderData.value?.filename || '—')
 const orderJobId = computed(() => extractJobIdFromOrder(orderData.value))
+
+const orderMatchedPrinter = computed(() => {
+  const o = orderData.value
+  if (!o) return null
+  const pid = String(o.printer_id || '').trim()
+  if (pid) {
+    const byId = availablePrinters.find((p) => p.id === pid)
+    if (byId) return byId
+  }
+  const profId = String(o.profile_id || '').trim()
+  if (profId) {
+    const byProf = availablePrinters.find((p) => p.profileId === profId)
+    if (byProf) return byProf
+  }
+  return null
+})
+
+const orderMatchedSlot = computed(() => {
+  const o = orderData.value
+  if (!o) return null
+  const rawSlot = o.ams_slot ?? o.filament_slot
+  if (rawSlot === null || rawSlot === undefined || rawSlot === '') return null
+  const slotNum = Number(rawSlot)
+  if (!Number.isInteger(slotNum)) return null
+  const slots = orderMatchedPrinter.value?.filamentSlots
+  return Array.isArray(slots) ? slots.find((s) => Number(s.slot) === slotNum) || null : null
+})
+
+const orderFilamentColor = computed(() =>
+  String(
+    orderData.value?.filament_color ||
+      orderData.value?.item?.filamentColor ||
+      orderMatchedSlot.value?.filamentColor ||
+      orderMatchedPrinter.value?.filamentColor ||
+      slicerConfig.filamentColor ||
+      ''
+  ).trim()
+)
+
+const orderBuildVolume = computed(
+  () =>
+    orderData.value?.build_volume ||
+    orderMatchedPrinter.value?.buildVolume ||
+    slicerConfig.buildVolume ||
+    null
+)
+
+const displayMaterial = computed(() => {
+  const o = orderData.value
+  if (o?.item?.material) return o.item.material
+  if (o?.filament_display_name) return o.filament_display_name
+  if (o?.filament_type) return o.filament_type
+  if (orderMatchedSlot.value) {
+    const s = orderMatchedSlot.value
+    const label = s.displayName || s.filamentName || s.filamentType || ''
+    if (label) return label
+  }
+  if (orderMatchedPrinter.value?.materialLabel) return orderMatchedPrinter.value.materialLabel
+  return slicerConfig.filamentType && slicerConfig.filamentName
+    ? `${slicerConfig.filamentType} · ${slicerConfig.filamentName}`
+    : slicerConfig.filamentName || '—'
+})
 
 const displayCreatedAt = computed(() => {
   if (orderData.value?.createdAt) return orderData.value.createdAt
@@ -879,7 +941,7 @@ function syncPendingPolling() {
 
 function syncTelemetryConnection() {
   if (hasOrderData.value && !isPreConfirmed.value) {
-    startTelemetry()
+    startTelemetry(orderData.value?.printer_id || '')
   } else {
     stopTelemetry()
   }
@@ -907,7 +969,7 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
-watch([hasOrderData, isPreConfirmed, isAwaitingPayment], () => {
+watch([hasOrderData, isPreConfirmed, isAwaitingPayment, () => orderData.value?.printer_id], () => {
   syncTelemetryConnection()
   syncPendingPolling()
 })
@@ -1654,8 +1716,8 @@ onUnmounted(() => {
                   :title="displayFilename"
                   :subtitle="`${displayWeight} · ${displayEstimatedTime}`"
                   size="sm"
-                  :build-volume="slicerConfig.buildVolume"
-                  :filament-color="slicerConfig.filamentColor"
+                  :build-volume="orderBuildVolume"
+                  :filament-color="orderFilamentColor"
                   @open="gcodeModalOpen = true"
                 />
                 <div class="min-w-0 flex-1 space-y-1">
@@ -1676,7 +1738,14 @@ onUnmounted(() => {
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">列印材質：</span>
-                <span class="ml-1 text-charcoal font-medium">{{ orderData?.item?.material || (slicerConfig.filamentType && slicerConfig.filamentName ? `${slicerConfig.filamentType} · ${slicerConfig.filamentName}` : slicerConfig.filamentName || '—') }}</span>
+                <span class="ml-1 inline-flex items-center gap-1.5 text-charcoal font-medium">
+                  <span
+                    v-if="orderFilamentColor"
+                    class="w-2.5 h-2.5 rounded-full border border-charcoal/20 shrink-0"
+                    :style="{ backgroundColor: orderFilamentColor }"
+                  ></span>
+                  <span>{{ displayMaterial }}</span>
+                </span>
               </div>
               <div>
                 <span class="text-light-gray tracking-wide">精細度：</span>
@@ -1757,8 +1826,8 @@ onUnmounted(() => {
       :job-id="orderJobId"
       :title="orderData?.id || route.params.id || displayFilename"
       :subtitle="`${displayFilename} · ${displayWeight} · ${displayEstimatedTime}`"
-      :build-volume="slicerConfig.buildVolume"
-      :filament-color="slicerConfig.filamentColor"
+      :build-volume="orderBuildVolume"
+      :filament-color="orderFilamentColor"
       @close="gcodeModalOpen = false"
     />
   </div>

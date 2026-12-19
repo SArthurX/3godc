@@ -73,6 +73,7 @@ from app.services.slicing.profiles import (
     MAX_PROFILE_UPLOAD_BYTES,
     SlicerProfileError,
     profile_manager,
+    resolve_order_filament_meta,
 )
 
 logger = logging.getLogger(__name__)
@@ -329,6 +330,7 @@ def _enrich_admin_order(order: dict) -> dict:
         or order.get("source_3mf_filename")
         or (gcode_stem and (settings.upload_path / f"{gcode_stem}.stl").is_file())
     )
+    enriched.update(resolve_order_filament_meta(enriched, driver=drv))
     return enriched
 
 

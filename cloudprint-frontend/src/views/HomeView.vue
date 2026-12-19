@@ -200,7 +200,7 @@ const activePrimaryCandidate = computed(() => activeMaterialSpec.value?.candidat
 
 const activeMaterialLabel = computed(() => activeMaterialSpec.value?.label || '')
 const activeFilamentColor = computed(
-  () => activeMaterialSpec.value?.color || slicerConfig.filamentColor || ''
+  () => activeMaterialSpec.value?.color || result.value?.filament_color || slicerConfig.filamentColor || ''
 )
 const activeLayerHeight = computed(
   () => activePrimaryCandidate.value?.layerHeight ?? slicerConfig.layerHeight
