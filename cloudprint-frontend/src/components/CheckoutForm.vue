@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { commerceConfig, contactInfo, pricingInfo } from '../composables/useSiteConfig.js'
 import { useI18n } from '../composables/useI18n.js'
 
@@ -30,7 +30,7 @@ const props = defineProps({
   },
 })
 
-const emit = defineEmits(['submit'])
+const emit = defineEmits(['submit', 'combine-changed'])
 
 function loadDraft() {
   try {
@@ -47,14 +47,89 @@ const draft = loadDraft()
 const name = ref(props.initialValues.name || draft.name || '')
 const phone = ref(props.initialValues.phone || draft.phone || '')
 const email = ref(props.initialValues.email || draft.email || '')
-const combineNotes = ref(draft.combineNotes || '')
+const combineOrderInput = ref(draft.combineOrderId || '')
+const appliedCombine = ref(draft.appliedCombine && draft.appliedCombine.orderId ? draft.appliedCombine : null)
+const combineChecking = ref(false)
+const combineError = ref('')
 const showTermsModal = ref(false)
 
-watch([name, phone, email, combineNotes], ([n, p, e, c]) => {
+watch([name, phone, email, combineOrderInput, appliedCombine], ([n, p, e, cid, ac]) => {
   try {
-    sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ name: n, phone: p, email: e, combineNotes: c }))
+    sessionStorage.setItem(
+      DRAFT_STORAGE_KEY,
+      JSON.stringify({ name: n, phone: p, email: e, combineOrderId: cid, appliedCombine: ac })
+    )
   } catch (_) {}
 })
+
+watch(phone, (nextPhone, prevPhone) => {
+  if (nextPhone !== prevPhone && appliedCombine.value) {
+    appliedCombine.value = null
+    combineError.value = ''
+    emit('combine-changed', null)
+  }
+})
+
+onMounted(() => {
+  if (appliedCombine.value?.orderId) {
+    emit('combine-changed', appliedCombine.value)
+  }
+})
+
+async function verifyCombineOrder() {
+  combineError.value = ''
+  const oid = combineOrderInput.value.trim()
+  if (!oid) {
+    combineError.value = t('checkout.combineErrEmpty')
+    return false
+  }
+  const cleanPhone = phone.value.trim()
+  if (!/^09\d{8}$/.test(cleanPhone)) {
+    touched.phone = true
+    combineError.value = t('checkout.combineErrNeedPhone')
+    return false
+  }
+
+  combineChecking.value = true
+  try {
+    const resp = await fetch('/api/v1/commerce/combine/validate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CloudPrint-Client': '1',
+      },
+      body: JSON.stringify({ order_id: oid, phone: cleanPhone }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (resp.ok && data.valid && data.order_id) {
+      appliedCombine.value = {
+        orderId: data.order_id,
+        store: data.store || null,
+      }
+      combineOrderInput.value = data.order_id
+      emit('combine-changed', appliedCombine.value)
+      return true
+    }
+    appliedCombine.value = null
+    emit('combine-changed', null)
+    combineError.value = data.detail || t('checkout.combineErrInvalid')
+    return false
+  } catch (_) {
+    appliedCombine.value = null
+    emit('combine-changed', null)
+    combineError.value = t('checkout.combineErrNetwork')
+    return false
+  } finally {
+    combineChecking.value = false
+  }
+}
+
+function clearCombineOrder() {
+  appliedCombine.value = null
+  combineOrderInput.value = ''
+  combineError.value = ''
+  emit('combine-changed', null)
+}
 
 const touched = reactive({
   name: false,
@@ -114,22 +189,35 @@ const ecpayCtaLabel = computed(() => {
 })
 const brandName = computed(() => contactInfo.brandName || t('checkout.defaultBrandName'))
 
-function handleSubmit() {
+async function handleSubmit() {
   touched.name = true
   touched.phone = true
   touched.email = true
 
-  if (!isFormValid.value || props.submitting) return
+  if (combineChecking.value || props.submitting) return
+
+  // 若顧客已輸入合併訂單編號但忘記按「驗證合併」，送出前自動協助驗證
+  if (combineOrderInput.value.trim() && !appliedCombine.value) {
+    const ok = await verifyCombineOrder()
+    if (!ok) return
+  }
+
+  if (!isFormValid.value) return
 
   emit('submit', {
     shippingMethod: 'cvs',
     name: name.value.trim(),
     phone: phone.value.trim(),
     email: email.value.trim(),
-    combineNotes: combineNotes.value.trim(),
-    storeId: props.selectedStore?.storeId || '',
-    storeName: props.selectedStore?.storeName || '',
-    storeAddress: props.selectedStore?.storeAddress || props.selectedStore?.address || '',
+    combineOrderId: appliedCombine.value?.orderId || null,
+    combineNotes: appliedCombine.value?.orderId ? `合併寄送（併入 #${appliedCombine.value.orderId}）` : '',
+    storeId: props.selectedStore?.storeId || appliedCombine.value?.store?.storeId || '',
+    storeName: props.selectedStore?.storeName || appliedCombine.value?.store?.storeName || '',
+    storeAddress:
+      props.selectedStore?.storeAddress ||
+      props.selectedStore?.address ||
+      appliedCombine.value?.store?.storeAddress ||
+      '',
   })
 }
 </script>
@@ -151,7 +239,11 @@ function handleSubmit() {
       </div>
       <div class="text-right shrink-0">
         <span class="text-[10px] uppercase tracking-wider text-stone block">{{ t('checkout.shippingShortLabel') }}</span>
-        <span class="text-sm font-mono font-medium text-charcoal">NT$ {{ pricingInfo.cvsShippingFee }}</span>
+        <template v-if="appliedCombine">
+          <span class="text-sm font-mono font-medium text-sage">NT$ 0</span>
+          <span class="block text-[10px] text-sage">{{ t('checkout.combineFreeBadge') }}</span>
+        </template>
+        <span v-else class="text-sm font-mono font-medium text-charcoal">NT$ {{ pricingInfo.cvsShippingFee }}</span>
       </div>
     </div>
 
@@ -233,19 +325,66 @@ function handleSubmit() {
         </p>
       </div>
 
-      <!-- 訂單備註 -->
-      <div>
-        <label for="combine-notes" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-1.5">
-          {{ t('checkout.fieldNotes') }}
+      <!-- 合併訂單免運（選填） -->
+      <div class="pt-1">
+        <label for="combine-order-id" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-1.5">
+          {{ t('checkout.combineFieldLabel') }}
         </label>
-        <input
-          id="combine-notes"
-          v-model="combineNotes"
-          type="text"
-          maxlength="120"
-          :placeholder="t('checkout.fieldNotesPlaceholder')"
-          class="w-full border border-clay rounded px-4 py-2.5 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta text-xs font-light"
-        />
+
+        <div
+          v-if="appliedCombine"
+          class="rounded-lg border border-sage/45 bg-sage/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div class="text-charcoal leading-relaxed">
+            <span class="font-medium text-sage">✓ </span>
+            <span>
+              {{
+                appliedCombine.store?.storeName
+                  ? t('checkout.combineAppliedWithStore', {
+                      orderId: appliedCombine.orderId,
+                      storeName: appliedCombine.store.storeName,
+                    })
+                  : t('checkout.combineAppliedBanner', { orderId: appliedCombine.orderId })
+              }}
+            </span>
+          </div>
+          <button
+            type="button"
+            @click="clearCombineOrder"
+            class="text-[11px] text-warm-gray hover:text-rose underline underline-offset-2 cursor-pointer shrink-0"
+          >
+            {{ t('checkout.combineRemoveBtn') }}
+          </button>
+        </div>
+
+        <template v-else>
+          <div class="flex flex-col sm:flex-row gap-2">
+            <input
+              id="combine-order-id"
+              v-model="combineOrderInput"
+              type="text"
+              maxlength="64"
+              autocomplete="off"
+              @keydown.enter.prevent="verifyCombineOrder()"
+              :placeholder="t('checkout.combineFieldPlaceholder')"
+              class="min-w-0 flex-1 border border-clay rounded px-4 py-2.5 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta text-xs font-mono"
+            />
+            <button
+              type="button"
+              :disabled="combineChecking || !combineOrderInput.trim()"
+              @click="verifyCombineOrder()"
+              class="px-4 py-2.5 rounded border border-clay bg-cream hover:border-terracotta text-charcoal text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+            >
+              {{ combineChecking ? t('checkout.combineVerifyingBtn') : t('checkout.combineVerifyBtn') }}
+            </button>
+          </div>
+          <p v-if="combineError" class="mt-1.5 text-xs text-rose font-light">
+            {{ combineError }}
+          </p>
+          <p v-else class="mt-1.5 text-[11px] text-light-gray font-light leading-relaxed">
+            {{ t('checkout.combineFieldHint') }}
+          </p>
+        </template>
       </div>
     </div>
 

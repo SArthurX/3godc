@@ -158,6 +158,7 @@ def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
         "tracking_url": tracking_url,
         "admin_url": admin_url,
         "material_label": material_label,
+        "combine_order_id": str(order.get("combine_order_id") or shipping.get("combineOrderId") or "").strip(),
         "timelapse_url": str(order.get("timelapse_url") or "").strip(),
         "timelapse_retention_days": max(1, int(settings.timelapse_retention_days or 30)),
         "queue_position": order.get("queue_position"),

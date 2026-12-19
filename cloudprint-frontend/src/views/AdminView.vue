@@ -1699,6 +1699,13 @@ onUnmounted(() => {
                   {{ getStatusMeta(o.status).label }} ({{ o.status }})
                 </span>
                 <span
+                  v-if="o.combine_order_id || o.shipping?.combineOrderId"
+                  class="px-2 py-0.5 rounded-full text-[10px] font-medium border border-sage/45 bg-sage/15 text-sage font-mono"
+                  title="與此筆未出貨主訂單併箱免運寄送"
+                >
+                  📦 合併主單 #{{ o.combine_order_id || o.shipping?.combineOrderId }}
+                </span>
+                <span
                   v-if="o.reprint_count > 0"
                   class="px-2 py-0.5 rounded-full text-[10px] font-medium border border-amber-500/40 bg-amber-500/10 text-amber-900"
                 >

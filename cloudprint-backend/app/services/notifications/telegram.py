@@ -234,6 +234,7 @@ def schedule_telegram_order_confirmed(order: dict[str, Any] | None) -> asyncio.T
     store_name = _esc(shipping.get("storeName") or "", 64)
     store_id = _esc(shipping.get("storeId") or "", 24)
     store_text = f"{store_name} ({store_id})" if (store_name and store_id) else (store_name or store_id or "—")
+    combine_parent = _esc(order.get("combine_order_id") or shipping.get("combineOrderId") or "", 64)
 
     lines = [
         f"💰 <b>新訂單成立 #{oid}</b>",
@@ -249,6 +250,8 @@ def schedule_telegram_order_confirmed(order: dict[str, Any] | None) -> asyncio.T
         lines.append(f"• 規格：{' / '.join(spec_parts)}")
     if material:
         lines.append(f"• 線材：{material}")
+    if combine_parent:
+        lines.append(f"• 合併寄送：<b>併入 #{combine_parent}（免運）</b>")
     lines.append(f"• 取件門市：7-11 {store_text}")
     lines.append("")
     lines.append("請至後台檢視 3D 切片預覽後安排開印。")
@@ -270,12 +273,15 @@ def schedule_telegram_order_completed(order: dict[str, Any] | None) -> asyncio.T
     cust_name = _esc(customer.get("name") or order.get("customer_name") or "貴賓", 64)
     printer_name = _esc(order.get("printer_name") or order.get("printer_id") or "印表機", 64)
     store_name = _esc(shipping.get("storeName") or "", 64)
+    combine_parent = _esc(order.get("combine_order_id") or shipping.get("combineOrderId") or "", 64)
 
     lines = [
         f"✅ <b>列印完工 #{oid}</b>",
         f"• 機台：{printer_name}",
         f"• 訂購人：{cust_name}",
     ]
+    if combine_parent:
+        lines.append(f"• 合併寄送：<b>併入 #{combine_parent}（請一併打包）</b>")
     if store_name:
         lines.append(f"• 取件門市：7-11 {store_name}")
     lines.append("")

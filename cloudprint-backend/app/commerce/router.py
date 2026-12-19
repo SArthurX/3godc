@@ -196,6 +196,43 @@ class ValidateCouponRequest(BaseModel):
     code: str = Field(..., max_length=32, description="欲驗證的優惠碼")
 
 
+class ValidateCombineOrderRequest(BaseModel):
+    order_id: str = Field(..., min_length=3, max_length=64, description="欲合併的既有未出貨訂單編號")
+    phone: str = Field(..., min_length=8, max_length=32, description="訂購人手機號碼（須與原訂單相符）")
+
+
+_COMBINE_ELIGIBLE_STATUSES = {"queued", "printing", "completed"}
+
+
+def _validate_combine_parent_order(raw_order_id: str, norm_phone: str) -> tuple[dict[str, Any] | None, str]:
+    """
+    驗證欲合併寄送的主訂單是否合法且尚未出貨：
+    1. 訂單必須存在且訂購人手機號碼完全一致（防止猜測他人單號套利免運或探測狀態）
+    2. 狀態必須為已付款且未出貨 (queued / printing / completed)
+    """
+    clean_id = (raw_order_id or "").strip()
+    if not clean_id or len(clean_id) > 64:
+        return None, "請輸入有效的原訂單編號。"
+
+    parent = order_store.get(clean_id)
+    if not parent:
+        return None, "找不到符合條件的未出貨訂單，請確認訂單編號與訂購手機號碼是否一致。"
+
+    parent_customer = parent.get("customer") if isinstance(parent.get("customer"), dict) else {}
+    parent_phone = re.sub(r"\D", "", str(parent_customer.get("phone") or parent.get("customer_phone") or ""))
+    if not parent_phone or not secrets.compare_digest(parent_phone, norm_phone):
+        return None, "找不到符合條件的未出貨訂單，請確認訂單編號與訂購手機號碼是否一致。"
+
+    parent_status = str(parent.get("status") or "").strip().lower()
+    resolved_id = str(parent.get("id") or parent.get("orderId") or clean_id)
+    if parent_status == "shipped":
+        return None, f"訂單 #{resolved_id} 已經出貨，無法再合併寄送。"
+    if parent_status not in _COMBINE_ELIGIBLE_STATUSES:
+        return None, f"訂單 #{resolved_id} 目前尚未完成付款或已取消，無法合併寄送。"
+
+    return parent, ""
+
+
 _SOURCE_MODEL_KEY_RE = re.compile(r"^[0-9a-f]{16}\.(stl|3mf)$")
 
 
@@ -234,6 +271,7 @@ class UnifiedCheckoutRequest(BaseModel):
     shipping_store_id: str | None = Field(default="", max_length=32)
     shipping_store_address: str | None = Field(default="", max_length=256)
     combine_notes: str | None = Field(default="", max_length=256)
+    combine_order_id: str | None = Field(default=None, max_length=64, description="欲合併寄送之未出貨主訂單編號（驗證通過即免運）")
     coupon_code: str | None = Field(default=None, max_length=32)
     printer_id: str | None = Field(default=None, max_length=64)
     profile_id: str | None = Field(default=None, max_length=64)
@@ -282,6 +320,39 @@ async def check_coupon(req: ValidateCouponRequest):
     }
 
 
+@router.post("/combine/validate", summary="驗證既有未出貨訂單是否符合合併寄送免運資格")
+async def validate_combine_order(req: ValidateCombineOrderRequest):
+    norm_phone = re.sub(r"\D", "", req.phone or "")
+    if not re.fullmatch(r"09\d{8}", norm_phone):
+        return {
+            "valid": False,
+            "detail": "請先填寫有效的台灣手機號碼（09 開頭共 10 碼），以便驗證原訂單歸屬。",
+        }
+    parent, err_msg = _validate_combine_parent_order(req.order_id, norm_phone)
+    if not parent:
+        return {"valid": False, "detail": err_msg}
+
+    parent_id = str(parent.get("id") or parent.get("orderId") or req.order_id.strip())
+    parent_ship = parent.get("shipping") if isinstance(parent.get("shipping"), dict) else {}
+    store_id = str(parent_ship.get("storeId") or "").strip()
+    store_name = str(parent_ship.get("storeName") or "").strip()
+    store_address = str(parent_ship.get("storeAddress") or "").strip()
+    return {
+        "valid": True,
+        "order_id": parent_id,
+        "status": str(parent.get("status") or ""),
+        "store": (
+            {
+                "storeId": store_id,
+                "storeName": store_name or "7-ELEVEN 門市",
+                "storeAddress": store_address,
+            }
+            if store_id
+            else None
+        ),
+    }
+
+
 @router.post("/checkout", summary="統一結帳入口（支援可插拔金流跳轉或免付款排隊）")
 async def create_checkout(req: UnifiedCheckoutRequest):
     norm_phone = re.sub(r"\D", "", req.customer_phone or "")
@@ -290,7 +361,30 @@ async def create_checkout(req: UnifiedCheckoutRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="請填寫有效的台灣手機號碼（09 開頭共 10 碼）。",
         )
-    if not (req.shipping_store_id or "").strip():
+
+    # 若指定合併寄送主訂單，於伺服器端權威驗證（須同門號、已付款且尚未出貨）並同步取貨門市
+    combine_order_id_clean = (req.combine_order_id or "").strip()
+    combined_parent_id: str | None = None
+    effective_store_id = (req.shipping_store_id or "").strip()
+    effective_store_name = (req.shipping_store_name or "7-ELEVEN 門市").strip()
+    effective_store_address = (req.shipping_store_address or "").strip()
+
+    if combine_order_id_clean:
+        parent_order, combine_err = _validate_combine_parent_order(combine_order_id_clean, norm_phone)
+        if not parent_order:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=combine_err,
+            )
+        combined_parent_id = str(parent_order.get("id") or parent_order.get("orderId") or combine_order_id_clean)
+        parent_ship = parent_order.get("shipping") if isinstance(parent_order.get("shipping"), dict) else {}
+        parent_store_id = str(parent_ship.get("storeId") or "").strip()
+        if parent_store_id:
+            effective_store_id = parent_store_id
+            effective_store_name = str(parent_ship.get("storeName") or effective_store_name or "7-ELEVEN 門市").strip()
+            effective_store_address = str(parent_ship.get("storeAddress") or effective_store_address).strip()
+
+    if not effective_store_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="請選擇 7-ELEVEN 取貨門市（缺少門市店號）。",
@@ -336,8 +430,9 @@ async def create_checkout(req: UnifiedCheckoutRequest):
 
     pricing_calc = calculate_order_pricing(weight_g, "cvs", print_time_sec=print_time_sec)
     raw_mat = pricing_calc["material_cost"]
-    raw_ship = pricing_calc["shipping_cost"]
-    subtotal = pricing_calc["subtotal"]
+    combine_shipping_applied = bool(combined_parent_id)
+    raw_ship = 0 if combine_shipping_applied else pricing_calc["shipping_cost"]
+    subtotal = raw_mat + raw_ship
 
     all_existing = order_store.list_all(limit=None)
 
@@ -496,6 +591,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         "profile_id": active_profile_id,
         "config_hash": active_config_hash,
         "printer_id": resolved_pid,
+        **({"combine_order_id": combined_parent_id} if combined_parent_id else {}),
         **({"source_models": clean_source_models} if clean_source_models else {}),
         **({"filament_type": resolved_filament_type} if resolved_filament_type else {}),
         **({"filament_color": resolved_filament_color} if resolved_filament_color else {}),
@@ -519,16 +615,21 @@ async def create_checkout(req: UnifiedCheckoutRequest):
         "shipping": {
             "method": "7-ELEVEN 店到店門市取貨",
             "shippingMethod": "cvs",
-            "combineNotes": req.combine_notes or "",
-            "storeName": req.shipping_store_name or "7-ELEVEN 門市",
-            "storeId": req.shipping_store_id or "",
-            "storeAddress": req.shipping_store_address or "",
+            "combineOrderId": combined_parent_id or "",
+            "combineNotes": (
+                (req.combine_notes or "").strip()
+                or (f"合併寄送（併入 #{combined_parent_id}）" if combined_parent_id else "")
+            ),
+            "storeName": effective_store_name or "7-ELEVEN 門市",
+            "storeId": effective_store_id,
+            "storeAddress": effective_store_address,
         },
         "pricing": {
             "weight_g": round(weight_g, 2),
             "print_time_sec": int(print_time_sec),
             "material_cost": raw_mat,
             "shipping_cost": raw_ship,
+            "combine_shipping_applied": combine_shipping_applied,
             "discount": discount_amount,
             "coupon_code": applied_coupon,
             "total": final_total,

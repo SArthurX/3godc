@@ -577,6 +577,8 @@ def render_admin_new_order_email(payload: OrderEmailPayload, cfg: MailerConfig) 
         rows.append(_info_row("指定線材", payload.material_label))
     if payload.printer_name:
         rows.append(_info_row("分配機台", payload.printer_name))
+    if payload.combine_order_id:
+        rows.append(_info_row("合併寄送", f"併入 #{payload.combine_order_id}（本單免運，請一併包裝寄出）"))
     store_line = " ".join(p for p in (payload.store_name, f"({payload.store_id})" if payload.store_id else "") if p)
     if store_line:
         rows.append(_info_row("7-11 取件門市", store_line))
@@ -611,6 +613,8 @@ def render_admin_new_order_email(payload: OrderEmailPayload, cfg: MailerConfig) 
         text_lines.append(f"- 預估工時：{payload.estimated_print_time_human}")
     if payload.material_label:
         text_lines.append(f"- 指定線材：{payload.material_label}")
+    if payload.combine_order_id:
+        text_lines.append(f"- 合併寄送：併入 #{payload.combine_order_id}（本單免運，請一併包裝寄出）")
     if store_line:
         text_lines.append(f"- 7-11 取件門市：{store_line}")
     if admin_url:

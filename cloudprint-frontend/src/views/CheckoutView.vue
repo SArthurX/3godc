@@ -21,6 +21,7 @@ const route = useRoute()
 
 const pricingData = ref(null)
 const selectedStore = ref(null)
+const combinedOrder = ref(null) // { orderId, store }
 
 // ── 優惠碼 (Coupon) 折扣機制（統一向後端即時驗證，並暫存於 sessionStorage 避免選 7-11 門市跳轉返回後消失）──
 const COUPON_DRAFT_KEY = 'cloudprint_checkout_coupon'
@@ -160,8 +161,9 @@ const displayFilamentColor = computed(
 )
 
 const shippingCalc = computed(() => calculateOrderShipping(materialCost.value))
-const shippingFee = computed(() => shippingCalc.value.shippingFee)
-const freeShippingApplied = computed(() => shippingCalc.value.freeShippingApplied)
+const combineShippingApplied = computed(() => Boolean(combinedOrder.value?.orderId))
+const shippingFee = computed(() => (combineShippingApplied.value ? 0 : shippingCalc.value.shippingFee))
+const freeShippingApplied = computed(() => !combineShippingApplied.value && shippingCalc.value.freeShippingApplied)
 
 const subtotal = computed(() => {
   return materialCost.value + shippingFee.value
@@ -236,6 +238,18 @@ function handleStoreSelected(store) {
   selectedStore.value = store
 }
 
+function handleCombineChanged(info) {
+  combinedOrder.value = info && info.orderId ? info : null
+  if (info?.store?.storeId) {
+    selectedStore.value = {
+      storeId: info.store.storeId,
+      storeName: info.store.storeName || '7-ELEVEN 門市',
+      storeAddress: info.store.storeAddress || '',
+      address: info.store.storeAddress || '',
+    }
+  }
+}
+
 // ── 送出狀態 ──────────────────────────────────────────
 const isSubmitting = ref(false)
 const submitError = ref('')
@@ -290,6 +304,7 @@ async function handleFormSubmit(formData) {
         shipping_store_name: formData.storeName,
         shipping_store_id: formData.storeId,
         shipping_store_address: formData.storeAddress,
+        combine_order_id: formData.combineOrderId || null,
         combine_notes: formData.combineNotes,
         coupon_code: appliedCoupon.value ? appliedCoupon.value.code : null,
         source_models: Array.isArray(pricingData.value?.source_models) ? pricingData.value.source_models : [],
@@ -624,9 +639,10 @@ onMounted(() => {
               <div class="flex items-center justify-between text-warm-gray font-light">
                 <span class="tracking-wide">
                   {{ t('checkout.shippingFeeLabel') }}
-                  <span v-if="freeShippingApplied" class="text-[11px] text-sage ml-1">{{ t('checkout.freeShippingTag') }}</span>
+                  <span v-if="combineShippingApplied" class="text-[11px] text-sage ml-1">{{ t('checkout.combineShippingTag') }}</span>
+                  <span v-else-if="freeShippingApplied" class="text-[11px] text-sage ml-1">{{ t('checkout.freeShippingTag') }}</span>
                 </span>
-                <span class="text-charcoal font-normal">
+                <span :class="combineShippingApplied ? 'text-sage font-medium' : 'text-charcoal font-normal'">
                   NT$ {{ formatCurrency(shippingFee) }}
                 </span>
               </div>
@@ -783,6 +799,7 @@ onMounted(() => {
               :submitting="isSubmitting"
               :final-total="finalTotal"
               @submit="handleFormSubmit"
+              @combine-changed="handleCombineChanged"
             >
               <StoreSelector
                 v-model="selectedStore"

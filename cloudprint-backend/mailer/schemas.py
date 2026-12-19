@@ -39,6 +39,7 @@ class OrderEmailPayload(BaseModel):
     finished_at: str = Field(default="", max_length=64)
     admin_url: str = Field(default="", max_length=512)
     material_label: str = Field(default="", max_length=128)
+    combine_order_id: str = Field(default="", max_length=64)
 
 
 class TestEmailRequest(BaseModel):

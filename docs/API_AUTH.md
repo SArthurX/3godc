@@ -95,7 +95,8 @@
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | [`main.py`](../cloudprint-backend/app/main.py) | 伺服器健康檢查 |
 | `GET` | `/api/v1/commerce/config` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 回傳當前啟用之 `payment_provider` 與 `logistics_provider` 名稱 |
-| `POST` | `/api/v1/commerce/checkout` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 統一結帳入口（驗證 G-code 安全性、伺服器計價、優惠碼）。未啟用金流時直接建立 `queued`；啟用金流時建立 `pending_payment` 並回傳金流收銀台 POST 表單（含 `ReturnURL` 與 `ClientBackURL`） |
+| `POST` | `/api/v1/commerce/checkout` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 統一結帳入口（驗證 G-code 安全性、伺服器計價、優惠碼、合併未出貨訂單免運）。未啟用金流時直接建立 `queued`；啟用金流時建立 `pending_payment` 並回傳金流收銀台 POST 表單（含 `ReturnURL` 與 `ClientBackURL`） |
+| `POST` | `/api/v1/commerce/combine/validate` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 驗證既有訂單是否同手機門號、已付款且尚未出貨（`queued`/`printing`/`completed`），通過後回傳主單門市並於結帳時免運 |
 | `POST` | `/api/v1/commerce/logistics/map` | [`commerce/router.py`](../cloudprint-backend/app/commerce/router.py) | 產生 7-11 C2C 超商電子地圖選店跳轉表單（未啟用物流外掛時回傳 `mock`） |
 | `POST` | `/api/v1/slice-estimate` | [`slice.py`](../cloudprint-backend/app/api/v1/slice.py) | 前台上傳 `.stl` / `.3mf` 切片試算。強制使用後台預設 `active_profile_id`（不接受客戶端傳入 `profile_id` 或設定檔 JSON），並限制每 IP 每分鐘 5 次、每小時 15 次及單一解析並行 (`Semaphore(1)`) |
 | `GET` | `/api/v1/gcode/{job_id}` | [`slice.py`](../cloudprint-backend/app/api/v1/slice.py) | 依嚴格 12 碼 hex `job_id` 下載 G-code 供前端 3D 預覽 |
