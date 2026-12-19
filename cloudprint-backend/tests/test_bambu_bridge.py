@@ -1573,5 +1573,198 @@ class TestAutoDispatchNext(unittest.TestCase):
                 self.assertFalse(drv.config.auto_dispatch_next)
 
 
+class TestBambuHeatingAndTimelineStatus(unittest.TestCase):
+    """驗證 Bambu 預備／加熱階段不誤跳「正在列印」，同時維持機台忙碌保護與完工偵測安全。"""
+
+    def _load_bambu_mqtt_module(self):
+        mod_path = REPO_ROOT / "bambu-bridge" / "bambu_mqtt.py"
+        spec = importlib.util.spec_from_file_location("bambu_bridge_bambu_mqtt", mod_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        fake_paho = mock.MagicMock()
+        fake_mqtt_mod = mock.MagicMock()
+        fake_paho.mqtt = mock.MagicMock(client=fake_mqtt_mod)
+        injected = {}
+        if "paho" not in sys.modules:
+            injected["paho"] = fake_paho
+            injected["paho.mqtt"] = fake_paho.mqtt
+            injected["paho.mqtt.client"] = fake_mqtt_mod
+        with mock.patch.dict(sys.modules, injected):
+            spec.loader.exec_module(mod)
+        return mod
+
+    def test_bambu_mqtt_prepare_idle_and_full_heating_to_layer1_lifecycle(self) -> None:
+        mqtt_mod = self._load_bambu_mqtt_module()
+
+        # 1. PREPARE + stg_cur=255 (Bambu 閒置代碼) 不得誤判為 printing
+        self.assertEqual(mqtt_mod.map_gcode_state("PREPARE", mc_percent=0, stg_cur=255), "standby")
+        self.assertEqual(mqtt_mod.map_gcode_state("PREPARE", mc_percent=0, stg_cur=-1), "standby")
+        # 進入真正預備階段（歸位 13 / 熱床預熱 2 / 噴嘴加熱 7）時 state 維持 printing（鎖定機台防撞單）
+        self.assertEqual(mqtt_mod.map_gcode_state("PREPARE", mc_percent=0, stg_cur=13), "printing")
+        self.assertEqual(mqtt_mod.map_gcode_state("PREPARE", mc_percent=0, stg_cur=2), "printing")
+
+        client = mqtt_mod.BambuMQTTClient(host="192.168.0.100", serial="0300CA5B2000084", access_code="12345678")
+        client._connected = True
+
+        # 模擬上一筆任務剛完工（殘留 layer_num=120 / mc_percent=100）
+        client.apply_report_payload({
+            "print": {
+                "gcode_state": "FINISH",
+                "stg_cur": 255,
+                "mc_percent": 100,
+                "layer_num": 120,
+                "total_layer_num": 120,
+                "subtask_name": "old_job.gcode",
+            }
+        })
+        t_prev = client.get_telemetry()
+        self.assertEqual(t_prev["state"], "complete")
+        self.assertFalse(t_prev["is_preparing"])
+
+        # 新任務剛下發：進入 PREPARE + 歸位 (stg_cur=13)，尚未開始升溫（目標皆 0）
+        # 增量封包尚未帶 layer_num/mc_percent，應自動清除上筆殘留值並標記 is_preparing=True
+        client.apply_report_payload({
+            "print": {
+                "gcode_state": "PREPARE",
+                "stg_cur": 13,
+                "subtask_name": "new_job.gcode",
+                "nozzle_temper": 28.5,
+                "nozzle_target_temper": 0,
+                "bed_temper": 25.0,
+                "bed_target_temper": 0,
+            }
+        })
+        t_prep = client.get_telemetry()
+        self.assertEqual(t_prep["state"], "printing")
+        self.assertEqual(t_prep["stg_cur"], 13)
+        self.assertEqual(t_prep["mc_percent"], 0)
+        self.assertEqual(t_prep["layer_num"], 0)
+        self.assertTrue(t_prep["is_preparing"])
+
+        # Bambu 轉 RUNNING 並在 140°C 擦噴嘴／自動調平（stg_cur=14, layer_num=0, 即使 nozzle 已達 140/140）
+        client.apply_report_payload({
+            "print": {
+                "gcode_state": "RUNNING",
+                "stg_cur": 14,
+                "mc_percent": 2,
+                "layer_num": 0,
+                "total_layer_num": 85,
+                "nozzle_temper": 140.0,
+                "nozzle_target_temper": 140.0,
+                "bed_temper": 65.0,
+                "bed_target_temper": 65.0,
+            }
+        })
+        t_wipe = client.get_telemetry()
+        self.assertEqual(t_wipe["state"], "printing")
+        self.assertTrue(t_wipe["is_preparing"])
+
+        # 噴嘴升溫階段 (stg_cur=7, 170°C / 220°C)
+        client.apply_report_payload({
+            "print": {
+                "stg_cur": 7,
+                "nozzle_temper": 170.0,
+                "nozzle_target_temper": 220.0,
+            }
+        })
+        t_heat = client.get_telemetry()
+        self.assertEqual(t_heat["state"], "printing")
+        self.assertTrue(t_heat["is_preparing"])
+
+        # 正式進入第一層開印 (stg_cur=0, layer_num=1, 溫度達標)
+        client.apply_report_payload({
+            "print": {
+                "stg_cur": 0,
+                "layer_num": 1,
+                "nozzle_temper": 219.8,
+                "nozzle_target_temper": 220.0,
+            }
+        })
+        t_layer1 = client.get_telemetry()
+        self.assertEqual(t_layer1["state"], "printing")
+        self.assertFalse(t_layer1["is_preparing"])
+
+    def test_backend_bambu_driver_and_dispatcher_timeline_status(self) -> None:
+        from app.services.printer.camera_auth import is_order_on_printer
+        from app.services.printer.dispatcher import resolve_timeline_status, telemetry_to_dict
+        from app.services.printer.moonraker import PrinterTelemetry
+
+        cfg = PrinterConfig.from_dict({
+            "id": "bambu_a1m",
+            "name": "Bambu A1 Mini",
+            "driver": "bambu_bridge",
+            "host": "https://bambu.example.com",
+        })
+        drv = BambuBridgePrinterDriver(cfg)
+
+        # (a) 舊版 bambu-bridge 未帶 is_preparing / stg_cur，但帶 gcode_state=PREPARE 或 layer_num=0
+        t_old_prep = drv._map_telemetry_payload({
+            "is_connected": True,
+            "state": "printing",
+            "gcode_state": "PREPARE",
+            "nozzle_temp": 30.0,
+            "nozzle_target": 0.0,
+            "bed_temp": 26.0,
+            "bed_target": 0.0,
+            "mc_percent": 0,
+            "layer_num": 0,
+            "total_layer_num": 90,
+            "subtask_name": "abcdef123456.gcode",
+        })
+        self.assertEqual(t_old_prep.state, PrinterState.PRINTING)
+        self.assertTrue(t_old_prep.is_preparing)
+        d_old_prep = telemetry_to_dict(t_old_prep, driver=drv)
+        self.assertEqual(d_old_prep["timeline_status"], "heating")
+        self.assertTrue(d_old_prep["is_preparing"])
+
+        # 攝影機授權在預熱階段（訂單已派工且機台已載入該單檔案）維持通過，不破壞觀看權限
+        order = {"status": "printing", "gcode_filename": "abcdef123456.gcode"}
+        self.assertTrue(is_order_on_printer(order, t_old_prep))
+
+        # (b) 新版 bambu-bridge 明確帶入 stg_cur=0, layer_num=1, is_preparing=False → 正式進入 printing
+        t_active = drv._map_telemetry_payload({
+            "is_connected": True,
+            "state": "printing",
+            "gcode_state": "RUNNING",
+            "stg_cur": 0,
+            "is_preparing": False,
+            "nozzle_temp": 220.0,
+            "nozzle_target": 220.0,
+            "bed_temp": 65.0,
+            "bed_target": 65.0,
+            "mc_percent": 3,
+            "layer_num": 1,
+            "total_layer_num": 90,
+            "subtask_name": "abcdef123456.gcode",
+        })
+        self.assertFalse(t_active.is_preparing)
+        self.assertEqual(resolve_timeline_status(t_active), "printing")
+
+        # (c) Klipper / Moonraker START_PRINT 升溫中 vs 溫度達標開始擠料
+        t_klipper_heat = PrinterTelemetry(
+            state=PrinterState.PRINTING,
+            is_connected=True,
+            nozzle_temp=140.0,
+            nozzle_target=205.0,
+            bed_temp=42.0,
+            bed_target=60.0,
+            progress=0.0,
+            filament_used=0.0,
+        )
+        self.assertEqual(resolve_timeline_status(t_klipper_heat), "heating")
+
+        t_klipper_print = PrinterTelemetry(
+            state=PrinterState.PRINTING,
+            is_connected=True,
+            nozzle_temp=204.5,
+            nozzle_target=205.0,
+            bed_temp=59.8,
+            bed_target=60.0,
+            progress=0.02,
+            filament_used=12.5,
+        )
+        self.assertEqual(resolve_timeline_status(t_klipper_print), "printing")
+
+
 if __name__ == "__main__":
     unittest.main()

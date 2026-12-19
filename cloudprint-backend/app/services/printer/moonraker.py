@@ -63,6 +63,12 @@ class PrinterTelemetry:
     ams_trays: list[dict[str, Any]] = field(default_factory=list)
     ams_tray_now: int | None = None
 
+    # 選填：開印前預熱／歸位／調平階段狀態（供 timeline_status 區分「機台加熱」與「正在列印」）
+    is_preparing: bool = False
+    stage_code: int | None = None
+    layer_num: int = 0
+    total_layer_num: int = 0
+
 
 # ── Moonraker 客戶端 ─────────────────────────────────
 

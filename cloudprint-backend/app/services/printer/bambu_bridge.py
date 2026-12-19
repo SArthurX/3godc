@@ -43,9 +43,21 @@ _STATE_LOOKUP: dict[str, PrinterState] = {
 }
 
 
+_BAMBU_PREP_STAGES = frozenset({
+    1, 2, 3, 4, 7, 8, 9, 11, 12, 13, 14, 15, 18, 19, 22, 24, 25, 29, 31,
+})
+
+
 def _safe_float(val: Any, default: float = 0.0) -> float:
     try:
         return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(float(val))
     except (TypeError, ValueError):
         return default
 
@@ -209,6 +221,32 @@ class BambuBridgePrinterDriver(PrinterDriver):
             except (TypeError, ValueError):
                 ams_tray_now = None
 
+        layer_num = max(0, _safe_int(data.get("layer_num"), 0))
+        total_layer_num = max(0, _safe_int(data.get("total_layer_num"), 0))
+        raw_stg = data.get("stg_cur")
+        stage_code: int | None = _safe_int(raw_stg, -1) if raw_stg is not None and str(raw_stg).strip() != "" else None
+        raw_gcode_state = str(data.get("gcode_state") or "").strip().upper()
+
+        is_preparing = False
+        if state == PrinterState.PRINTING:
+            if isinstance(data.get("is_preparing"), bool):
+                is_preparing = data["is_preparing"]
+            elif raw_gcode_state == "PREPARE":
+                is_preparing = True
+            elif layer_num == 0:
+                if stage_code is not None and (
+                    stage_code in _BAMBU_PREP_STAGES or (stage_code == 255 and progress < 0.05)
+                ):
+                    is_preparing = True
+                elif total_layer_num > 0:
+                    is_preparing = True
+                elif (nozzle_target > 0 and nozzle_temp < nozzle_target - 5.0) or (
+                    bed_target > 0 and bed_temp < bed_target - 3.0
+                ):
+                    is_preparing = True
+                elif raw_gcode_state == "RUNNING" and nozzle_target <= 0 and bed_target <= 0 and progress < 0.05:
+                    is_preparing = True
+
         return PrinterTelemetry(
             nozzle_temp=round(nozzle_temp, 1),
             nozzle_target=round(nozzle_target, 1),
@@ -222,6 +260,10 @@ class BambuBridgePrinterDriver(PrinterDriver):
             error_message=error_message,
             ams_trays=ams_trays,
             ams_tray_now=ams_tray_now,
+            is_preparing=is_preparing,
+            stage_code=stage_code,
+            layer_num=layer_num,
+            total_layer_num=total_layer_num,
         )
 
     async def get_telemetry(self) -> PrinterTelemetry:

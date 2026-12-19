@@ -34,15 +34,22 @@ export function usePrinterTelemetry() {
   const error = ref('')
 
   let eventSource = null
+  let currentPrinterId = ''
   let retryTimeout = null
   let retryCount = 0
   const MAX_RETRIES = 10
   const RETRY_BASE_MS = 3000
 
-  function connect() {
-    if (eventSource) return // 已連線
+  function connect(printerId = '') {
+    const nextPid = typeof printerId === 'string' ? printerId.trim() : ''
+    if (eventSource && currentPrinterId === nextPid) return // 已連線同一機台
+    if (eventSource && currentPrinterId !== nextPid) {
+      disconnect()
+    }
+    currentPrinterId = nextPid
 
-    const url = '/api/v1/printer/telemetry/stream'
+    const query = currentPrinterId ? `?printer_id=${encodeURIComponent(currentPrinterId)}` : ''
+    const url = `/api/v1/printer/telemetry/stream${query}`
     console.log('[Telemetry] 連線 SSE:', url)
 
     eventSource = new EventSource(url)
@@ -68,7 +75,8 @@ export function usePrinterTelemetry() {
         const delay = RETRY_BASE_MS * Math.pow(1.5, retryCount)
         retryCount++
         console.warn(`[Telemetry] 連線中斷，${Math.round(delay / 1000)}s 後重試 (${retryCount}/${MAX_RETRIES})`)
-        retryTimeout = setTimeout(connect, delay)
+        const retryPid = currentPrinterId
+        retryTimeout = setTimeout(() => connect(retryPid), delay)
       } else {
         error.value = '無法連線到列印機，請確認伺服器與列印機狀態'
         console.error('[Telemetry] 達到最大重試次數，停止重連')

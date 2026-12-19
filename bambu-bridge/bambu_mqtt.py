@@ -22,7 +22,31 @@ import paho.mqtt.client as mqtt
 logger = logging.getLogger("bambu_bridge.mqtt")
 
 
-def map_gcode_state(raw_state: str, *, mc_percent: int = 0, stg_cur: int = 0) -> str:
+# Bambu Lab `stg_cur` 預備／加熱／校準階段代碼（0 = 正式列印中；-1 / 255 = 閒置無階段）
+BAMBU_PREP_STAGES = frozenset({
+    1,   # Auto bed leveling (自動調平)
+    2,   # Heatbed preheating (熱床預熱)
+    3,   # Sweeping XY mech mode (振動校準)
+    4,   # Changing filament (切換耗材)
+    7,   # Heating hotend (噴嘴加熱)
+    8,   # Calibrating extrusion (流量校準)
+    9,   # Scanning bed surface (掃描熱床)
+    11,  # Identifying build plate (辨識列印板)
+    12,  # Calibrating Micro Lidar
+    13,  # Homing toolhead (機頭歸位)
+    14,  # Cleaning nozzle tip (清潔噴嘴)
+    15,  # Checking extruder temperature (檢查噴嘴溫度)
+    18,  # Calibrating Micro Lidar
+    19,  # Calibrating extrusion flow (流量校準)
+    22,  # Filament unloading (退料中)
+    24,  # Filament loading (進料中)
+    25,  # Calibrating motor noise (馬達降噪校準)
+    29,  # Cooling chamber (降溫中)
+    31,  # Motor noise showoff
+})
+
+
+def map_gcode_state(raw_state: str, *, mc_percent: int = 0, stg_cur: int = -1) -> str:
     """將 Bambu `gcode_state` 映射至 CloudPrint 統一列印機狀態機。"""
     st = (raw_state or "").strip().upper()
     if st == "RUNNING":
@@ -34,12 +58,53 @@ def map_gcode_state(raw_state: str, *, mc_percent: int = 0, stg_cur: int = 0) ->
     if st == "FAILED":
         return "error"
     if st == "PREPARE":
-        if mc_percent > 0 or stg_cur > 0:
+        # Bambu 韌體以 stg_cur=-1 / 255 表示閒置無階段；僅在進入有效準備階段 (0 < stg_cur < 255)
+        # 或已有進度時回報 printing（機台忙碌，防止重複派工與背景誤判），預熱與正式開印另由 is_preparing 區分。
+        if mc_percent > 0 or (0 < stg_cur < 255):
             return "printing"
         return "standby"
     if st == "IDLE":
         return "standby"
     return "unknown"
+
+
+def is_bambu_preparing(
+    raw_state: str,
+    *,
+    stg_cur: int = -1,
+    layer_num: int = 0,
+    total_layer_num: int = 0,
+    mc_percent: int = 0,
+    nozzle_temp: float = 0.0,
+    nozzle_target: float = 0.0,
+    bed_temp: float = 0.0,
+    bed_target: float = 0.0,
+) -> bool:
+    """判斷 Bambu 機台是否仍在開印前準備／歸位／預熱／調平階段（尚未正式開始列印第一層）。"""
+    st = (raw_state or "").strip().upper()
+    if st == "PREPARE":
+        return True
+    if st != "RUNNING":
+        return False
+
+    # 已進入第 1 層以上即視為正式列印中（不因中途微幅溫差或換料倒退回加熱階段）
+    if layer_num >= 1:
+        return False
+
+    # 尚未開始第 1 層 (layer_num == 0)
+    if stg_cur in BAMBU_PREP_STAGES:
+        return True
+    if stg_cur == 255 and mc_percent < 5:
+        return True
+    if total_layer_num > 0:
+        return True
+    if nozzle_target > 0 and nozzle_temp < nozzle_target - 5.0:
+        return True
+    if bed_target > 0 and bed_temp < bed_target - 3.0:
+        return True
+    if nozzle_target <= 0 and bed_target <= 0 and mc_percent < 5:
+        return True
+    return False
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -289,6 +354,16 @@ class BambuMQTTClient:
             return
         now = time.time()
         with self._lock:
+            # 當機台從非列印狀態進入新任務的 PREPARE 時，先重置上一筆任務殘留的層數／進度／階段，
+            # 避免增量封包尚未送出 layer_num=0 / mc_percent=0 前被舊數值誤判為已正式開印。
+            incoming_state = str(print_block.get("gcode_state") or "").strip().upper()
+            prev_state = str(self._raw_print.get("gcode_state") or "").strip().upper()
+            if incoming_state == "PREPARE" and prev_state not in ("PREPARE", "RUNNING", "PAUSE"):
+                self._raw_print["mc_percent"] = 0
+                self._raw_print["layer_num"] = 0
+                self._raw_print["total_layer_num"] = 0
+                self._raw_print["stg_cur"] = -1
+
             # 僅針對非空狀態更新進行欄位合併（保留未被本封包覆蓋的既數值；ams 採巢狀合併避免局部封包洗掉槽位列表）
             for key, value in print_block.items():
                 if value is None:
@@ -304,7 +379,8 @@ class BambuMQTTClient:
             self._last_report_ts = now
 
             mc_pct = _safe_int(self._raw_print.get("mc_percent"), 0)
-            stg_cur = _safe_int(self._raw_print.get("stg_cur"), 0)
+            raw_stg = self._raw_print.get("stg_cur")
+            stg_cur = _safe_int(raw_stg, -1) if raw_stg is not None else -1
             mapped = map_gcode_state(
                 str(self._raw_print.get("gcode_state") or ""),
                 mc_percent=mc_pct,
@@ -326,7 +402,8 @@ class BambuMQTTClient:
             last_error = self._last_error
 
         mc_percent = max(0, min(100, _safe_int(raw.get("mc_percent"), 0)))
-        stg_cur = _safe_int(raw.get("stg_cur"), 0)
+        raw_stg = raw.get("stg_cur")
+        stg_cur = _safe_int(raw_stg, -1) if raw_stg is not None else -1
         raw_gcode_state = str(raw.get("gcode_state") or "")
         state = map_gcode_state(raw_gcode_state, mc_percent=mc_percent, stg_cur=stg_cur)
 
@@ -345,6 +422,17 @@ class BambuMQTTClient:
         layer_num = max(0, _safe_int(raw.get("layer_num"), 0))
         total_layer_num = max(0, _safe_int(raw.get("total_layer_num"), 0))
         print_error = _safe_int(raw.get("print_error"), 0)
+        is_preparing = (state == "printing") and is_bambu_preparing(
+            raw_gcode_state,
+            stg_cur=stg_cur,
+            layer_num=layer_num,
+            total_layer_num=total_layer_num,
+            mc_percent=mc_percent,
+            nozzle_temp=nozzle_temper,
+            nozzle_target=nozzle_target,
+            bed_temp=bed_temper,
+            bed_target=bed_target,
+        )
 
         print_duration_sec = 0
         if started_ts is not None and state in ("printing", "paused"):
@@ -360,6 +448,8 @@ class BambuMQTTClient:
             "is_connected": connected,
             "state": state,
             "gcode_state": raw_gcode_state,
+            "stg_cur": stg_cur,
+            "is_preparing": is_preparing,
             "nozzle_temp": nozzle_temper,
             "nozzle_target": nozzle_target,
             "nozzle_temper": nozzle_temper,

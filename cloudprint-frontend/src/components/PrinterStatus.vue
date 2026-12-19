@@ -31,7 +31,7 @@ const bedMax = computed(() => (props.status === 'heating' ? Math.max(props.bedTa
 const statusBadge = computed(() => {
   switch (props.status) {
     case 'heating':
-      return { label: '升溫加熱中', dotClass: 'bg-terracotta animate-pulse', borderClass: 'border-terracotta/30 text-terracotta' }
+      return { label: '預熱準備中', dotClass: 'bg-terracotta animate-pulse', borderClass: 'border-terracotta/30 text-terracotta' }
     case 'printing':
       return { label: '高速列印中', dotClass: 'bg-sage animate-pulse', borderClass: 'border-sage/40 text-charcoal' }
     case 'completed':

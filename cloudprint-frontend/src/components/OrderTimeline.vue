@@ -40,7 +40,7 @@ const steps = computed(() => [
   {
     key: 'heating',
     label: '機台加熱',
-    sublabel: '噴嘴與熱床預熱準備中，達到工作溫度即自動開印',
+    sublabel: '機台歸位校準與噴嘴／熱床預熱準備中，就緒後即自動開印',
     icon: 'flame',
   },
   {
@@ -346,6 +346,20 @@ const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.va
           >
             <span class="w-1.5 h-1.5 rounded-full bg-terracotta animate-ping"></span>
             <span>前方還有 <strong class="text-terracotta font-medium">{{ queuePosition }}</strong> 筆訂單排隊製作</span>
+          </div>
+
+          <!-- Special State: Heating Detail -->
+          <div
+            v-if="step.key === 'heating' && props.status === 'heating'"
+            class="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded bg-cream border border-terracotta/30 text-xs text-charcoal shadow-2xs"
+          >
+            <span class="w-1.5 h-1.5 rounded-full bg-terracotta animate-pulse"></span>
+            <span>
+              預熱校準中
+              <template v-if="nozzleTarget > 0 || bedTarget > 0">
+                · 目標 噴嘴 {{ nozzleTarget }}°C / 熱床 {{ bedTarget }}°C
+              </template>
+            </span>
           </div>
 
           <!-- Special State: Printing Progress Bar -->

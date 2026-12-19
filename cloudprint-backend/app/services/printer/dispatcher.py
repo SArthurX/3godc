@@ -47,6 +47,32 @@ STATE_MAP = {
 }
 
 
+def resolve_timeline_status(t: PrinterTelemetry) -> str:
+    """
+    將 PrinterTelemetry 轉為顧客進度條狀態 (`queued` / `heating` / `printing` / `completed`)。
+
+    當機台狀態為 PRINTING 時，依驅動預備旗標或開印前溫差精準區分「機台加熱／預熱準備中 (heating)」
+    與「正在列印 (printing)」，避免 Bambu（PREPARE / 歸位 / 調平 / 預熱）或 Klipper（START_PRINT 升溫）
+    在尚未開始印第一層前就過早跳入「正在列印」。
+    """
+    if t.state == PrinterState.PRINTING:
+        if getattr(t, "is_preparing", False):
+            return "heating"
+        layer_num = int(getattr(t, "layer_num", 0) or 0)
+        filament_used = float(getattr(t, "filament_used", 0.0) or 0.0)
+        progress = float(getattr(t, "progress", 0.0) or 0.0)
+        if layer_num == 0 and filament_used <= 0.0 and progress < 0.05:
+            nozzle_target = float(getattr(t, "nozzle_target", 0.0) or 0.0)
+            nozzle_temp = float(getattr(t, "nozzle_temp", 0.0) or 0.0)
+            bed_target = float(getattr(t, "bed_target", 0.0) or 0.0)
+            bed_temp = float(getattr(t, "bed_temp", 0.0) or 0.0)
+            if nozzle_target > 0 and nozzle_temp < nozzle_target - 5.0:
+                return "heating"
+            if bed_target > 0 and bed_temp < bed_target - 3.0:
+                return "heating"
+    return STATE_MAP.get(t.state, "queued")
+
+
 def mask_internal_text(text: str | None) -> str | None:
     """遮蔽文字中的內網 IP 與主機路徑，防止探測內網拓撲。"""
     if not text:
@@ -68,13 +94,15 @@ def telemetry_to_dict(t, *, printer_id: str | None = None, driver=None) -> dict:
     default_pid = printer_registry.get_default_id()
     suffix = f"?printer_id={eff_pid}" if (eff_pid and default_pid and eff_pid != default_pid) else ""
 
+    timeline_status = resolve_timeline_status(t)
     out = {
         "nozzle_temp": t.nozzle_temp,
         "nozzle_target": t.nozzle_target,
         "bed_temp": t.bed_temp,
         "bed_target": t.bed_target,
         "state": t.state.value,
-        "timeline_status": STATE_MAP.get(t.state, "queued"),
+        "timeline_status": timeline_status,
+        "is_preparing": bool(getattr(t, "is_preparing", False)) or timeline_status == "heating",
         "filename": display_filename,
         "progress": round(t.progress * 100, 1),
         "print_duration_sec": int(t.print_duration),
