@@ -47,6 +47,15 @@ _BAMBU_PREP_STAGES = frozenset({
     1, 2, 3, 4, 7, 8, 9, 11, 12, 13, 14, 15, 18, 19, 22, 24, 25, 29, 31,
 })
 
+# Bambu Lab 使用者取消列印時回報之 print_error 低 16 位代碼（0x03008001 / 0x05008001 / 0x0300400C / 0x0500400C）
+_BAMBU_USER_CANCEL_ERROR_LOW16 = frozenset({0x8001, 0x400C})
+
+
+def _is_bambu_user_cancel_error(print_error: int) -> bool:
+    if print_error == 0:
+        return True
+    return (print_error & 0xFFFF) in _BAMBU_USER_CANCEL_ERROR_LOW16
+
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
     try:
@@ -128,6 +137,8 @@ class BambuBridgePrinterDriver(PrinterDriver):
         self._timeout = float(config.timeout_sec or 10.0)
         self._client: httpx.AsyncClient | None = None
         self._client_signature: tuple[Any, ...] | None = None
+        self._cancelled_by_user: bool = False
+        self._saw_failed_after_cancel: bool = False
 
     @property
     def base_url(self) -> str:
@@ -226,6 +237,26 @@ class BambuBridgePrinterDriver(PrinterDriver):
         raw_stg = data.get("stg_cur")
         stage_code: int | None = _safe_int(raw_stg, -1) if raw_stg is not None and str(raw_stg).strip() != "" else None
         raw_gcode_state = str(data.get("gcode_state") or "").strip().upper()
+        print_error = _safe_int(data.get("print_error"), 0)
+
+        # Bambu 韌體無 CANCELLED 狀態，使用者執行溫和終止／急停後會回報 gcode_state=FAILED；
+        # 即使 RPi 端仍跑舊版 bambu-bridge 回傳 state="error"，後端也應將使用者取消辨識為 CANCELLED，
+        # 讓機台保持在可調度狀態，同時保留真正非零硬體故障的 ERROR 保護。
+        if state in (PrinterState.STANDBY, PrinterState.COMPLETE):
+            self._cancelled_by_user = False
+            self._saw_failed_after_cancel = False
+        elif state == PrinterState.PRINTING and self._saw_failed_after_cancel:
+            self._cancelled_by_user = False
+            self._saw_failed_after_cancel = False
+        elif state == PrinterState.ERROR:
+            if self._cancelled_by_user or (
+                raw_gcode_state == "FAILED" and _is_bambu_user_cancel_error(print_error)
+            ):
+                state = PrinterState.CANCELLED
+                if self._cancelled_by_user:
+                    self._saw_failed_after_cancel = True
+                if error_message.startswith("Bambu print_error:"):
+                    error_message = ""
 
         is_preparing = False
         if state == PrinterState.PRINTING:
@@ -376,6 +407,8 @@ class BambuBridgePrinterDriver(PrinterDriver):
                 )
                 return False
             ams_desc = f"AMS 槽 {ams_slot + 1}" if use_ams else "外掛料架"
+            self._cancelled_by_user = False
+            self._saw_failed_after_cancel = False
             logger.info(
                 f"🚀 Bambu Bridge ({self.printer_id}) 已上傳並啟動列印 ({ams_desc}): {artifact_path.name}"
             )
@@ -418,10 +451,18 @@ class BambuBridgePrinterDriver(PrinterDriver):
         return await self._post_action("/resume", "繼續列印")
 
     async def cancel_print(self) -> bool:
-        return await self._post_action("/cancel", "終止列印")
+        ok = await self._post_action("/cancel", "終止列印")
+        if ok:
+            self._cancelled_by_user = True
+            self._saw_failed_after_cancel = False
+        return ok
 
     async def emergency_stop(self) -> bool:
-        return await self._post_action("/cancel", "緊急停止（轉為取消列印）")
+        ok = await self._post_action("/cancel", "緊急停止（轉為取消列印）")
+        if ok:
+            self._cancelled_by_user = True
+            self._saw_failed_after_cancel = False
+        return ok
 
     async def list_timelapse_files(self) -> list[dict[str, Any]] | None:
         if not self.capabilities.supports_timelapse:

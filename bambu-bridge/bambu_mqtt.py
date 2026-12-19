@@ -46,7 +46,26 @@ BAMBU_PREP_STAGES = frozenset({
 })
 
 
-def map_gcode_state(raw_state: str, *, mc_percent: int = 0, stg_cur: int = -1) -> str:
+# Bambu Lab 使用者主動取消任務時的常見 print_error 低 16 位代碼
+# （例如 0x03008001 / 0x05008001 / 0x0300400C / 0x0500400C；部分韌體取消時則維持 0）
+_BAMBU_USER_CANCEL_ERROR_LOW16 = frozenset({0x8001, 0x400C})
+
+
+def is_bambu_user_cancel_error(print_error: int) -> bool:
+    """判斷 Bambu `print_error` 是否屬於正常使用者取消（而非硬體故障）。"""
+    if print_error == 0:
+        return True
+    return (print_error & 0xFFFF) in _BAMBU_USER_CANCEL_ERROR_LOW16
+
+
+def map_gcode_state(
+    raw_state: str,
+    *,
+    mc_percent: int = 0,
+    stg_cur: int = -1,
+    print_error: int = 0,
+    cancelled_by_user: bool = False,
+) -> str:
     """將 Bambu `gcode_state` 映射至 CloudPrint 統一列印機狀態機。"""
     st = (raw_state or "").strip().upper()
     if st == "RUNNING":
@@ -56,6 +75,11 @@ def map_gcode_state(raw_state: str, *, mc_percent: int = 0, stg_cur: int = -1) -
     if st == "FINISH":
         return "complete"
     if st == "FAILED":
+        # Bambu 韌體無 CANCELLED 狀態，使用者下發 stop（溫和終止／急停）或於機身取消時皆會落入 FAILED，
+        # 並停在 FAILED 直到手動按確認或下發下一筆 project_file；若屬使用者取消則映射為 cancelled，
+        # 避免卡死在 error 導致無法調度下一筆訂單，同時保留真正非零硬體故障的 error 保護。
+        if cancelled_by_user or is_bambu_user_cancel_error(print_error):
+            return "cancelled"
         return "error"
     if st == "PREPARE":
         # Bambu 韌體以 stg_cur=-1 / 255 表示閒置無階段；僅在進入有效準備階段 (0 < stg_cur < 255)
@@ -214,6 +238,7 @@ class BambuMQTTClient:
         self._print_started_ts: float | None = None
         self._last_mapped_state: str = "unknown"
         self._last_error: str = ""
+        self._cancelled_by_user: bool = False
         self._raw_print: dict[str, Any] = {}
         self._client: mqtt.Client | None = None
 
@@ -364,6 +389,12 @@ class BambuMQTTClient:
                 self._raw_print["total_layer_num"] = 0
                 self._raw_print["stg_cur"] = -1
 
+            # 進入閒置、完工，或從終態啟動新一輪任務時清除使用者取消標記（避免 stop 指令後尚在路上的 RUNNING 封包過早洗掉標記）
+            if incoming_state in ("IDLE", "FINISH") or (
+                incoming_state in ("PREPARE", "RUNNING") and prev_state in ("FAILED", "FINISH", "IDLE", "")
+            ):
+                self._cancelled_by_user = False
+
             # 僅針對非空狀態更新進行欄位合併（保留未被本封包覆蓋的既數值；ams 採巢狀合併避免局部封包洗掉槽位列表）
             for key, value in print_block.items():
                 if value is None:
@@ -381,14 +412,17 @@ class BambuMQTTClient:
             mc_pct = _safe_int(self._raw_print.get("mc_percent"), 0)
             raw_stg = self._raw_print.get("stg_cur")
             stg_cur = _safe_int(raw_stg, -1) if raw_stg is not None else -1
+            print_error = _safe_int(self._raw_print.get("print_error"), 0)
             mapped = map_gcode_state(
                 str(self._raw_print.get("gcode_state") or ""),
                 mc_percent=mc_pct,
                 stg_cur=stg_cur,
+                print_error=print_error,
+                cancelled_by_user=self._cancelled_by_user,
             )
             if mapped == "printing" and self._last_mapped_state != "printing":
                 self._print_started_ts = now
-            elif mapped in ("standby", "complete", "error", "unknown"):
+            elif mapped in ("standby", "complete", "cancelled", "error", "unknown"):
                 self._print_started_ts = None
             self._last_mapped_state = mapped
 
@@ -400,12 +434,20 @@ class BambuMQTTClient:
             last_report_ts = self._last_report_ts
             started_ts = self._print_started_ts
             last_error = self._last_error
+            cancelled_by_user = self._cancelled_by_user
 
         mc_percent = max(0, min(100, _safe_int(raw.get("mc_percent"), 0)))
         raw_stg = raw.get("stg_cur")
         stg_cur = _safe_int(raw_stg, -1) if raw_stg is not None else -1
         raw_gcode_state = str(raw.get("gcode_state") or "")
-        state = map_gcode_state(raw_gcode_state, mc_percent=mc_percent, stg_cur=stg_cur)
+        print_error = _safe_int(raw.get("print_error"), 0)
+        state = map_gcode_state(
+            raw_gcode_state,
+            mc_percent=mc_percent,
+            stg_cur=stg_cur,
+            print_error=print_error,
+            cancelled_by_user=cancelled_by_user,
+        )
 
         nozzle_temper = round(_safe_float(raw.get("nozzle_temper"), 0.0), 1)
         nozzle_target = round(_safe_float(raw.get("nozzle_target_temper"), 0.0), 1)
@@ -421,7 +463,6 @@ class BambuMQTTClient:
 
         layer_num = max(0, _safe_int(raw.get("layer_num"), 0))
         total_layer_num = max(0, _safe_int(raw.get("total_layer_num"), 0))
-        print_error = _safe_int(raw.get("print_error"), 0)
         is_preparing = (state == "printing") and is_bambu_preparing(
             raw_gcode_state,
             stg_cur=stg_cur,
@@ -439,7 +480,7 @@ class BambuMQTTClient:
             print_duration_sec = max(0, int(time.time() - started_ts))
 
         error_message = last_error
-        if not error_message and print_error != 0:
+        if not error_message and print_error != 0 and state != "cancelled":
             error_message = f"Bambu print_error: 0x{print_error:08X}"
 
         ams_trays, ams_tray_now = parse_ams_trays(raw)
@@ -548,6 +589,7 @@ class BambuMQTTClient:
         if ok:
             # 立即清除上一筆任務殘留的 FINISH / FAILED 終態，避免剛開印前幾秒 /telemetry 回傳舊完工狀態
             with self._lock:
+                self._cancelled_by_user = False
                 prev_st = str(self._raw_print.get("gcode_state") or "").strip().upper()
                 if prev_st in ("FINISH", "FAILED", "IDLE", ""):
                     self._raw_print["gcode_state"] = "IDLE"
@@ -555,6 +597,7 @@ class BambuMQTTClient:
                     self._raw_print["layer_num"] = 0
                     self._raw_print["total_layer_num"] = 0
                     self._raw_print["stg_cur"] = -1
+                    self._raw_print["print_error"] = 0
                     self._raw_print["subtask_name"] = clean_subtask
                     self._last_mapped_state = "standby"
                     self._print_started_ts = None
@@ -583,7 +626,7 @@ class BambuMQTTClient:
         )
 
     def stop_print(self) -> bool:
-        return self._publish(
+        ok = self._publish(
             {
                 "print": {
                     "sequence_id": self._next_seq(),
@@ -592,3 +635,7 @@ class BambuMQTTClient:
                 }
             }
         )
+        if ok:
+            with self._lock:
+                self._cancelled_by_user = True
+        return ok

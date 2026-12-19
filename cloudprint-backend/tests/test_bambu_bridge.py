@@ -1854,6 +1854,146 @@ class TestBambuHeatingAndTimelineStatus(unittest.TestCase):
         self.assertEqual(after_start["mc_percent"], 0)
         self.assertEqual(after_start["layer_num"], 0)
 
+    def test_bambu_user_cancel_maps_failed_to_cancelled_and_keeps_hardware_error_protected(self) -> None:
+        from app.services.printer.dispatcher import PRINT_READY_STATES
+
+        mqtt_mod = self._load_bambu_mqtt_module()
+
+        # 1. map_gcode_state：使用者取消（print_error=0 或低 16 位為 0x8001/0x400C）→ cancelled
+        self.assertEqual(mqtt_mod.map_gcode_state("FAILED", print_error=0), "cancelled")
+        self.assertEqual(mqtt_mod.map_gcode_state("FAILED", print_error=0x03008001), "cancelled")
+        self.assertEqual(mqtt_mod.map_gcode_state("FAILED", print_error=0x05008001), "cancelled")
+        self.assertEqual(mqtt_mod.map_gcode_state("FAILED", print_error=0x0500400C), "cancelled")
+        # 真正的非零硬體故障代碼（非取消碼且非使用者剛按取消）→ 維持 error
+        self.assertEqual(mqtt_mod.map_gcode_state("FAILED", print_error=0x03001001), "error")
+        self.assertEqual(
+            mqtt_mod.map_gcode_state("FAILED", print_error=0x03001001, cancelled_by_user=True),
+            "cancelled",
+        )
+
+        # 2. BambuMQTTClient 完整溫和終止流程（含 stop 後路上的 RUNNING 封包與隨後啟動新任務）
+        client = mqtt_mod.BambuMQTTClient(host="192.168.0.100", serial="0300CA5B2000084", access_code="12345678")
+        client._connected = True
+        client._publish = mock.MagicMock(return_value=True)
+        client.apply_report_payload({
+            "print": {
+                "gcode_state": "RUNNING",
+                "stg_cur": 0,
+                "mc_percent": 35,
+                "layer_num": 12,
+                "total_layer_num": 80,
+                "subtask_name": "cancel_me.gcode",
+            }
+        })
+        self.assertEqual(client.get_telemetry()["state"], "printing")
+
+        self.assertTrue(client.stop_print())
+        # stop 指令送出後，機台切換前可能還會送來一包 RUNNING 心跳，不得過早洗掉取消標記
+        client.apply_report_payload({"print": {"gcode_state": "RUNNING", "mc_percent": 35}})
+        # 機台實際終止並回報 FAILED（即使帶入非標準 print_error）
+        client.apply_report_payload({
+            "print": {
+                "gcode_state": "FAILED",
+                "print_error": 0x05008001,
+            }
+        })
+        t_cancelled = client.get_telemetry()
+        self.assertEqual(t_cancelled["state"], "cancelled")
+        self.assertEqual(t_cancelled["error_message"], "")
+        self.assertEqual(t_cancelled["print_duration_sec"], 0)
+
+        # 重新開印後應重置取消標記與舊 print_error，後續真正硬體故障仍能正確報 error
+        self.assertTrue(client.start_print("next_job.gcode.3mf", subtask_name="next_job.gcode"))
+        client.apply_report_payload({"print": {"gcode_state": "RUNNING", "stg_cur": 0, "layer_num": 2}})
+        client.apply_report_payload({"print": {"gcode_state": "FAILED", "print_error": 0x03001001}})
+        t_hw_err = client.get_telemetry()
+        self.assertEqual(t_hw_err["state"], "error")
+        self.assertEqual(t_hw_err["error_message"], "Bambu print_error: 0x03001001")
+
+        # 3. OCI 後端 BambuBridgePrinterDriver：即使 RPi 仍是舊版 bridge 回傳 state="error"，也能正確處理
+        cfg = PrinterConfig.from_dict({
+            "id": "bambu_a1m",
+            "name": "Bambu A1 Mini",
+            "driver": "bambu_bridge",
+            "host": "https://bambu.example.com",
+        })
+        drv = BambuBridgePrinterDriver(cfg)
+
+        t_legacy_zero = drv._map_telemetry_payload({
+            "is_connected": True,
+            "state": "error",
+            "gcode_state": "FAILED",
+            "print_error": 0,
+            "error_message": "",
+        })
+        self.assertEqual(t_legacy_zero.state, PrinterState.CANCELLED)
+        self.assertIn(t_legacy_zero.state, PRINT_READY_STATES)
+
+        t_legacy_cancel_code = drv._map_telemetry_payload({
+            "is_connected": True,
+            "state": "error",
+            "gcode_state": "FAILED",
+            "print_error": 0x05008001,
+            "error_message": "Bambu print_error: 0x05008001",
+        })
+        self.assertEqual(t_legacy_cancel_code.state, PrinterState.CANCELLED)
+        self.assertEqual(t_legacy_cancel_code.error_message, "")
+        self.assertIn(t_legacy_cancel_code.state, PRINT_READY_STATES)
+
+        # 未按取消且為真正硬體故障代碼 → 維持 ERROR 阻擋派工
+        t_real_err = drv._map_telemetry_payload({
+            "is_connected": True,
+            "state": "error",
+            "gcode_state": "FAILED",
+            "print_error": 0x03001001,
+            "error_message": "Bambu print_error: 0x03001001",
+        })
+        self.assertEqual(t_real_err.state, PrinterState.ERROR)
+        self.assertNotIn(t_real_err.state, PRINT_READY_STATES)
+
+        # 透過驅動執行 cancel_print() 後（即使中間收到一包 printing 與隨後非預期代碼的 FAILED）→ CANCELLED
+        async def _run_cancel_flow() -> None:
+            def handler(request: httpx.Request) -> httpx.Response:
+                if request.method == "POST" and request.url.path == "/cancel":
+                    return httpx.Response(200, json={"success": True})
+                return httpx.Response(404)
+
+            drv._client = httpx.AsyncClient(
+                base_url=drv.base_url,
+                headers=drv.effective_headers,
+                transport=httpx.MockTransport(handler),
+            )
+            drv._client_signature = (drv.base_url, drv._timeout, tuple(sorted(drv.effective_headers.items())))
+            try:
+                self.assertTrue(await drv.cancel_print())
+                # 中途路上的 printing 心跳
+                t_mid = drv._map_telemetry_payload({"is_connected": True, "state": "printing", "gcode_state": "RUNNING"})
+                self.assertEqual(t_mid.state, PrinterState.PRINTING)
+                # 隨後落入 FAILED → 映射為 CANCELLED（可立刻派工）
+                t_after = drv._map_telemetry_payload({
+                    "is_connected": True,
+                    "state": "error",
+                    "gcode_state": "FAILED",
+                    "print_error": 0x03001001,
+                    "error_message": "Bambu print_error: 0x03001001",
+                })
+                self.assertEqual(t_after.state, PrinterState.CANCELLED)
+                self.assertEqual(t_after.error_message, "")
+                # 下一筆任務啟動進入 PRINTING 後，標記自動清除，未來若再發生硬體故障仍會回報 ERROR
+                drv._map_telemetry_payload({"is_connected": True, "state": "printing", "gcode_state": "RUNNING"})
+                t_future_err = drv._map_telemetry_payload({
+                    "is_connected": True,
+                    "state": "error",
+                    "gcode_state": "FAILED",
+                    "print_error": 0x03001001,
+                    "error_message": "Bambu print_error: 0x03001001",
+                })
+                self.assertEqual(t_future_err.state, PrinterState.ERROR)
+            finally:
+                await drv.close()
+
+        asyncio.run(_run_cancel_flow())
+
 
 if __name__ == "__main__":
     unittest.main()
