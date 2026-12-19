@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { t } from '../composables/useI18n.js'
 
 const props = defineProps({
   variant: {
@@ -71,9 +72,10 @@ const fleetSummaryText = computed(() => {
   const idle = Number(props.fleetStatus?.idleCount || 0)
   const queued = Number(props.fleetStatus?.queuedOrders || 0)
   if (total <= 0) return ''
-  if (idle > 0) return '目前有空機'
-  if (queued > 0) return `機台忙碌中 · 前面有 ${queued} 單排隊`
-  return '機台忙碌中 · 目前無排隊'
+  if (idle > 0) return t('material.fleetIdle')
+  if (queued === 1) return t('material.fleetBusyQueuedOne')
+  if (queued > 1) return t('material.fleetBusyQueued', { count: queued })
+  return t('material.fleetBusyNoQueue')
 })
 
 const activeVolumeText = computed(() => formatVolume(props.activeMaterial?.maxBuildVolume))
@@ -130,7 +132,7 @@ onUnmounted(() => {
       role="status"
     >
       <span class="w-2 h-2 rounded-full bg-amber-600 shrink-0"></span>
-      <span>目前暫停接單維護中，請稍後再試</span>
+      <span>{{ t('material.maintenanceNotice') }}</span>
     </div>
 
     <!-- 尚未啟用 3MF 設定檔提示 -->
@@ -138,7 +140,7 @@ onUnmounted(() => {
       v-if="!isConfigured && materials.length === 0"
       class="inline-flex items-center px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-900"
     >
-      尚未啟用 3MF 設定檔（請由管理後台上傳並啟用）
+      {{ t('material.noProfileConfigured') }}
     </div>
 
     <!-- 緊湊單列材質與顏色觸發列（隱藏機台廠牌型號，僅顯示顏色／材質與即時閒置狀態） -->
@@ -159,7 +161,7 @@ onUnmounted(() => {
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1.5 min-w-0 text-xs">
             <span class="font-medium text-charcoal truncate">
-              {{ activeMaterial?.label || '標準線材' }}
+              {{ activeMaterial?.label || t('common.standardMaterial') }}
             </span>
             <span
               v-if="activeMaterial?.filamentType"
@@ -189,7 +191,7 @@ onUnmounted(() => {
           v-if="hasMultipleMaterials"
           class="flex items-center gap-1.5"
           role="radiogroup"
-          aria-label="快速切換線材顏色"
+          :aria-label="t('material.quickSwatchAria')"
         >
           <button
             v-for="mat in inlineSwatches"
@@ -200,7 +202,7 @@ onUnmounted(() => {
             :title="
               getMaterialFitInfo(mat).fits
                 ? `${mat.label}${mat.filamentType ? ` (${mat.filamentType})` : ''}`
-                : `${mat.label}（目前尺寸超出，建議縮放至 ${getMaterialFitInfo(mat).maxScale}%）`
+                : t('material.swatchOversizeTitle', { label: mat.label, maxScale: getMaterialFitInfo(mat).maxScale })
             "
             :aria-label="mat.label"
             @click.stop="handleSelectMaterial(mat)"
@@ -224,7 +226,7 @@ onUnmounted(() => {
           aria-haspopup="true"
           class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-clay/90 bg-linen/80 hover:border-terracotta hover:text-terracotta text-[11px] font-medium text-charcoal transition-colors cursor-pointer whitespace-nowrap"
         >
-          <span>材質</span>
+          <span>{{ t('material.triggerLabel') }}</span>
           <svg
             class="w-3 h-3 text-warm-gray transition-transform duration-200"
             :class="isOpen ? 'rotate-180 text-terracotta' : ''"
@@ -247,7 +249,7 @@ onUnmounted(() => {
       <div class="flex items-center justify-between gap-2 px-1 pb-1.5 border-b border-clay/50">
         <div class="min-w-0">
           <span class="text-[10px] tracking-[0.15em] uppercase text-warm-gray font-medium block">
-            選擇材質與顏色
+            {{ t('material.popoverTitle') }}
           </span>
           <span v-if="fleetSummaryText" class="text-[10px] text-warm-gray/85">
             {{ fleetSummaryText }}
@@ -257,13 +259,13 @@ onUnmounted(() => {
           type="button"
           @click="closePopover"
           class="text-xs text-warm-gray hover:text-charcoal px-1 leading-none cursor-pointer"
-          aria-label="關閉選單"
+          :aria-label="t('material.closeMenuAria')"
         >
           &times;
         </button>
       </div>
 
-      <div class="max-h-64 overflow-y-auto space-y-1 pr-0.5" role="radiogroup" aria-label="材質與顏色選擇">
+      <div class="max-h-64 overflow-y-auto space-y-1 pr-0.5" role="radiogroup" :aria-label="t('material.listAria')">
         <button
           v-for="mat in materials"
           :key="'pop-mat-' + mat.key"
@@ -295,13 +297,13 @@ onUnmounted(() => {
               </div>
               <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-warm-gray">
                 <span v-if="formatVolume(mat.maxBuildVolume)" class="font-mono">
-                  最大 {{ formatVolume(mat.maxBuildVolume) }}
+                  {{ t('material.maxVolume', { volume: formatVolume(mat.maxBuildVolume) }) }}
                 </span>
                 <span v-if="!getMaterialFitInfo(mat).fits" class="text-rose font-medium">
-                  需縮至 {{ getMaterialFitInfo(mat).maxScale }}%
+                  {{ t('material.needScale', { maxScale: getMaterialFitInfo(mat).maxScale }) }}
                 </span>
                 <span v-else-if="mat.idleCount > 0" class="text-sage">
-                  可立即排程
+                  {{ t('material.readyNow') }}
                 </span>
               </div>
             </div>

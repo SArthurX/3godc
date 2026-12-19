@@ -1,12 +1,16 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { siteMeta } from '../composables/useSiteConfig.js'
+import { t } from '../composables/useI18n.js'
 
 const emit = defineEmits(['file-selected', 'files-selected', 'error'])
 
 const isDragging = ref(false)
 const dragCounter = ref(0)
-const validationError = ref(null)
+const validationErrorState = ref(null)
+const validationError = computed(() =>
+  validationErrorState.value ? t(validationErrorState.value.key, validationErrorState.value.params) : null
+)
 const fileInput = ref(null)
 
 const maxFileSizeMb = computed(() => Number(siteMeta.maxUploadSizeMb || 50))
@@ -21,7 +25,7 @@ function triggerFileInput() {
 }
 
 function validateAndEmitList(fileList) {
-  validationError.value = null
+  validationErrorState.value = null
 
   const files = Array.from(fileList || []).filter(Boolean)
   if (files.length === 0) {
@@ -29,7 +33,7 @@ function validateAndEmitList(fileList) {
   }
 
   if (files.length > MAX_FILES_COUNT) {
-    validationError.value = `單次同盤列印最多支援 ${MAX_FILES_COUNT} 件模型檔案`
+    validationErrorState.value = { key: 'dropzone.errorTooManyFiles', params: { max: MAX_FILES_COUNT } }
     emit('error', validationError.value)
     return
   }
@@ -39,7 +43,7 @@ function validateAndEmitList(fileList) {
     const fileName = file.name || ''
     const lowerName = fileName.toLowerCase()
     if (!lowerName.endsWith('.stl') && !lowerName.endsWith('.3mf')) {
-      validationError.value = `檔案格式不正確 (${fileName})，僅支援 .stl 與 .3mf 格式`
+      validationErrorState.value = { key: 'dropzone.errorInvalidFormat', params: { name: fileName } }
       emit('error', validationError.value)
       return
     }
@@ -47,7 +51,7 @@ function validateAndEmitList(fileList) {
   }
 
   if (totalBytes > maxFileSizeBytes.value) {
-    validationError.value = `檔案總大小超過 ${maxFileSizeMb.value}MB 限制`
+    validationErrorState.value = { key: 'dropzone.errorTooLarge', params: { max: maxFileSizeMb.value } }
     emit('error', validationError.value)
     return
   }
@@ -150,23 +154,23 @@ function onDrop(event) {
       <h3
         class="font-heading text-2xl md:text-3xl text-charcoal font-medium tracking-wide mb-2 transition-colors duration-300"
       >
-        拖曳 STL / 3MF 檔案至此
+        {{ t('dropzone.heading') }}
       </h3>
 
       <!-- Subtext -->
       <p
         class="text-xs text-light-gray tracking-[0.15em] uppercase font-body"
       >
-        支援多檔同時上傳 · OrcaSlicer 自動排盤 · 總計 {{ maxFileSizeMb }}MB 以內
+        {{ t('dropzone.subtext', { max: maxFileSizeMb }) }}
       </p>
 
       <!-- Atelier Specs Badges -->
       <div class="mt-6 flex flex-wrap items-center justify-center gap-2 text-[11px] text-warm-gray tracking-wider uppercase">
-        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">.STL / .3MF 多檔同盤</span>
+        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">{{ t('dropzone.badgeFormats') }}</span>
         <span class="text-stone">·</span>
-        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">上限 {{ maxFileSizeMb }}MB</span>
+        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">{{ t('dropzone.badgeMaxSize', { max: maxFileSizeMb }) }}</span>
         <span class="text-stone">·</span>
-        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">自動排列報價</span>
+        <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">{{ t('dropzone.badgeAutoQuote') }}</span>
       </div>
     </div>
 
@@ -187,9 +191,9 @@ function onDrop(event) {
       </div>
       <button
         type="button"
-        @click="validationError = null"
+        @click="validationErrorState = null"
         class="text-rose hover:text-charcoal transition-colors ml-2"
-        aria-label="關閉提示"
+        :aria-label="t('dropzone.dismissErrorAria')"
       >
         &times;
       </button>

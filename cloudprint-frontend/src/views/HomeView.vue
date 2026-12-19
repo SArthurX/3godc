@@ -18,6 +18,7 @@ import {
 } from '../composables/useSiteConfig.js'
 import { useOnceHint } from '../composables/useOnceHint.js'
 import { useOnboardingGuide } from '../composables/useOnboardingGuide.js'
+import { t, isEnglish, formatApiError } from '../composables/useI18n.js'
 
 const { openIfFirstVisit, setWorkspaceActive } = useOnboardingGuide()
 let onboardingTimer = null
@@ -32,7 +33,10 @@ onMounted(() => {
 const plateItems = ref([]) // [{ id, file, qty }]
 let nextItemId = 1
 const addMoreInput = ref(null)
-const addError = ref('')
+const addErrorState = ref(null)
+const addError = computed(() =>
+  addErrorState.value ? t(addErrorState.value.key, addErrorState.value.params) : ''
+)
 
 const expandedFiles = computed(() => {
   const list = []
@@ -81,68 +85,119 @@ const gcodeState = computed(() => {
   return 'pending' // 切片中或 G-code 載入中
 })
 const tabs = computed(() => [
-  { key: 'gcode', label: '切片預覽', disabled: !gcodeReady.value, hint: gcodeState.value === 'pending' ? '切片中…' : '' },
-  { key: 'model', label: '模型預覽', disabled: false, hint: '' },
+  { key: 'gcode', label: t('home.tabGcode'), disabled: !gcodeReady.value, hint: gcodeState.value === 'pending' ? t('home.tabSlicingHint') : '' },
+  { key: 'model', label: t('home.tabModel'), disabled: false, hint: '' },
 ])
 const { estimate, loading, result, error, errorInfo, reset, hasCache } = useSliceEstimate()
 const scalePercent = ref(100)
 
+const displaySliceError = computed(() => {
+  if (!error.value) return ''
+  const info = errorInfo.value
+  const code = info?.code
+  if (code === 'MODEL_OVERSIZE') {
+    if (isEnglish.value && info?.max_scale_percent) {
+      const dims = info.dimensions
+      const lims = info.limits
+      const overAxes = []
+      if (dims && lims) {
+        for (const axis of ['x', 'y', 'z']) {
+          if (Number(dims[axis]) > Number(lims[axis])) {
+            overAxes.push(`${axis.toUpperCase()} ${Number(dims[axis]).toFixed(1)}mm (max ${Math.round(Number(lims[axis]))}mm)`)
+          }
+        }
+      }
+      if (overAxes.length > 0) {
+        return t('home.oversizeErrorWithAxes', {
+          axes: overAxes.join(', '),
+          maxScale: info.max_scale_percent,
+        })
+      }
+      return t('home.oversizeErrorWithScale', { maxScale: info.max_scale_percent })
+    }
+    if (!isEnglish.value && error.value) return error.value
+    return formatApiError('MODEL_OVERSIZE', error.value)
+  }
+  if (code === 'PRINTER_NOT_FOUND' || code === 'PRINTER_DISABLED' || code === 'PROFILE_NOT_ALLOWED') {
+    return isEnglish.value ? t('home.errorPrinterUnavailable') : (error.value || t('home.errorPrinterUnavailable'))
+  }
+  if (code === 'FILE_READ_ERROR') {
+    return isEnglish.value ? t('home.errorFileRead') : (error.value || t('home.errorFileRead'))
+  }
+  if (code === 'SLICE_FAILED') {
+    return isEnglish.value ? t('home.errorSliceFailed') : (error.value || t('home.errorSliceFailed'))
+  }
+  if (code) {
+    return formatApiError(code, error.value)
+  }
+  if (isEnglish.value) {
+    const raw = String(error.value)
+    if (raw.includes('超過') && raw.includes('MB')) return formatApiError('FILE_TOO_LARGE', raw)
+    if (raw.includes('超時')) return formatApiError('SLICER_TIMEOUT', raw)
+    if (raw.includes('連線錯誤')) return formatApiError('NETWORK_ERROR', raw)
+    if (raw.includes('格式不正確') || raw.includes('驗證失敗')) return formatApiError('INVALID_FILE_TYPE', raw)
+    if (raw.includes('請選擇有效')) return formatApiError('EMPTY_FILE', raw)
+    if (raw.includes('切片失敗')) return t('home.errorSliceFailed')
+  }
+  return formatApiError('', error.value)
+})
+
 // 擺放方向策略 (三選項拉桿)
 // 0: original (原始), 1: ground_largest (面積最大擺放), 2: algorithm_best (演算法最佳 --orient)
-const ORIENTATION_OPTIONS = [
+const orientationOptions = computed(() => [
   {
     value: 'original',
-    name: '原始設計',
-    shortLabel: '原始',
-    hint: '保留原創構想方向，不進行自動旋轉',
+    name: t('home.orientationOriginalName'),
+    shortLabel: t('home.orientationOriginalShort'),
+    hint: t('home.orientationOriginalHint'),
   },
   {
     value: 'ground_largest',
-    name: '面積最大擺放',
-    shortLabel: '面積最大',
-    hint: '最大底面貼床，提供最佳抓地力與穩定度',
+    name: t('home.orientationLargestName'),
+    shortLabel: t('home.orientationLargestShort'),
+    hint: t('home.orientationLargestHint'),
   },
   {
     value: 'algorithm_best',
-    name: '演算法最佳',
-    shortLabel: '演算法最佳',
-    hint: 'OrcaSlicer 計算最少支撐與懸垂角度',
+    name: t('home.orientationAutoName'),
+    shortLabel: t('home.orientationAutoShort'),
+    hint: t('home.orientationAutoHint'),
   },
-]
+])
 const orientationIndex = ref(0)
-const orientation = computed(() => ORIENTATION_OPTIONS[orientationIndex.value]?.value || 'original')
-const currentOrientationOption = computed(() => ORIENTATION_OPTIONS[orientationIndex.value] || ORIENTATION_OPTIONS[0])
+const orientation = computed(() => orientationOptions.value[orientationIndex.value]?.value || 'original')
+const currentOrientationOption = computed(() => orientationOptions.value[orientationIndex.value] || orientationOptions.value[0])
 
 // 強度預設檔（綁定安全驗證過的外牆層數與填充密度）
-const STRENGTH_OPTIONS = [
+const strengthOptions = computed(() => [
   {
     value: 'standard',
-    label: '日常擺飾',
-    sublabel: '預設輕量',
+    label: t('home.strengthStandardLabel'),
+    sublabel: t('home.strengthStandardSublabel'),
     walls: 2,
     infill: null, // 沿用啟用 3MF 設定檔預設
-    hint: '適合花瓶、公仔、桌面小物，輕量最省耗材',
+    hint: t('home.strengthStandardHint'),
   },
   {
     value: 'durable',
-    label: '加強耐用',
-    sublabel: '支架／掛鉤',
+    label: t('home.strengthDurableLabel'),
+    sublabel: t('home.strengthDurableSublabel'),
     walls: 3,
     infill: '25%',
-    hint: '結構更紮實，適合手機架、收納盒與日常實用件',
+    hint: t('home.strengthDurableHint'),
   },
   {
     value: 'strong',
-    label: '高強度',
-    sublabel: '機構／承壓',
+    label: t('home.strengthStrongLabel'),
+    sublabel: t('home.strengthStrongSublabel'),
     walls: 4,
     infill: '40%',
-    hint: '加厚外牆與高密度填充，抗折抗壓更耐用',
+    hint: t('home.strengthStrongHint'),
   },
-]
+])
 const strength = ref('standard')
 const currentStrengthOption = computed(
-  () => STRENGTH_OPTIONS.find((opt) => opt.value === strength.value) || STRENGTH_OPTIONS[0]
+  () => strengthOptions.value.find((opt) => opt.value === strength.value) || strengthOptions.value[0]
 )
 // ── 材質／顏色選擇與自動派工規格（隱藏機台廠牌型號，由後端依尺寸與閒置負載自動分配） ──
 const selectedMaterialKey = ref('')
@@ -249,8 +304,17 @@ const activePrinterMeta = computed(() => ({
 const activeStrengthSpecText = computed(() => {
   const opt = currentStrengthOption.value
   const infillText = opt.infill || activeInfillDensity.value || '10%'
-  const layerText = activeLayerHeight.value ? `${activeLayerHeight.value}mm 層高 · ` : ''
-  return `${layerText}${opt.walls} 層外牆 · ${infillText} 填充 · 自動樹狀支撐`
+  if (activeLayerHeight.value) {
+    return t('home.strengthSpecWithLayer', {
+      layer: activeLayerHeight.value,
+      walls: opt.walls,
+      infill: infillText,
+    })
+  }
+  return t('home.strengthSpecNoLayer', {
+    walls: opt.walls,
+    infill: infillText,
+  })
 })
 
 const SLICE_DEBOUNCE_MS = 600
@@ -430,7 +494,7 @@ function onFilesSelected(files) {
   const list = Array.isArray(files) ? files.filter(Boolean) : [files].filter(Boolean)
   if (list.length === 0) return
   clearTimeout(sliceTimer)
-  addError.value = ''
+  addErrorState.value = null
   plateItems.value = list.slice(0, 20).map((f) => ({
     id: nextItemId++,
     file: f,
@@ -448,7 +512,7 @@ function onFilesSelected(files) {
 }
 
 function triggerAddMoreFiles() {
-  addError.value = ''
+  addErrorState.value = null
   if (addMoreInput.value) {
     addMoreInput.value.value = ''
     addMoreInput.value.click()
@@ -458,13 +522,13 @@ function triggerAddMoreFiles() {
 function onAddMoreFilesChange(event) {
   const rawList = Array.from(event.target.files || []).filter(Boolean)
   if (rawList.length === 0) return
-  addError.value = ''
+  addErrorState.value = null
 
   const maxMb = Number(siteMeta.maxUploadSizeMb || 50)
   const maxBytes = maxMb * 1024 * 1024
 
   if (totalModelCount.value + rawList.length > 20) {
-    addError.value = '同盤模型總數最多支援 20 件'
+    addErrorState.value = { key: 'home.addErrorMaxCount', params: { max: 20 } }
     return
   }
 
@@ -472,14 +536,14 @@ function onAddMoreFilesChange(event) {
   for (const f of rawList) {
     const lower = (f.name || '').toLowerCase()
     if (!lower.endsWith('.stl') && !lower.endsWith('.3mf')) {
-      addError.value = `不支援的格式: ${f.name}（僅支援 .stl / .3mf）`
+      addErrorState.value = { key: 'home.addErrorInvalidFormat', params: { name: f.name } }
       return
     }
     currentBytes += f.size || 0
   }
 
   if (currentBytes > maxBytes) {
-    addError.value = `同盤模型總大小超過 ${maxMb}MB 上限`
+    addErrorState.value = { key: 'home.addErrorMaxSize', params: { max: maxMb } }
     return
   }
 
@@ -494,18 +558,18 @@ function onAddMoreFilesChange(event) {
 }
 
 function adjustItemQty(item, delta) {
-  addError.value = ''
+  addErrorState.value = null
   const nextQty = (Number(item.qty) || 1) + delta
   if (nextQty < 1) return
   if (delta > 0 && totalModelCount.value >= 20) {
-    addError.value = '同盤模型總數最多支援 20 件'
+    addErrorState.value = { key: 'home.addErrorMaxCount', params: { max: 20 } }
     return
   }
   const maxMb = Number(siteMeta.maxUploadSizeMb || 50)
   const maxBytes = maxMb * 1024 * 1024
   const currentBytes = expandedFiles.value.reduce((acc, f) => acc + (f?.size || 0), 0)
   if (delta > 0 && currentBytes + (item.file?.size || 0) > maxBytes) {
-    addError.value = `同盤模型總大小超過 ${maxMb}MB 上限`
+    addErrorState.value = { key: 'home.addErrorMaxSize', params: { max: maxMb } }
     return
   }
   item.qty = nextQty
@@ -513,7 +577,7 @@ function adjustItemQty(item, delta) {
 }
 
 function removePlateItem(itemId) {
-  addError.value = ''
+  addErrorState.value = null
   plateItems.value = plateItems.value.filter((it) => it.id !== itemId)
   if (plateItems.value.length === 0) {
     onReset()
@@ -526,7 +590,7 @@ function onReset() {
   clearTimeout(sliceTimer)
   sourceInfo.value = null
   plateItems.value = []
-  addError.value = ''
+  addErrorState.value = null
   baseDims.value = null
   scalePercent.value = 100
   orientationIndex.value = 0
@@ -545,13 +609,13 @@ function onReset() {
       <div class="w-full grid grid-cols-1 lg:grid-cols-12 gap-y-10 lg:gap-x-16 lg:gap-y-8 items-center">
         <!-- Left Top: Hero Copy -->
         <div class="lg:col-span-5 text-center lg:text-left lg:self-end">
-          <p class="text-xs tracking-[0.2em] uppercase text-warm-gray mb-4">3D Printing Service</p>
+          <p class="text-xs tracking-[0.2em] uppercase text-warm-gray mb-4">{{ t('home.heroEyebrow') }}</p>
           <h1 class="font-heading text-3xl sm:text-4xl md:text-5xl text-charcoal font-medium leading-tight mb-4">
-            以工藝之心<br />印生活之美
+            {{ t('home.heroTitleLine1') }}<br />{{ t('home.heroTitleLine2') }}
           </h1>
           <p class="text-warm-gray text-sm leading-relaxed max-w-md mx-auto lg:mx-0">
-            上傳您的 3D 模型，我們為您精心列印每一件作品。<br />
-            從花瓶到飾品，讓數位設計化為觸手可及的日常美學。
+            {{ t('home.heroDescLine1') }}<br />
+            {{ t('home.heroDescLine2') }}
           </p>
           <div
             v-if="siteMeta.announcement"
@@ -589,7 +653,7 @@ function onReset() {
                 <path stroke-linecap="round" stroke-linejoin="round" d="M12 16.5V9.75m0 0 3 3m-3-3-3 3M6.75 19.5a4.5 4.5 0 0 1-1.41-8.775 5.25 5.25 0 0 1 10.233-2.33 3 3 0 0 1 3.758 3.848A3.752 3.752 0 0 1 18 19.5H6.75Z" />
               </svg>
             </div>
-            <p class="text-xs tracking-[0.1em] uppercase text-warm-gray">上傳模型</p>
+            <p class="text-xs tracking-[0.1em] uppercase text-warm-gray">{{ t('home.featureUpload') }}</p>
           </div>
           <div class="flex flex-col lg:flex-row items-center gap-2.5 text-center lg:text-left animate-slide-up">
             <div class="w-10 h-10 shrink-0 rounded-full border border-clay flex items-center justify-center">
@@ -598,7 +662,7 @@ function onReset() {
                 <path stroke-linecap="round" stroke-linejoin="round" d="M6 6h.008v.008H6V6Z" />
               </svg>
             </div>
-            <p class="text-xs tracking-[0.1em] uppercase text-warm-gray">即時報價</p>
+            <p class="text-xs tracking-[0.1em] uppercase text-warm-gray">{{ t('home.featureQuote') }}</p>
           </div>
           <div class="flex flex-col lg:flex-row items-center gap-2.5 text-center lg:text-left animate-slide-up">
             <div class="w-10 h-10 shrink-0 rounded-full border border-clay flex items-center justify-center">
@@ -606,7 +670,7 @@ function onReset() {
                 <path stroke-linecap="round" stroke-linejoin="round" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
               </svg>
             </div>
-            <p class="text-xs tracking-[0.1em] uppercase text-warm-gray">精心印製</p>
+            <p class="text-xs tracking-[0.1em] uppercase text-warm-gray">{{ t('home.featureCraft') }}</p>
           </div>
         </div>
       </div>
@@ -622,7 +686,7 @@ function onReset() {
         <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
           <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
         </svg>
-        <span class="tracking-wide">重新選擇檔案</span>
+        <span class="tracking-wide">{{ t('home.reselectFiles') }}</span>
       </button>
 
       <div class="grid grid-cols-1 lg:grid-cols-5 gap-8 lg:gap-12">
@@ -674,7 +738,7 @@ function onReset() {
                 class="hidden sm:flex items-center gap-1.5 text-[11px] text-warm-gray bg-cream/85 backdrop-blur-xs border border-clay/60 px-2.5 py-1 rounded-md shadow-xs pointer-events-none"
               >
                 <span class="w-1.5 h-1.5 rounded-full bg-sage"></span>
-                <span class="tracking-wider">左鍵 360° 旋轉檢視</span>
+                <span class="tracking-wider">{{ t('home.rotateHint') }}</span>
               </div>
 
               <div class="relative flex items-center bg-cream/92 backdrop-blur-xs border border-clay rounded-md p-0.5 shadow-xs">
@@ -683,12 +747,12 @@ function onReset() {
                   @click="toggleOrientationMenu"
                   :aria-expanded="orientationMenuOpen"
                   class="inline-flex items-center gap-1.5 text-[11px] text-charcoal hover:text-terracotta hover:bg-linen/70 px-2.5 py-1 rounded transition-colors cursor-pointer"
-                  title="切換模型擺放方向策略"
+                  :title="t('home.orientationButtonTitle')"
                 >
                   <svg class="w-3.5 h-3.5 text-terracotta shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                     <path stroke-linecap="round" stroke-linejoin="round" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
                   </svg>
-                  <span class="font-medium">擺放：{{ currentOrientationOption.shortLabel }}</span>
+                  <span class="font-medium">{{ t('home.orientationBadge', { label: currentOrientationOption.shortLabel }) }}</span>
                   <svg
                     class="w-3 h-3 text-warm-gray transition-transform duration-200"
                     :class="orientationMenuOpen ? 'rotate-180 text-terracotta' : ''"
@@ -705,8 +769,8 @@ function onReset() {
                   type="button"
                   @click="onResetActiveCamera"
                   class="inline-flex items-center gap-1 text-[11px] text-warm-gray hover:text-charcoal hover:bg-linen/70 px-2 py-1 rounded transition-colors cursor-pointer"
-                  title="重置視角"
-                  aria-label="重置視角"
+                  :title="t('home.resetCamera')"
+                  :aria-label="t('home.resetCamera')"
                 >
                   <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
@@ -719,10 +783,10 @@ function onReset() {
                   class="absolute top-full right-0 mt-1.5 w-64 max-w-[calc(100vw-2rem)] bg-cream/95 backdrop-blur-md border border-clay rounded-lg shadow-lg p-1.5 z-30 animate-fade-in"
                 >
                   <div class="px-2.5 py-1 text-[10px] tracking-[0.15em] uppercase text-warm-gray border-b border-clay/50 mb-1">
-                    模型擺放 ORIENTATION
+                    {{ t('home.orientationMenuTitle') }}
                   </div>
                   <button
-                    v-for="(opt, idx) in ORIENTATION_OPTIONS"
+                    v-for="(opt, idx) in orientationOptions"
                     :key="opt.value"
                     type="button"
                     @click="selectOrientation(idx)"
@@ -753,19 +817,19 @@ function onReset() {
                   <span class="absolute -top-1.5 right-14 w-3 h-3 bg-charcoal rotate-45"></span>
                   <div class="relative flex items-start justify-between gap-2">
                     <p class="text-xs font-medium tracking-wide text-cream">
-                      擺放不佳嗎？嘗試其他擺放方式
+                      {{ t('home.orientationTipTitle') }}
                     </p>
                     <button
                       type="button"
                       @click="dismissOrientationTip"
                       class="text-cream/60 hover:text-cream text-xs leading-none cursor-pointer px-1"
-                      aria-label="關閉提示"
+                      :aria-label="t('home.closeTipAria')"
                     >
                       &times;
                     </button>
                   </div>
                   <p class="relative mt-1 text-[11px] text-cream/80 leading-relaxed">
-                    點選上方「擺放」選單，可切換面積最大貼床或演算法最佳方向以減少支撐。
+                    {{ t('home.orientationTipBody') }}
                   </p>
                   <div class="relative mt-2.5 flex items-center justify-end gap-2">
                     <button
@@ -773,14 +837,14 @@ function onReset() {
                       @click="dismissOrientationTip"
                       class="text-[11px] text-cream/70 hover:text-cream px-2 py-0.5 cursor-pointer"
                     >
-                      知道了
+                      {{ t('home.orientationTipAck') }}
                     </button>
                     <button
                       type="button"
                       @click="openOrientationFromTip"
                       class="text-[11px] bg-terracotta hover:bg-copper text-cream font-medium px-2.5 py-1 rounded transition-colors cursor-pointer"
                     >
-                      切換擺放 ▾
+                      {{ t('home.orientationTipAction') }}
                     </button>
                   </div>
                 </div>
@@ -793,7 +857,7 @@ function onReset() {
             >
               <div class="flex items-center justify-between mb-1">
                 <label for="scale-slider" class="text-[10px] tracking-[0.15em] uppercase text-warm-gray font-medium">
-                  模型縮放 SCALE
+                  {{ t('home.scaleTitle') }}
                 </label>
                 <span class="text-xs text-charcoal font-semibold tabular-nums">{{ scalePercent }}%</span>
               </div>
@@ -811,11 +875,11 @@ function onReset() {
                   '--slider-pct': `${Math.max(0, Math.min(100, ((scalePercent - SCALE_MIN) / (SCALE_MAX - SCALE_MIN)) * 100))}%`,
                   '--slider-fill': scaledOversize ? 'var(--color-rose)' : 'var(--color-terracotta)',
                 }"
-                aria-label="模型縮放比例"
+                :aria-label="t('home.scaleSliderAria')"
               />
               <div class="mt-1 flex items-center justify-between text-[11px]">
                 <span :class="scaledOversize ? 'text-rose font-medium' : 'text-light-gray'">
-                  {{ scaledOversize ? '超出範圍請縮小' : `最大 ${fitScale}%` }}
+                  {{ scaledOversize ? t('home.scaleOversize') : t('home.scaleMax', { max: fitScale }) }}
                 </span>
                 <div class="flex gap-2 text-warm-gray">
                   <button
@@ -823,14 +887,14 @@ function onReset() {
                     class="underline underline-offset-2 hover:text-charcoal cursor-pointer"
                     @click="scalePercent = 100; onScaleInput()"
                   >
-                    原始
+                    {{ t('home.scaleReset') }}
                   </button>
                   <button
                     type="button"
                     class="underline underline-offset-2 hover:text-charcoal cursor-pointer"
                     @click="applyFitScale"
                   >
-                    最大可印
+                    {{ t('home.scaleMaxFit') }}
                   </button>
                 </div>
               </div>
@@ -863,15 +927,19 @@ function onReset() {
             />
             <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
               <div class="flex items-center gap-2">
-                <span class="text-[11px] tracking-[0.15em] uppercase text-warm-gray font-medium">同盤模型清單</span>
+                <span class="text-[11px] tracking-[0.15em] uppercase text-warm-gray font-medium">{{ t('home.plateListTitle') }}</span>
                 <span class="text-[11px] px-2 py-0.5 rounded-full bg-linen border border-clay/80 text-charcoal font-medium">
-                  共 {{ totalModelCount }} 件 · {{ totalSizeMb }} MB
+                  {{
+                    totalModelCount === 1
+                      ? t('home.plateSummaryOne', { size: totalSizeMb })
+                      : t('home.plateSummaryMany', { count: totalModelCount, size: totalSizeMb })
+                  }}
                 </span>
                 <span
                   v-if="totalModelCount > 1"
                   class="text-[11px] px-2 py-0.5 rounded-full bg-terracotta/10 text-terracotta font-medium"
                 >
-                  OrcaSlicer 自動排盤
+                  {{ t('home.autoArrangeBadge') }}
                 </span>
               </div>
               <button
@@ -882,7 +950,7 @@ function onReset() {
                 <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
                 </svg>
-                <span>加入其他模型同盤列印</span>
+                <span>{{ t('home.addMoreModels') }}</span>
               </button>
             </div>
 
@@ -902,7 +970,7 @@ function onReset() {
                     @click="adjustItemQty(item, -1)"
                     :disabled="item.qty <= 1"
                     class="w-6 h-6 rounded border border-clay bg-cream text-charcoal hover:border-terracotta disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
-                    aria-label="減少數量"
+                    :aria-label="t('home.decreaseQty')"
                   >
                     −
                   </button>
@@ -912,7 +980,7 @@ function onReset() {
                     @click="adjustItemQty(item, 1)"
                     :disabled="totalModelCount >= 20"
                     class="w-6 h-6 rounded border border-clay bg-cream text-charcoal hover:border-terracotta disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
-                    aria-label="增加數量"
+                    :aria-label="t('home.increaseQty')"
                   >
                     +
                   </button>
@@ -921,8 +989,8 @@ function onReset() {
                     type="button"
                     @click="removePlateItem(item.id)"
                     class="ml-1 text-light-gray hover:text-rose transition-colors cursor-pointer px-1"
-                    title="移除此模型"
-                    aria-label="移除此模型"
+                    :title="t('home.removeModel')"
+                    :aria-label="t('home.removeModel')"
                   >
                     &times;
                   </button>
@@ -944,34 +1012,34 @@ function onReset() {
             />
             <div class="min-w-0">
               <p class="text-charcoal">
-                來源：
+                {{ t('home.sourceLabel') }}
                 <a :href="sourceInfo.url" target="_blank" rel="noopener noreferrer" class="underline underline-offset-4 hover:text-terracotta">{{ sourceInfo.name }}</a>
                 <span class="text-warm-gray"> · {{ sourceInfo.author }}</span>
               </p>
-              <p class="mt-1 text-warm-gray">授權條款：{{ sourceInfo.license }}</p>
-              <p class="mt-1 text-light-gray">代工列印屬商業行為，請確認授權允許商業使用，或已取得原作者同意。</p>
+              <p class="mt-1 text-warm-gray">{{ t('home.licenseLabel', { license: sourceInfo.license }) }}</p>
+              <p class="mt-1 text-light-gray">{{ t('home.commercialLicenseNote') }}</p>
             </div>
           </div>
         </div>
 
         <!-- Right: Pricing (報價明細置頂不位移，列印強度移至下方) -->
         <div class="lg:col-span-2 animate-fade-in" style="animation-delay: 150ms">
-          <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-4">報價試算</p>
+          <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-4">{{ t('home.estimateHeading') }}</p>
 
           <!-- Error -->
-          <div v-if="error" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
-            <p class="text-rose text-sm">{{ error }}</p>
+          <div v-if="displaySliceError" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
+            <p class="text-rose text-sm">{{ displaySliceError }}</p>
             <button
               v-if="!scaledOversize"
               type="button"
               @click="estimate(expandedFiles, scalePercent, orientation, strength, activeSliceOptions)"
               class="mt-3 text-xs text-warm-gray hover:text-charcoal underline underline-offset-4 transition-colors cursor-pointer"
             >
-              重新嘗試
+              {{ t('home.retryEstimate') }}
             </button>
           </div>
           <div v-else-if="scaledOversize" class="bg-rose/5 border border-rose/20 rounded-lg p-5 mb-4">
-            <p class="text-rose text-sm">目前縮放比例會超出成型範圍，請拉動左側拉桿縮小後再報價。</p>
+            <p class="text-rose text-sm">{{ t('home.scaledOversizeNotice') }}</p>
           </div>
 
           <PriceCard :result="result" :loading="loading" :printer-meta="activePrinterMeta" />
@@ -979,12 +1047,12 @@ function onReset() {
           <!-- 列印強度 3 檔選擇（置於報價明細下方：日常擺飾 / 加強耐用 / 高強度） -->
           <div class="mt-4 rounded-lg border border-clay bg-cream/80 p-3.5">
             <div class="flex items-center justify-between mb-2">
-              <span class="text-[11px] tracking-[0.14em] uppercase text-warm-gray font-medium">列印強度</span>
+              <span class="text-[11px] tracking-[0.14em] uppercase text-warm-gray font-medium">{{ t('home.strengthTitle') }}</span>
               <span class="text-[11px] text-terracotta font-medium">{{ currentStrengthOption.label }}</span>
             </div>
-            <div class="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="列印強度選擇">
+            <div class="grid grid-cols-3 gap-1.5" role="radiogroup" :aria-label="t('home.strengthGroupAria')">
               <button
-                v-for="opt in STRENGTH_OPTIONS"
+                v-for="opt in strengthOptions"
                 :key="opt.value"
                 type="button"
                 role="radio"

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { pricingInfo } from '../composables/useSiteConfig.js'
+import { t, formatDuration } from '../composables/useI18n.js'
 
 const props = defineProps({
   result: {
@@ -28,31 +29,28 @@ const displayFilamentColor = computed(() => {
   return String(props.printerMeta?.filamentColor || props.result?.filament_color || '').trim()
 })
 
-const STRENGTH_LABELS = {
-  standard: '日常擺飾',
-  durable: '加強耐用',
-  strong: '高強度',
+const STRENGTH_LABEL_KEYS = {
+  standard: 'priceCard.strengthStandard',
+  durable: 'priceCard.strengthDurable',
+  strong: 'priceCard.strengthStrong',
 }
 
 const formattedStrength = computed(() => {
   const key = props.result?.strength || 'standard'
-  return STRENGTH_LABELS[key] || STRENGTH_LABELS.standard
+  return t(STRENGTH_LABEL_KEYS[key] || STRENGTH_LABEL_KEYS.standard)
 })
 
 const formattedWeight = computed(() => {
-  if (!props.result?.model_weight_g && props.result?.model_weight_g !== 0) return '—'
+  if (!props.result?.model_weight_g && props.result?.model_weight_g !== 0) return t('common.none')
   return `${Number(props.result.model_weight_g).toFixed(2)} g`
 })
 
 const formattedTime = computed(() => {
-  if (props.result?.estimated_print_time_human) {
-    return props.result.estimated_print_time_human
-  }
-  if (props.result?.estimated_print_time_sec) {
-    const mins = Math.max(1, Math.round(props.result.estimated_print_time_sec / 60))
-    return `${mins} 分鐘`
-  }
-  return '—'
+  const formatted = formatDuration(
+    props.result?.estimated_print_time_sec,
+    props.result?.estimated_print_time_human || ''
+  )
+  return formatted || t('common.none')
 })
 
 const formattedMaterialCost = computed(() => {
@@ -158,9 +156,9 @@ function handleCheckout() {
         <div class="flex items-start justify-between border-b border-clay/60 pb-5 mb-6">
           <div>
             <span class="text-[10px] tracking-[0.2em] uppercase text-light-gray font-body block mb-1">
-              ESTIMATE SLIP
+              {{ t('priceCard.eyebrow') }}
             </span>
-            <h3 class="font-heading text-2xl text-charcoal font-medium">報價明細</h3>
+            <h3 class="font-heading text-2xl text-charcoal font-medium">{{ t('priceCard.title') }}</h3>
           </div>
 
           <!-- Mock Data Badge -->
@@ -168,7 +166,7 @@ function handleCheckout() {
             <span
               class="inline-block text-[10px] tracking-[0.15em] uppercase text-warm-gray border border-clay bg-cream px-2.5 py-1 rounded shadow-xs"
             >
-              展示模擬報價
+              {{ t('priceCard.mockBadge') }}
             </span>
           </div>
         </div>
@@ -177,7 +175,7 @@ function handleCheckout() {
         <div class="space-y-3.5 mb-6">
           <!-- Material -->
           <div v-if="displayMaterialLabel" class="flex items-baseline justify-between text-sm">
-            <span class="text-xs tracking-[0.1em] text-warm-gray shrink-0">列印線材</span>
+            <span class="text-xs tracking-[0.1em] text-warm-gray shrink-0">{{ t('priceCard.material') }}</span>
             <span class="flex-1 mx-3 border-b border-dotted border-clay/80"></span>
             <span class="inline-flex items-center gap-1.5 text-charcoal font-medium font-body text-right">
               <span
@@ -191,35 +189,35 @@ function handleCheckout() {
 
           <!-- Print Strength -->
           <div class="flex items-baseline justify-between text-sm">
-            <span class="text-xs tracking-[0.1em] text-warm-gray">列印強度</span>
+            <span class="text-xs tracking-[0.1em] text-warm-gray">{{ t('priceCard.strength') }}</span>
             <span class="flex-1 mx-3 border-b border-dotted border-clay/80"></span>
             <span class="text-charcoal font-medium font-body">{{ formattedStrength }}</span>
           </div>
 
           <!-- Weight -->
           <div class="flex items-baseline justify-between text-sm">
-            <span class="text-xs tracking-[0.1em] text-warm-gray">模型重量</span>
+            <span class="text-xs tracking-[0.1em] text-warm-gray">{{ t('priceCard.weight') }}</span>
             <span class="flex-1 mx-3 border-b border-dotted border-clay/80"></span>
             <span class="text-charcoal font-medium font-body">{{ formattedWeight }}</span>
           </div>
 
           <!-- Print Time -->
           <div class="flex items-baseline justify-between text-sm">
-            <span class="text-xs tracking-[0.1em] text-warm-gray">預估時間</span>
+            <span class="text-xs tracking-[0.1em] text-warm-gray">{{ t('priceCard.printTime') }}</span>
             <span class="flex-1 mx-3 border-b border-dotted border-clay/80"></span>
             <span class="text-charcoal font-medium font-body">{{ formattedTime }}</span>
           </div>
 
           <!-- Print / Material Cost -->
           <div class="flex items-baseline justify-between text-sm">
-            <span class="text-xs tracking-[0.1em] text-warm-gray">{{ pricingInfo.pricePerHour > 0 ? '印製費（材料＋工時）' : '材料費' }}</span>
+            <span class="text-xs tracking-[0.1em] text-warm-gray">{{ pricingInfo.pricePerHour > 0 ? t('priceCard.printFeeWithTime') : t('priceCard.materialFee') }}</span>
             <span class="flex-1 mx-3 border-b border-dotted border-clay/80"></span>
             <span class="text-charcoal font-medium font-body">{{ formattedMaterialCost }}</span>
           </div>
 
           <!-- Shipping Cost -->
           <div class="flex items-baseline justify-between text-sm">
-            <span class="text-xs tracking-[0.1em] text-warm-gray">運費</span>
+            <span class="text-xs tracking-[0.1em] text-warm-gray">{{ t('priceCard.shipping') }}</span>
             <span class="flex-1 mx-3 border-b border-dotted border-clay/80"></span>
             <span class="text-charcoal font-medium font-body">{{ formattedShippingCost }}</span>
           </div>
@@ -231,8 +229,8 @@ function handleCheckout() {
         <!-- Total -->
         <div class="flex items-baseline justify-between mb-8">
           <div>
-            <span class="text-xs tracking-[0.15em] uppercase text-warm-gray block font-medium">總計</span>
-            <span class="text-[10px] text-light-gray tracking-wider">含稅與精緻工藝包裝</span>
+            <span class="text-xs tracking-[0.15em] uppercase text-warm-gray block font-medium">{{ t('priceCard.total') }}</span>
+            <span class="text-[10px] text-light-gray tracking-wider">{{ t('priceCard.taxAndPackaging') }}</span>
           </div>
           <div class="text-right">
             <span class="font-heading text-3xl md:text-4xl text-terracotta font-medium tracking-tight">
@@ -249,7 +247,7 @@ function handleCheckout() {
           @click="handleCheckout"
           class="w-full bg-terracotta text-cream hover:bg-copper active:scale-[0.99] rounded px-6 py-3.5 text-sm tracking-[0.1em] uppercase font-body font-light transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-xs"
         >
-          <span>前往結帳</span>
+          <span>{{ t('priceCard.checkoutCta') }}</span>
           <svg
             class="w-4 h-4"
             viewBox="0 0 24 24"
@@ -277,8 +275,8 @@ function handleCheckout() {
           <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v12m6-6H6" />
         </svg>
       </div>
-      <p class="font-heading text-lg text-charcoal mb-1">等待模型切片估價</p>
-      <p class="text-xs text-light-gray tracking-[0.1em]">上傳 STL 模型後將自動計算印製費用</p>
+      <p class="font-heading text-lg text-charcoal mb-1">{{ t('priceCard.waitingTitle') }}</p>
+      <p class="text-xs text-light-gray tracking-[0.1em]">{{ t('priceCard.waitingSubtitle') }}</p>
     </div>
   </div>
 </template>

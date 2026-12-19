@@ -1,11 +1,28 @@
 <script setup>
-import { ref, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { usePrintables } from '../composables/usePrintables.js'
+import { t, isEnglish, formatApiError } from '../composables/useI18n.js'
 
 const emit = defineEmits(['imported'])
 
 const url = ref('')
 const { status, error, errorCode, model, resolve, download, reset } = usePrintables()
+
+function resolvePrintablesErrorText(code, rawMessage) {
+  if (!rawMessage && !code) return ''
+  if (code === 'INVALID_URL') return t('printables.errorInvalidUrl')
+  if (code === 'RATE_LIMIT_EXCEEDED') return t('printables.errorRateLimited')
+  if (code === 'SERVER_BUSY') return t('printables.errorServerBusy')
+  if (isEnglish.value && String(code || '').startsWith('HTTP_')) {
+    if (String(rawMessage || '').includes('下載失敗')) {
+      return formatApiError('DOWNLOAD_FAILED', rawMessage)
+    }
+    return t('printables.errorResolveFailed')
+  }
+  return formatApiError(code, rawMessage)
+}
+
+const displayError = computed(() => resolvePrintablesErrorText(errorCode.value, error.value))
 
 // 這些錯誤代表檔案超限或短暫限流，手動去 Printables 下載也沒幫助，維持原地提示即可
 const NO_REDIRECT_CODES = new Set(['FILE_TOO_LARGE', 'RATE_LIMIT_EXCEEDED', 'SERVER_BUSY'])
@@ -45,7 +62,8 @@ function openRedirectPrompt(file) {
   redirectModal.value = {
     url: targetUrl,
     fileName: file?.name || '',
-    reason: error.value || '目前無法自動下載此模型檔案',
+    reasonCode: errorCode.value || '',
+    reasonDetail: error.value || '',
     countdown: REDIRECT_SECONDS,
   }
   redirectTimer = setInterval(() => {
@@ -62,6 +80,12 @@ function openRedirectPrompt(file) {
     redirectModal.value.countdown -= 1
   }, 1000)
 }
+
+const redirectModalReason = computed(() => {
+  if (!redirectModal.value) return ''
+  const resolved = resolvePrintablesErrorText(redirectModal.value.reasonCode, redirectModal.value.reasonDetail)
+  return resolved || t('printables.autoDownloadUnavailable')
+})
 
 function goNow() {
   if (!redirectModal.value) return
@@ -143,7 +167,7 @@ function cancel() {
   <div class="w-full">
     <div class="flex items-center gap-4 mb-5">
       <span class="flex-1 h-px bg-clay"></span>
-      <span class="text-xs tracking-[0.2em] uppercase text-warm-gray">或貼上 Printables 網址</span>
+      <span class="text-xs tracking-[0.2em] uppercase text-warm-gray">{{ t('printables.divider') }}</span>
       <span class="flex-1 h-px bg-clay"></span>
     </div>
 
@@ -157,7 +181,7 @@ function cancel() {
           inputmode="url"
           placeholder="https://www.printables.com/model/..."
           :disabled="status === 'resolving'"
-          aria-label="Printables 模型網址"
+          :aria-label="t('printables.urlInputAria')"
           class="flex-1 min-w-0 px-4 py-3 rounded-lg border border-clay bg-cream text-sm text-charcoal placeholder:text-light-gray focus:outline-none focus:border-terracotta transition-colors disabled:opacity-60"
         />
         <button
@@ -166,11 +190,11 @@ function cancel() {
           :disabled="status === 'resolving' || !url.trim()"
           class="shrink-0 px-5 py-3 rounded-lg border border-terracotta text-terracotta text-sm tracking-wide hover:bg-terracotta hover:text-cream transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          {{ status === 'resolving' ? '解析中…' : '匯入模型' }}
+          {{ status === 'resolving' ? t('printables.resolving') : t('printables.importButton') }}
         </button>
       </form>
       <p class="mt-2 text-[11px] text-light-gray">
-        Printables 功能因官方政策可能有所改動，若下載失敗請至官方頁面下載模型後上傳。
+        {{ t('printables.policyNote') }}
       </p>
     </div>
 
@@ -231,11 +255,11 @@ function cancel() {
           :disabled="status === 'downloading'"
           @click="cancel"
         >
-          重新輸入
+          {{ t('printables.resetUrl') }}
         </button>
       </div>
-      <p class="text-xs text-light-gray mb-2">此模型有 {{ model.files.length }} 個模型檔（STL / 3MF），請選擇要列印的檔案：</p>
-      <ul class="space-y-2" role="listbox" aria-label="模型檔案">
+      <p class="text-xs text-light-gray mb-2">{{ t('printables.chooseFilePrompt', { count: model.files.length }) }}</p>
+      <ul class="space-y-2" role="listbox" :aria-label="t('printables.fileListAria')">
         <li v-for="f in model.files" :key="f.id">
           <button
             type="button"
@@ -288,15 +312,15 @@ function cancel() {
       </ul>
       <p v-if="status === 'downloading'" class="mt-3 text-xs text-warm-gray flex items-center gap-2">
         <span class="w-3.5 h-3.5 rounded-full border-2 border-clay border-t-terracotta animate-spin"></span>
-        下載模型中…
+        {{ t('printables.downloading') }}
       </p>
     </div>
 
     <p v-if="status === 'downloading' && model?.files.length === 1" class="mt-3 text-xs text-warm-gray flex items-center gap-2">
       <span class="w-3.5 h-3.5 rounded-full border-2 border-clay border-t-terracotta animate-spin"></span>
-      下載模型中…
+      {{ t('printables.downloading') }}
     </p>
-    <p v-if="error" class="mt-3 text-xs text-rose" role="alert">{{ error }}</p>
+    <p v-if="displayError" class="mt-3 text-xs text-rose" role="alert">{{ displayError }}</p>
 
     <!-- 無法自動下載時的提示與自動跳轉彈窗 -->
     <Teleport to="body">
@@ -317,7 +341,7 @@ function cancel() {
             </div>
             <div class="min-w-0 flex-1">
               <h3 id="printables-redirect-title" class="font-heading text-lg text-charcoal font-medium">
-                無法自動下載此檔案
+                {{ t('printables.redirectTitle') }}
               </h3>
               <p v-if="redirectModal.fileName" class="mt-1 text-xs text-warm-gray truncate" :title="redirectModal.fileName">
                 {{ redirectModal.fileName }}
@@ -326,15 +350,15 @@ function cancel() {
           </div>
 
           <p class="mt-4 text-sm text-charcoal/90 leading-relaxed">
-            {{ redirectModal.reason }}
+            {{ redirectModalReason }}
           </p>
           <p class="mt-2 text-xs text-warm-gray leading-relaxed">
-            將為您自動轉跳至 Printables 模型檔案頁面，請手動下載 STL / 3MF 後再回到本頁上傳報價。
+            {{ t('printables.redirectHint') }}
           </p>
 
           <div class="mt-4 rounded-lg border border-clay/80 bg-linen/70 px-3.5 py-2.5 flex items-center justify-between text-xs">
-            <span class="text-warm-gray">即將自動前往 Printables</span>
-            <span class="font-mono font-semibold text-terracotta tabular-nums">{{ redirectModal.countdown }} 秒</span>
+            <span class="text-warm-gray">{{ t('printables.redirectStatus') }}</span>
+            <span class="font-mono font-semibold text-terracotta tabular-nums">{{ t('printables.redirectCountdown', { sec: redirectModal.countdown }) }}</span>
           </div>
 
           <div class="mt-5 flex items-center justify-end gap-2.5">
@@ -343,14 +367,14 @@ function cancel() {
               class="px-4 py-2 rounded-lg border border-clay text-xs text-warm-gray hover:text-charcoal hover:border-stone transition-colors cursor-pointer"
               @click="cancelRedirect"
             >
-              取消跳轉
+              {{ t('printables.cancelRedirect') }}
             </button>
             <button
               type="button"
               class="px-4 py-2 rounded-lg bg-terracotta text-cream text-xs font-medium hover:bg-copper transition-colors cursor-pointer"
               @click="goNow"
             >
-              立即前往頁面
+              {{ t('printables.goNow') }}
             </button>
           </div>
         </div>

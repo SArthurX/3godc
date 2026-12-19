@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useGcodeViewer } from '../composables/useGcodeViewer.js'
+import { t, isEnglish } from '../composables/useI18n.js'
 
 const props = defineProps({
   // 後端切片產物的 job_id；有值時自動載入，不開放使用者自行上傳 G-code
@@ -20,7 +21,29 @@ const SPEED_OPTIONS = [1, 4, 16]
 
 const canvasContainer = ref(null)
 const isParsing = ref(false)
-const parseError = ref('')
+const parseErrorState = ref(null)
+
+function mapWorkerError(raw) {
+  const msg = String(raw || '').trim()
+  if (!msg) return { key: 'preview.gcodeParseFailed', raw: '' }
+  if (msg.includes('找不到切片檔案')) return { key: 'preview.gcodeNotFound', raw: msg }
+  if (msg.includes('切片檔案下載失敗')) return { key: 'preview.gcodeDownloadFailed', raw: msg }
+  if (msg.includes('找不到任何擠出路徑')) return { key: 'preview.gcodeNoToolpath', raw: msg }
+  return { key: null, raw: msg }
+}
+
+const parseError = computed(() => {
+  if (!parseErrorState.value) return ''
+  if (parseErrorState.value.key) return t(parseErrorState.value.key)
+  return parseErrorState.value.raw || t('preview.gcodeParseFailed')
+})
+
+function getFeatureLabel(feature) {
+  const key = `preview.features.${feature.name}`
+  const translated = t(key)
+  if (translated !== key) return translated
+  return isEnglish.value ? feature.name : (feature.label || feature.name)
+}
 
 const {
   BED_SIZE,
@@ -56,9 +79,9 @@ const layerSlider = computed({
 
 const progressPercent = computed(() => Math.round(progress.value * 100))
 
-function fail(message) {
-  parseError.value = message
-  emit('error', message)
+function fail(errState) {
+  parseErrorState.value = errState
+  emit('error', parseError.value)
 }
 
 function startWorker(payload) {
@@ -72,7 +95,7 @@ function startWorker(payload) {
     worker = null
 
     if (!event.data.ok) {
-      fail(event.data.error || 'G-code 解析失敗')
+      fail(mapWorkerError(event.data.error))
       return
     }
     loadToolpath(event.data)
@@ -83,7 +106,7 @@ function startWorker(payload) {
 
   worker.onerror = (event) => {
     isParsing.value = false
-    fail('G-code 解析失敗，檔案可能已損毀')
+    fail({ key: 'preview.gcodeCorrupted', raw: '' })
     console.error('G-code worker error:', event)
     worker?.terminate()
     worker = null
@@ -95,7 +118,7 @@ function startWorker(payload) {
 }
 
 function loadJob(id) {
-  parseError.value = ''
+  parseErrorState.value = null
   if (!id) return
   startWorker({ url: `/api/v1/gcode/${encodeURIComponent(id)}` })
 }
@@ -182,7 +205,7 @@ onUnmounted(() => {
           class="flex-1 px-2 py-0.5 rounded transition-colors cursor-pointer whitespace-nowrap"
           :class="viewMode === 'feature' ? 'bg-cream text-charcoal font-medium shadow-2xs' : 'text-warm-gray hover:text-charcoal'"
         >
-          路徑類型
+          {{ t('preview.modeFeature') }}
         </button>
         <button
           type="button"
@@ -190,13 +213,13 @@ onUnmounted(() => {
           class="flex-1 px-2 py-0.5 rounded transition-colors cursor-pointer whitespace-nowrap"
           :class="viewMode === 'realistic' ? 'bg-cream text-charcoal font-medium shadow-2xs' : 'text-warm-gray hover:text-charcoal'"
         >
-          成品質感
+          {{ t('preview.modeRealistic') }}
         </button>
       </div>
 
       <div>
         <div class="text-[10px] tracking-[0.15em] uppercase text-warm-gray mb-1.5">
-          {{ viewMode === 'realistic' ? '顯示結構 LAYERS' : '路徑類型 FEATURES' }}
+          {{ viewMode === 'realistic' ? t('preview.legendRealistic') : t('preview.legendFeature') }}
         </div>
         <ul class="space-y-0.5">
           <li v-for="f in features" :key="f.name">
@@ -205,13 +228,13 @@ onUnmounted(() => {
               @click="toggleFeature(f.name)"
               class="w-full flex items-center gap-2 text-xs py-0.5 transition-opacity duration-200 cursor-pointer"
               :class="f.visible ? 'text-charcoal' : 'text-light-gray opacity-50'"
-              :title="f.visible ? '點擊隱藏' : '點擊顯示'"
+              :title="f.visible ? t('preview.clickToHide') : t('preview.clickToShow')"
             >
               <span
                 class="w-2.5 h-2.5 rounded-sm shrink-0 border border-charcoal/10"
                 :style="{ backgroundColor: f.visible ? f.color : 'transparent' }"
               ></span>
-              <span class="tracking-wide">{{ f.label }}</span>
+              <span class="tracking-wide">{{ getFeatureLabel(f) }}</span>
             </button>
           </li>
         </ul>
@@ -225,7 +248,7 @@ onUnmounted(() => {
       :class="standalone ? 'top-2.5 sm:top-3.5 bottom-16' : 'top-14 bottom-28'"
     >
       <div class="text-center leading-tight">
-        <div class="text-[10px] tracking-[0.1em] text-warm-gray">LAYER</div>
+        <div class="text-[10px] tracking-[0.1em] text-warm-gray">{{ t('preview.layerLabel') }}</div>
         <div class="text-xs text-charcoal font-medium tabular-nums">{{ currentLayer + 1 }}<span class="text-light-gray">/{{ layerCount }}</span></div>
       </div>
       <input
@@ -234,7 +257,7 @@ onUnmounted(() => {
         min="0"
         :max="layerCount - 1"
         step="1"
-        aria-label="顯示到第幾層"
+        :aria-label="t('preview.layerSliderAria')"
         class="atelier-slider-vertical flex-1 w-4 [writing-mode:vertical-lr] [direction:rtl]"
         :style="{
           '--slider-pct': `${layerCount > 1 ? Math.round((currentLayer / (layerCount - 1)) * 100) : 100}%`,
@@ -253,7 +276,7 @@ onUnmounted(() => {
         type="button"
         @click="togglePlay"
         class="w-7 h-7 sm:w-8 sm:h-8 shrink-0 rounded-full border border-clay bg-cream flex items-center justify-center text-terracotta hover:border-terracotta transition-colors"
-        :aria-label="isPlaying ? '暫停' : '播放列印過程'"
+        :aria-label="isPlaying ? t('preview.pauseAria') : t('preview.playAria')"
       >
         <svg v-if="!isPlaying" class="w-3.5 h-3.5 ml-0.5" viewBox="0 0 20 20" fill="currentColor">
           <path d="M6.3 2.84A1.5 1.5 0 0 0 4 4.11v11.78a1.5 1.5 0 0 0 2.3 1.27l9.34-5.89a1.5 1.5 0 0 0 0-2.54L6.3 2.84Z" />
@@ -297,7 +320,7 @@ onUnmounted(() => {
       class="absolute inset-0 z-20 bg-cream/80 backdrop-blur-xs flex flex-col items-center justify-center gap-3"
     >
       <div class="w-8 h-8 rounded-full border-2 border-clay border-t-terracotta animate-spin"></div>
-      <p class="font-heading text-sm text-charcoal tracking-wide">切片路徑解析中...</p>
+      <p class="font-heading text-sm text-charcoal tracking-wide">{{ t('preview.parsingGcode') }}</p>
     </div>
   </div>
 </template>
