@@ -634,6 +634,70 @@ class TestR2TimelapseStorageAndBackendIntegration(unittest.TestCase):
                 self.assertEqual(pub_shipped["tracking_number"], "N88887777666")
                 self.assertNotIn("shipped_by", pub_shipped)
 
+    def test_bambu_avi_baseline_matching_and_ffmpeg_transcode(self) -> None:
+        """驗證 Bambu A1 Mini .avi 縮時可透過開印前 baseline 差集匹配（不受機台時鐘偏移影響）並轉檔為瀏覽器相容 .mp4。"""
+        # 情境：A1 Mini LAN-Only 模式時鐘偏移至 2026-10-22，且 SD 卡已有舊 .avi
+        files = [
+            {"path": "video_2026-10-21_02-07-38.avi", "modified": 1792548458.0, "size": 9_300_000},
+            {"path": "video_2026-10-22_02-19-36.avi", "modified": 1792635576.0, "size": 1_150_000},
+        ]
+        # 系統實際完成時間為 2026-12-19（遠大於檔案 mtime），應靠 baseline 差集精準挑出新生成的 .avi
+        finished_ts = 1797640000.0
+        matched = backend_mailer._select_matching_timelapse(
+            files,
+            gcode_stem="6429c692aecc",
+            started_ts=finished_ts - 900.0,
+            finished_ts=finished_ts,
+            baseline_files={"video_2026-10-21_02-07-38.avi"},
+        )
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched["path"], "video_2026-10-22_02-19-36.avi")
+
+        # 若無新增檔案（所有 .avi 都在 baseline 內且 mtime 過舊），不應誤拿舊影片
+        no_new = backend_mailer._select_matching_timelapse(
+            files,
+            gcode_stem="6429c692aecc",
+            started_ts=finished_ts - 900.0,
+            finished_ts=finished_ts,
+            baseline_files={"video_2026-10-21_02-07-38.avi", "video_2026-10-22_02-19-36.avi"},
+        )
+        self.assertIsNone(no_new)
+
+        # 驗證 _ensure_browser_mp4：.mp4 直接透傳不呼叫 ffmpeg；.avi 透過 ffmpeg 轉檔產出 .mp4
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            mp4_src = tmp_dir / "ender_timelapse.mp4"
+            mp4_src.write_bytes(b"fake-mp4-data")
+
+            with mock.patch("app.services.notifications.mailer.asyncio.create_subprocess_exec") as mock_exec:
+                out_mp4 = asyncio.run(backend_mailer._ensure_browser_mp4(mp4_src, tmp_dir))
+                self.assertEqual(out_mp4, mp4_src)
+                mock_exec.assert_not_called()
+
+            avi_src = tmp_dir / "video_2026-10-22_02-19-36.avi"
+            avi_src.write_bytes(b"RIFFfake-avi-data")
+            captured_args: list[str] = []
+
+            async def _fake_ffmpeg(*args, **kwargs):
+                captured_args.extend(str(a) for a in args)
+                out_path = Path(args[-1])
+                out_path.write_bytes(b"\x00\x00\x00\x18ftypmp42fake-h264")
+                proc = mock.MagicMock()
+                proc.returncode = 0
+                proc.communicate = mock.AsyncMock(return_value=(b"", b""))
+                return proc
+
+            with mock.patch(
+                "app.services.notifications.mailer.asyncio.create_subprocess_exec",
+                side_effect=_fake_ffmpeg,
+            ):
+                converted = asyncio.run(backend_mailer._ensure_browser_mp4(avi_src, tmp_dir))
+                self.assertIsNotNone(converted)
+                self.assertEqual(converted.suffix, ".mp4")
+                self.assertTrue(converted.exists())
+                self.assertIn("libx264", captured_args)
+                self.assertIn("+faststart", captured_args)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

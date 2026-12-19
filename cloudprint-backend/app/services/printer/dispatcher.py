@@ -174,6 +174,27 @@ async def resolve_or_download_gcode(safe_name: str) -> Path | None:
     return None
 
 
+async def _snapshot_timelapse_baseline(driver) -> list[str] | None:
+    """開印前先快照機台既有縮時檔名清單，供完工時以差集精準比對（不受 Bambu 離線時鐘偏移影響）。"""
+    if not settings.timelapse_enabled or not driver.capabilities.supports_timelapse:
+        return None
+    try:
+        items = await asyncio.wait_for(driver.list_timelapse_files(), timeout=6.0)
+        if items is None:
+            return None
+        names: list[str] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name = Path(str(item.get("path") or item.get("filename") or "").strip()).name
+            if name:
+                names.append(name)
+        return names
+    except Exception as exc:
+        logger.debug(f"開印前取得縮時基線清單略過 ({driver.printer_id}): {exc}")
+        return None
+
+
 def cleanup_gcode_if_unreferenced(gcode_filename: str, exclude_order_id: str | None = None) -> None:
     """當訂單開印完成下發或失敗時，若無其他 queued 訂單引用同一份 G-code，則刪除本地檔案釋放空間。"""
     for o in order_store.list_all(limit=None):
@@ -405,15 +426,6 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
         )
 
     async with printer_registry.get_dispatch_lock(driver.printer_id):
-        if _auto_triggered and not driver.config.auto_dispatch_next:
-            return {
-                "success": False,
-                "dispatched": False,
-                "printer_id": driver.printer_id,
-                "printer_name": driver.name,
-                "message": f"機台「{driver.name}」自動放行已解除，略過自動開印。",
-                "remaining_queue_count": 0,
-            }
         telemetry = await driver.get_telemetry()
         if not telemetry.is_connected:
             raise HTTPException(
@@ -427,7 +439,10 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
                 detail=f"機台「{driver.name}」目前狀態為 '{telemetry.state.value}'（非待機空閒），無法啟動新列印工作。",
             )
 
+        baseline_tl = await _snapshot_timelapse_baseline(driver)
         order_record["printer_id"] = driver.printer_id
+        if baseline_tl is not None:
+            order_record["timelapse_baseline_files"] = baseline_tl
         try:
             order_store.create(order_record)
         except ValueError as e:
@@ -649,6 +664,7 @@ async def execute_dispatch_next(
                 detail=f"G-code 安全掃描未通過: {error_msg}",
             )
 
+        baseline_tl = await _snapshot_timelapse_baseline(driver)
         dispatched = await driver.dispatch_artifact(target_path, order=target_order)
         if not dispatched:
             if _auto_triggered:
@@ -664,14 +680,14 @@ async def execute_dispatch_next(
                 detail=f"向「{driver.name}」上傳或啟動列印時失敗，請檢查機台連線。",
             )
 
-        order_store.update(
-            actual_order_id,
-            {
-                "status": "printing",
-                "printer_id": driver.printer_id,
-                "started_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+        order_updates = {
+            "status": "printing",
+            "printer_id": driver.printer_id,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if baseline_tl is not None:
+            order_updates["timelapse_baseline_files"] = baseline_tl
+        order_store.update(actual_order_id, order_updates)
         # 只要該機台成功啟動任何列印任務，立即解除一次性自動放行，避免完工後成品尚未清床又自動撞機
         if driver.config.auto_dispatch_next:
             set_printer_auto_dispatch_state(driver.printer_id, False)

@@ -181,50 +181,117 @@ def _record_notification_state(order_id: str, event: str, state: dict[str, Any])
     order_store.update(order_id, {"notifications": notifications})
 
 
+_TIMELAPSE_VIDEO_EXTS = (".mp4", ".avi")
+
+
 def _select_matching_timelapse(
     files: list[dict[str, Any]],
     *,
     gcode_stem: str,
     started_ts: float | None,
     finished_ts: float | None,
+    baseline_files: set[str] | None = None,
 ) -> dict[str, Any] | None:
     """
-    從 Moonraker `root=timelapse` 檔案清單中挑選最符合此筆訂單的 .mp4：
-    1. 優先比對檔名包含訂單專屬 gcode_stem（12 碼 job_id），且修改時間不早於開印前 60 秒
-    2. 次選（若機台自訂縮時檔名不含 gcode 名稱）：修改時間落於完工時間前後（>= finished_ts - 30s）之最新 .mp4
+    從機台縮時目錄清單挑選最符合此筆訂單的縮時影片（支援 .mp4 與 Bambu A1/A1 Mini 的 .avi）：
+    1. 優先比對檔名包含訂單專屬 gcode_stem（12 碼 job_id，適用於 Moonraker/Klipper）
+    2. 次選（開印前有紀錄基線快照）：挑選開印後「新出現」且不在 baseline_files 內的檔案
+       （完全不受 Bambu LAN-Only 模式離線時鐘偏移或 FTP LIST 缺秒數影響）
+    3. 保底：修改時間落於完工時間前後（>= finished_ts - 120s）之最新影片檔
     """
-    mp4s: list[dict[str, Any]] = []
+    videos: list[dict[str, Any]] = []
     for item in files:
         if not isinstance(item, dict):
             continue
-        path = str(item.get("path") or "").strip()
-        if not path.lower().endswith(".mp4"):
+        path = str(item.get("path") or item.get("filename") or "").strip()
+        if not path.lower().endswith(_TIMELAPSE_VIDEO_EXTS):
             continue
         size = int(item.get("size") or 0)
         if size <= 0:
             continue
         modified = float(item.get("modified") or 0.0)
-        mp4s.append({"path": path, "size": size, "modified": modified})
+        videos.append({"path": path, "size": size, "modified": modified})
 
-    if not mp4s:
+    if not videos:
         return None
 
     min_ts = (started_ts - 60.0) if started_ts else ((finished_ts - 3600.0) if finished_ts else 0.0)
     clean_stem = (gcode_stem or "").strip().lower()
     if clean_stem:
-        # gcode_stem 為每筆切片任務專屬之 12 碼隨機 job_id，不受樹莓派系統時鐘偏差影響
-        stem_matches = [f for f in mp4s if clean_stem in f["path"].lower()]
+        # gcode_stem 為每筆切片任務專屬之 12 碼隨機 job_id，不受系統時鐘偏差影響
+        stem_matches = [f for f in videos if clean_stem in f["path"].lower()]
         if stem_matches:
             stem_matches.sort(key=lambda x: x["modified"], reverse=True)
             return stem_matches[0]
 
-    fallback_min_ts = (finished_ts - 30.0) if finished_ts else min_ts
-    recent = [f for f in mp4s if f["modified"] >= fallback_min_ts]
+    if baseline_files is not None:
+        baseline_norm = {Path(name).name.lower() for name in baseline_files if name}
+        new_files = [f for f in videos if Path(f["path"]).name.lower() not in baseline_norm]
+        if new_files:
+            new_files.sort(key=lambda x: (x["modified"], Path(x["path"]).name), reverse=True)
+            return new_files[0]
+
+    fallback_min_ts = (finished_ts - 120.0) if finished_ts else min_ts
+    recent = [f for f in videos if f["modified"] >= fallback_min_ts]
     if recent:
         recent.sort(key=lambda x: x["modified"], reverse=True)
         return recent[0]
 
     return None
+
+
+async def _ensure_browser_mp4(local_path: Path, dest_dir: Path) -> Path | None:
+    """若下載之縮時為 .mp4 直接回傳；若為 Bambu A1/A1 Mini 的 .avi 則透過 ffmpeg 轉成瀏覽器相容 H.264 .mp4。"""
+    if local_path.suffix.lower() == ".mp4":
+        return local_path
+
+    out_mp4 = dest_dir / f"{local_path.stem}.mp4"
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(local_path),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "fast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        "-an",
+        str(out_mp4),
+    ]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+        if proc.returncode != 0 or not out_mp4.is_file() or out_mp4.stat().st_size <= 0:
+            err_msg = stderr.decode("utf-8", errors="replace").strip()[:300]
+            logger.warning(f"⚠️ ffmpeg 轉檔縮時失敗 ({local_path.name}, rc={proc.returncode}): {err_msg}")
+            return None
+        logger.info(
+            f"🎞️ 已透過 ffmpeg 將 {local_path.name} 轉為瀏覽器相容 H.264 MP4 "
+            f"({out_mp4.stat().st_size / 1024 / 1024:.2f} MB)"
+        )
+        return out_mp4
+    except FileNotFoundError:
+        logger.warning("⚠️ 系統未安裝 ffmpeg，無法將 Bambu .avi 縮時轉為 .mp4，略過縮時上傳。")
+        return None
+    except asyncio.TimeoutError:
+        logger.warning(f"⚠️ ffmpeg 轉檔縮時逾時 (120s): {local_path.name}")
+        return None
+    except Exception as exc:
+        logger.warning(f"⚠️ ffmpeg 轉檔縮時異常 ({local_path.name}): {exc}")
+        return None
 
 
 async def _wait_and_download_timelapse(
@@ -244,6 +311,13 @@ async def _wait_and_download_timelapse(
     started_ts = _parse_iso_ts(order.get("started_at")) or _parse_iso_ts(order.get("created_at"))
     finished_ts = _parse_iso_ts(order.get("finished_at")) or time.time()
 
+    raw_baseline = order.get("timelapse_baseline_files")
+    baseline_files: set[str] | None = (
+        {str(x).strip() for x in raw_baseline if str(x).strip()}
+        if isinstance(raw_baseline, list)
+        else None
+    )
+
     timeout_sec = max(0.0, float(settings.timelapse_wait_timeout_sec))
     poll_interval = max(0.01, float(settings.timelapse_poll_interval_sec))
     deadline = time.monotonic() + timeout_sec
@@ -262,6 +336,7 @@ async def _wait_and_download_timelapse(
             gcode_stem=gcode_stem,
             started_ts=started_ts,
             finished_ts=finished_ts,
+            baseline_files=baseline_files,
         )
         now_mono = time.monotonic()
         if match:
@@ -526,20 +601,22 @@ async def send_order_completed_email(order_id: str, *, force: bool = False) -> d
             if is_r2_upload_configured():
                 with tempfile.TemporaryDirectory(prefix="cloudprint_tl_") as tmp_dir_str:
                     tmp_dir = Path(tmp_dir_str)
-                    local_mp4, remote_path = await _wait_and_download_timelapse(driver, order, tmp_dir)
-                    if local_mp4 and local_mp4.is_file():
-                        try:
-                            timelapse_url, timelapse_key = await upload_timelapse_mp4(local_mp4, order_id)
-                            order_store.update(
-                                order_id,
-                                {
-                                    "timelapse_url": timelapse_url,
-                                    "timelapse_key": timelapse_key,
-                                },
-                            )
-                            order = order_store.get(order_id) or order
-                        except Exception as upload_err:
-                            logger.warning(f"⚠️ 訂單 {order_id} 縮時影片上傳 R2 失敗，將降級寄送純文字完工信: {upload_err}")
+                    local_video, remote_path = await _wait_and_download_timelapse(driver, order, tmp_dir)
+                    if local_video and local_video.is_file():
+                        local_mp4 = await _ensure_browser_mp4(local_video, tmp_dir)
+                        if local_mp4 and local_mp4.is_file():
+                            try:
+                                timelapse_url, timelapse_key = await upload_timelapse_mp4(local_mp4, order_id)
+                                order_store.update(
+                                    order_id,
+                                    {
+                                        "timelapse_url": timelapse_url,
+                                        "timelapse_key": timelapse_key,
+                                    },
+                                )
+                                order = order_store.get(order_id) or order
+                            except Exception as upload_err:
+                                logger.warning(f"⚠️ 訂單 {order_id} 縮時影片上傳 R2 失敗，將降級寄送純文字完工信: {upload_err}")
             else:
                 logger.info(
                     f"ℹ️ 訂單 {order_id} 尚未設定 R2 上傳憑證 (R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET_NAME)，略過縮時上傳。"
