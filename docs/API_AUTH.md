@@ -42,6 +42,8 @@
 | `POST` | `/api/v1/admin/orders/{order_id}/sync-payment` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員主動呼叫綠界 `QueryTradeInfo/V5` API 查詢最近嘗試單號並驗章補單，避免背景輪詢遭綠界限流 (HTTP 403) | 回傳 `401`（金額異常回 `409`） |
 | `POST` | `/api/v1/admin/orders/{order_id}/resend-email` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員強制補寄訂單確認信 (`order_confirmed`) 或列印完工縮時信 (`order_completed`) | 回傳 `401`（未設 `MAILER_URL` 回 `503`） |
 | `POST` | `/api/v1/admin/notifications/test` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員發送測試信驗證 `cloudprint-mailer` 連線與發信驅動設定 | 回傳 `401`（未設 `MAILER_URL` 回 `503`） |
+| `POST` | `/api/v1/admin/notifications/telegram/test`<br>`/detect-chat` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 發送 Telegram Bot 測試推播或透過 `getUpdates` 自動偵測最近私訊之 `chat_id`（Bot Token 唯寫遮罩儲存） | 回傳 `401` / `400` |
+| `GET` | `/api/v1/admin/stats/slices` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 查詢全站切片使用統計（今日／7 日／30 日／累計、不重複訪客估算、快取命中率與成單轉換率） | 回傳 `401` |
 | `POST` | `/api/v1/admin/orders/{order_id}/cancel` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 管理員取消尚未開印之訂單並清理無其他佇列引用的 G-code（併同步 D1） | 回傳 `401`（若正在列印回 `409`） |
 | `DELETE` | `/api/v1/admin/orders/{order_id}` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 永久刪除測試或已終止訂單紀錄（併清理 `data/fulfillment/{id}.3mf` 與同步 D1） | 回傳 `401`（若正在列印回 `409`） |
 | `GET/POST` | `/api/v1/admin/printers` | [`admin.py`](../cloudprint-backend/app/api/v1/admin.py) | 查詢全群組已註冊列印機（遮罩憑證＋能力＋即時狀態）或新增列印機至 `runtime_config.json`（含 SSRF 檢查） | 回傳 `401`（無效 URL 回 `400`） |
@@ -114,7 +116,7 @@
 | 方法 | 路徑 | 所在檔案 | 說明與防護機制 |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 供 Docker healthcheck 使用，僅回傳非機密狀態（`provider`、`provider_configured`、`api_key_configured`） |
-| `POST` | `/send/order-confirmed` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 需帶 `Authorization: Bearer <MAILER_API_KEY>`（未設回 `503`、未帶回 `401`、帶錯回 `403`）；驗證信箱防 Header Injection 並對 HTML 樣板全面 `html.escape` |
+| `POST` | `/send/order-confirmed` · `/send/admin-new-order` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 需帶 `Authorization: Bearer <MAILER_API_KEY>`（未設回 `503`、未帶回 `401`、帶錯回 `403`）；驗證信箱防 Header Injection 並對 HTML 樣板全面 `html.escape` |
 | `POST` | `/send/order-completed` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 同上；純 JSON 請求（`OrderEmailPayload`，可附由主後端上傳 R2 後產生之 `timelapse_url` 高畫質連結） |
 | `POST` | `/send/test` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) | 同上；供管理後台發送連線測試信 |
 | `GET` | `/internal/logs` · `/internal/logs/stream` | [`mailer/main.py`](../cloudprint-backend/mailer/main.py) & [`orca/main.py`](../cloudprint-backend/orca/main.py) | 各自驗證 `MAILER_API_KEY` / `ORCA_API_KEY`，供主後端跨容器／跨主機即時匯流脫敏日誌至 `/admin` |
@@ -129,6 +131,7 @@
 | `POST` | `/api/v1/internal/partner/checkout` | [`partner.py`](../cloudprint-backend/app/api/v1/partner.py) | `multipart/form-data`（`payload` + 選填 `gcode_file` / `source_3mf`）；驗證 `tracking_url` 網域須吻合 `allowed_origin` 防開放重導向、以 `(source_app, external_order_id)` 保證冪等並自動解析 `printer_id` |
 | `POST` | `/api/v1/internal/partner/orders/{identifier}/repay` | [`partner.py`](../cloudprint-backend/app/api/v1/partner.py) | 針對待付款／付款失敗的 Partner 訂單重新產生新 `MerchantTradeNo` 付款表單（已付款回 `409`） |
 | `GET` | `/api/v1/internal/partner/orders/{identifier}` | [`partner.py`](../cloudprint-backend/app/api/v1/partner.py) | 查詢單一權威訂單最新狀態、`printer_id`、`printer_driver` 與是否附帶 `.3mf` |
+| `POST` | `/api/v1/internal/slice-stats/record` | [`slice.py`](../cloudprint-backend/app/api/v1/slice.py) | 僅供 Cloudflare Worker 背景上報邊緣切片／快取命中統計（驗證 `Authorization: Bearer <ORCA_API_KEY>`，公網已被 Worker `404` 阻擋） |
 
 ---
 

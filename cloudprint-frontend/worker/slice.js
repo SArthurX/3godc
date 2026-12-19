@@ -4,6 +4,38 @@ import { handleBackendProxy } from './proxy.js'
 
 const MAX_EDGE_SLICE_BYTES = 25 * 1024 * 1024
 
+function scheduleRecordSliceStat(request, env, ctx, payload) {
+  if (!env.TUNNEL_BACKEND_URL || !env.ORCA_API_KEY) {
+    return
+  }
+  const clientIp =
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    ''
+  runBackground(ctx, async () => {
+    try {
+      const targetUrl = new URL('/api/v1/internal/slice-stats/record', env.TUNNEL_BACKEND_URL)
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.ORCA_API_KEY}`,
+      }
+      if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
+        headers['CF-Access-Client-Id'] = env.CF_ACCESS_CLIENT_ID
+        headers['CF-Access-Client-Secret'] = env.CF_ACCESS_CLIENT_SECRET
+      }
+      await fetch(targetUrl.toString(), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          ...payload,
+          client_ip: clientIp || null,
+        }),
+        signal: AbortSignal.timeout(4000),
+      })
+    } catch (_) {}
+  })
+}
+
 function scheduleSaveSourceModelsToR2(env, ctx, parsedItems) {
   if (!env.R2_STORAGE || !Array.isArray(parsedItems) || parsedItems.length === 0) {
     return
@@ -337,6 +369,16 @@ export async function handleSliceEstimate(request, env, ctx) {
           const livePrice = computeDynamicPricing(row.model_weight_g, row.estimated_print_time_sec, runtimeCtx.pricing, env)
           console.log(`⚡ [D1 Cache Hit] ${jobId} (重: ${row.model_weight_g}g, 時: ${row.estimated_print_time_sec}s)`)
           scheduleSaveSourceModelsToR2(env, ctx, parsedItems)
+          scheduleRecordSliceStat(request, env, ctx, {
+            source: 'edge_d1_cache',
+            status: 'ok',
+            filename: row.stl_filename || filename,
+            weight_g: Number(row.model_weight_g || 0),
+            print_time_sec: Number(row.estimated_print_time_sec || 0),
+            total_price: livePrice.totalPrice,
+            printer_id: resolvedPrinterId || '',
+            job_id: row.job_id || jobId || '',
+          })
           return jsonResponse(
             buildSliceEstimatePayload({
               weightG: row.model_weight_g,
@@ -378,6 +420,16 @@ export async function handleSliceEstimate(request, env, ctx) {
 
         console.log(`⚡ [R2 Edge Cache Hit] ${jobId} (重: ${weightG}g, 時: ${timeSec}s)`)
         scheduleSaveSourceModelsToR2(env, ctx, parsedItems)
+        scheduleRecordSliceStat(request, env, ctx, {
+          source: 'edge_r2_cache',
+          status: 'ok',
+          filename,
+          weight_g: weightG,
+          print_time_sec: timeSec,
+          total_price: livePrice.totalPrice,
+          printer_id: resolvedPrinterId || '',
+          job_id: jobId || '',
+        })
         return jsonResponse(
           buildSliceEstimatePayload({
             weightG,
@@ -448,6 +500,12 @@ export async function handleSliceEstimate(request, env, ctx) {
         try {
           errBody = await sliceResp.json()
         } catch (_) {}
+        scheduleRecordSliceStat(request, env, ctx, {
+          source: 'edge_orca',
+          status: 'error',
+          filename,
+          printer_id: resolvedPrinterId || '',
+        })
         return jsonResponse(errBody, sliceResp.status)
       }
       return handleBackendProxy(buildFallbackRequest(request, formData), new URL(request.url), env, ctx)
@@ -548,6 +606,17 @@ export async function handleSliceEstimate(request, env, ctx) {
         }
       })
     }
+
+    scheduleRecordSliceStat(request, env, ctx, {
+      source: 'edge_orca',
+      status: 'ok',
+      filename,
+      weight_g: weightG,
+      print_time_sec: totalPrice >= 0 ? timeSec : 0,
+      total_price: totalPrice,
+      printer_id: resolvedPrinterId || '',
+      job_id: jobId || '',
+    })
 
     return jsonResponse(
       buildSliceEstimatePayload({

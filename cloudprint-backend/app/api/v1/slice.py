@@ -14,7 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile, File, Request, status
+from fastapi import APIRouter, Depends, Form, Header, HTTPException, UploadFile, File, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 import tempfile
@@ -26,6 +26,7 @@ from app.services.core.r2_storage import is_r2_upload_configured, upload_source_
 from app.services.core.runtime_config import runtime_config
 from app.services.printer.registry import printer_registry
 from app.services.printer.selector import find_material_entry, select_candidate_for_material
+from app.services.slicing.stats import slice_stats
 from app.services.slicing.stl_utils import StlParseError, scale_stl, stl_dimensions
 from app.services.slicing.threemf_utils import ThreeMFParseError, extract_stl_from_3mf
 from app.services.slicing.profiles import normalize_color_hex
@@ -586,6 +587,23 @@ async def slice_estimate(
     resolved_filament_color = normalize_color_hex(
         profile.get_slot(effective_filament_slot).get("filament_color") or profile.filament_color
     )
+    client_ip = (
+        request.headers.get("cf-connecting-ip")
+        or (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        or (request.client.host if request.client else "unknown")
+    )
+    slice_stats.record(
+        source="backend",
+        status="ok",
+        client_ip=client_ip,
+        filename=display_filename,
+        weight_g=round(result.weight_g, 2),
+        print_time_sec=result.print_time_sec,
+        total_price=total_price,
+        material=str(profile.get_slot(effective_filament_slot).get("filament_type") or profile.filament_type or ""),
+        printer_id=resolved_printer_id or "",
+        job_id=job_id,
+    )
 
     return SliceEstimateResponse(
         model_weight_g=round(result.weight_g, 2),
@@ -655,3 +673,61 @@ async def list_slicer_profiles(
         "active_profile_id": active_id,
         "profiles": [p.to_dict(active_id=active_id) for p in profiles],
     }
+
+
+class InternalSliceStatRecordRequest(BaseModel):
+    source: str = Field(default="edge_orca", max_length=32)
+    status: str = Field(default="ok", max_length=16)
+    client_ip: str | None = Field(default=None, max_length=64)
+    visitor_hash: str | None = Field(default=None, max_length=16)
+    filename: str = Field(default="", max_length=120)
+    weight_g: float | None = Field(default=None, ge=0)
+    print_time_sec: int | None = Field(default=None, ge=0)
+    total_price: int | None = Field(default=None, ge=0)
+    material: str = Field(default="", max_length=64)
+    printer_id: str = Field(default="", max_length=32)
+    job_id: str = Field(default="", max_length=16)
+
+
+def _verify_internal_slice_stats_auth(authorization: str | None) -> bool:
+    if not authorization:
+        return False
+    parts = authorization.strip().split()
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    token_bytes = parts[1].encode("utf-8")
+    for candidate in (settings.orca_api_key, settings.admin_token):
+        clean = (candidate or "").strip()
+        if clean and secrets.compare_digest(token_bytes, clean.encode("utf-8")):
+            return True
+    return False
+
+
+@router.post(
+    "/internal/slice-stats/record",
+    summary="內部端點：接收 Cloudflare Worker 邊緣切片統計回報",
+    include_in_schema=False,
+)
+async def record_internal_slice_stat(
+    req: InternalSliceStatRecordRequest,
+    authorization: str | None = Header(default=None),
+):
+    if not (settings.orca_api_key or settings.admin_token):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Internal stats key not configured")
+    if not _verify_internal_slice_stats_auth(authorization):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+    slice_stats.record(
+        source=req.source,
+        status=req.status,
+        client_ip=req.client_ip,
+        visitor_hash=req.visitor_hash,
+        filename=req.filename,
+        weight_g=req.weight_g,
+        print_time_sec=req.print_time_sec,
+        total_price=req.total_price,
+        material=req.material,
+        printer_id=req.printer_id,
+        job_id=req.job_id,
+    )
+    return {"success": True}

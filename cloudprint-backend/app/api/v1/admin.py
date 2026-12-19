@@ -49,6 +49,10 @@ from app.services.notifications.mailer import (
     send_payment_info_email,
     send_test_email,
 )
+from app.services.notifications.telegram import (
+    detect_telegram_chat_id,
+    send_telegram_test_message,
+)
 from app.services.printer.base import PrinterConfig, SENSITIVE_DRIVER_OPTION_KEYS
 from app.services.printer.camera_auth import CAMERA_TICKET_TTL_SEC, issue_camera_ticket
 from app.services.printer.drivers import build_printer_driver
@@ -76,6 +80,7 @@ from app.services.slicing.profiles import (
     profile_manager,
     resolve_order_filament_meta,
 )
+from app.services.slicing.stats import slice_stats
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +211,15 @@ class AdminTestEmailRequest(BaseModel):
     to_email: str = Field(..., min_length=3, max_length=254, description="接收測試信的電子郵件地址")
 
 
+class AdminTelegramTestRequest(BaseModel):
+    bot_token: str | None = Field(default=None, max_length=256, description="選填草稿 Bot Token（留空使用已儲存設定）")
+    chat_id: str | None = Field(default=None, max_length=64, description="選填草稿 Chat ID（留空使用已儲存設定）")
+
+
+class AdminTelegramDetectRequest(BaseModel):
+    bot_token: str | None = Field(default=None, max_length=256, description="選填草稿 Bot Token（留空使用已儲存設定）")
+
+
 class AdminMarkStatusRequest(BaseModel):
     status: str = Field(..., pattern=r"^(printing|completed)$", description="目標狀態：printing 或 completed")
     send_completion_email: bool = Field(default=True, description="標記為 completed 時是否自動寄送完工通知信")
@@ -252,12 +266,21 @@ class OperationsConfigPatch(BaseModel):
     slice_timeout_sec: int = Field(ge=15, le=600)
 
 
+class NotificationsConfigPatch(BaseModel):
+    telegram_enabled: bool = True
+    telegram_bot_token: str | None = Field(default=None, max_length=256)
+    clear_telegram_bot_token: bool = False
+    telegram_chat_id: str | None = Field(default=None, max_length=64)
+    admin_order_email_enabled: bool = True
+
+
 class AdminConfigUpdateRequest(BaseModel):
     pricing: PricingConfigPatch | None = None
     commerce: CommerceConfigPatch | None = None
     coupons: list[CouponItemPayload] | None = None
     site: SiteConfigPatch | None = None
     operations: OperationsConfigPatch | None = None
+    notifications: NotificationsConfigPatch | None = None
 
 
 async def _build_fleet_status_list(all_orders: list[dict]) -> list[dict]:
@@ -478,6 +501,35 @@ async def admin_send_test_email(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
     logger.info(f"📧 管理員 ({identity}) 觸發 Email 微服務測試信成功 (provider={res.get('provider')})")
     return {"success": True, **res}
+
+
+@router.post("/notifications/telegram/test", summary="管理員發送 Telegram Bot 測試推播")
+async def admin_send_telegram_test(
+    req: AdminTelegramTestRequest | None = None,
+    identity: str = Depends(require_admin),
+):
+    draft_token = (req.bot_token or "").strip() if req and req.bot_token else None
+    draft_chat = (req.chat_id or "").strip() if req and req.chat_id else None
+    try:
+        res = await send_telegram_test_message(bot_token=draft_token, chat_id=draft_chat)
+    except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    logger.info(f"🔔 管理員 ({identity}) 觸發 Telegram Bot 測試推播成功")
+    return res
+
+
+@router.post("/notifications/telegram/detect-chat", summary="管理員自動偵測 Telegram Bot 最近對話的 Chat ID")
+async def admin_detect_telegram_chat(
+    req: AdminTelegramDetectRequest | None = None,
+    identity: str = Depends(require_admin),
+):
+    draft_token = (req.bot_token or "").strip() if req and req.bot_token else None
+    try:
+        res = await detect_telegram_chat_id(bot_token=draft_token)
+    except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    logger.info(f"🔍 管理員 ({identity}) 偵測到 Telegram Chat ID: {res.get('chat_id')}")
+    return res
 
 
 @router.post("/orders/{order_id}/sync-payment", summary="向金流商主動查詢付款狀態並補單")
@@ -1750,6 +1802,7 @@ def _build_admin_config_response(identity: str) -> dict:
         ],
         "site": all_cfg["site"],
         "operations": all_cfg["operations"],
+        "notifications": all_cfg["notifications"],
         "printers": all_cfg.get("printers") or [],
         "updated_at": all_cfg["updated_at"],
         "slicer": {
@@ -1783,6 +1836,43 @@ def _build_admin_config_response(identity: str) -> dict:
 @router.get("/config", summary="管理員檢視完整系統與營運設定")
 async def admin_get_config(identity: str = Depends(require_admin)):
     return _build_admin_config_response(identity)
+
+
+@router.get("/stats/slices", summary="管理員查詢全站切片使用統計與轉換率")
+async def admin_get_slice_stats(
+    days: int = Query(default=14, ge=7, le=60),
+    identity: str = Depends(require_admin),
+):
+    all_orders = order_store.list_all(limit=None)
+    paid_statuses = {"queued", "printing", "completed", "shipped"}
+    paid_orders = [o for o in all_orders if str(o.get("status") or "") in paid_statuses]
+
+    from datetime import timedelta as _td
+    tw_today = (datetime.now(timezone.utc) + _td(hours=8)).strftime("%Y-%m-%d")
+    today_paid = 0
+    for o in paid_orders:
+        raw_ts = str(o.get("paid_at") or o.get("created_at") or "").strip()
+        if not raw_ts:
+            continue
+        try:
+            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if (dt + _td(hours=8)).strftime("%Y-%m-%d") == tw_today:
+                today_paid += 1
+        except ValueError:
+            continue
+
+    summary = slice_stats.get_summary(
+        paid_order_count=len(paid_orders),
+        today_paid_orders=today_paid,
+        days=days,
+    )
+    return {
+        "success": True,
+        "identity": identity,
+        **summary,
+    }
 
 
 @router.put("/config", summary="管理員更新計價公式、金流開關、優惠碼與網站設定")
