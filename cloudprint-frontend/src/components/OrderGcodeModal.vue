@@ -1,6 +1,9 @@
 <script setup>
 import { ref, watch, onMounted, onUnmounted } from 'vue'
 import GcodePreview from './GcodePreview.vue'
+import { useI18n } from '../composables/useI18n.js'
+
+const { t } = useI18n()
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -69,11 +72,11 @@ onUnmounted(() => {
           <div class="px-5 py-3.5 border-b border-clay/70 bg-cream/90 flex flex-wrap items-center justify-between gap-3">
             <div class="min-w-0">
               <span class="text-[10px] tracking-[0.2em] uppercase text-terracotta block">
-                3D SLICED TOOLPATH PREVIEW
+                {{ t('order.gcodeModalEyebrow') }}
               </span>
               <div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                 <h3 class="font-heading text-base sm:text-lg text-charcoal font-medium truncate">
-                  {{ title || `切片預覽 (${jobId})` }}
+                  {{ title || t('order.gcodeModalDefaultTitle', { jobId }) }}
                 </h3>
                 <span v-if="subtitle" class="text-xs text-warm-gray truncate">
                   {{ subtitle }}
@@ -87,14 +90,14 @@ onUnmounted(() => {
                 @click="gcodePreviewRef?.resetCamera()"
                 class="px-3 py-1.5 rounded border border-clay bg-linen hover:border-terracotta text-xs text-charcoal cursor-pointer transition-colors"
               >
-                重置視角
+                {{ t('order.gcodeResetView') }}
               </button>
               <button
                 type="button"
                 @click="closeModal"
                 class="px-3 py-1.5 rounded bg-charcoal text-cream hover:bg-black text-xs cursor-pointer transition-colors"
               >
-                關閉 ✕
+                {{ t('order.gcodeClose') }}
               </button>
             </div>
           </div>
@@ -112,7 +115,7 @@ onUnmounted(() => {
               />
             </div>
             <div class="mt-2.5 px-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-warm-gray">
-              <span>左鍵拖曳旋轉 · 右鍵平移 · 滾輪縮放 · 拖曳右側層數桿或按播放查看逐層列印過程</span>
+              <span>{{ t('order.gcodeControlsHint') }}</span>
               <span class="font-mono text-[10px] text-light-gray">{{ jobId }}.gcode</span>
             </div>
           </div>

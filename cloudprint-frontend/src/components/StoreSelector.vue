@@ -1,5 +1,8 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { useI18n } from '../composables/useI18n.js'
+
+const { t, isEnglish } = useI18n()
 
 const props = defineProps({
   modelValue: {
@@ -60,7 +63,7 @@ function getStoreAddress(id) {
     return currentStore.value.storeAddress || currentStore.value.address
   }
   const store = MOCK_STORES.find((s) => s.storeId === id)
-  return store ? store.address : '全門市均享安全取件與溫層保管'
+  return store ? store.address : t('store.defaultAddressNote')
 }
 
 const isMapLoading = ref(false)
@@ -255,10 +258,10 @@ onUnmounted(() => {
             d="M13.5 21v-7.5a.75.75 0 0 1 .75-.75h3a.75.75 0 0 1 .75.75V21m-4.5 0H2.25A2.25 2.25 0 0 1 0 18.75V10.5M18 21h3.75A2.25 2.25 0 0 0 24 18.75V10.5M3 10.5 12 3l9 7.5M3 10.5v8.25m18-8.25v8.25"
           />
         </svg>
-        <span class="font-normal text-charcoal">選擇取貨門市</span>
+        <span class="font-normal text-charcoal">{{ t('store.selectStore') }}</span>
       </span>
       <span class="text-xs text-warm-gray group-hover:text-terracotta tracking-wider flex items-center gap-1 transition-colors duration-300">
-        <span>選擇 7-11</span>
+        <span>{{ t('store.choose711') }}</span>
         <span class="transition-transform duration-300 group-hover:translate-x-0.5">→</span>
       </span>
     </button>
@@ -282,7 +285,7 @@ onUnmounted(() => {
               {{ currentStore.storeName }}
             </span>
             <span class="text-[11px] tracking-wider uppercase text-warm-gray bg-oatmeal px-2 py-0.5 rounded border border-clay/60">
-              店號 {{ currentStore.storeId }}
+              {{ t('store.storeIdBadge', { id: currentStore.storeId }) }}
             </span>
           </div>
           <p class="text-xs text-warm-gray mt-1 truncate">
@@ -297,9 +300,13 @@ onUnmounted(() => {
         @click="openModal"
         class="text-xs text-warm-gray hover:text-terracotta underline underline-offset-4 tracking-wider shrink-0 transition-colors py-1 px-1 cursor-pointer font-light"
       >
-        變更門市
+        {{ t('store.changeStore') }}
       </button>
     </div>
+
+    <p v-if="isEnglish" class="mt-1.5 text-[11px] text-warm-gray/85 font-light">
+      {{ t('store.mapLanguageNote') }}
+    </p>
 
     <!-- ── 7-11 門市選擇彈窗 (Modal Overlay) ────────────────── -->
     <Teleport to="body">
@@ -326,11 +333,11 @@ onUnmounted(() => {
               <div class="flex items-center gap-2">
                 <span class="w-2 h-2 rounded-full bg-terracotta shrink-0"></span>
                 <h3 id="modal-title" class="font-heading text-lg sm:text-2xl text-charcoal font-medium">
-                  選擇 7-ELEVEN 取貨門市
+                  {{ t('store.modalTitle') }}
                 </h3>
               </div>
               <p class="text-xs text-warm-gray tracking-wider mt-1.5 font-light">
-                （MVP 測試模式）
+                {{ t('store.modalDemoSubtitle') }}
               </p>
             </div>
 
@@ -338,7 +345,7 @@ onUnmounted(() => {
               type="button"
               @click="closeModal"
               class="w-8 h-8 rounded-full border border-clay/60 text-warm-gray hover:text-charcoal hover:border-charcoal flex items-center justify-center transition-colors duration-200 cursor-pointer shrink-0"
-              aria-label="關閉"
+              :aria-label="t('common.close')"
             >
               <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -385,14 +392,14 @@ onUnmounted(() => {
                     {{ store.address }}
                   </p>
                   <p class="text-[11px] text-light-gray mt-0.5 tracking-wide">
-                    門市代碼：{{ store.storeId }}
+                    {{ t('store.storeCodeLabel', { id: store.storeId }) }}
                   </p>
                 </div>
               </div>
 
               <!-- 標記已選中 -->
               <div v-if="tempSelectedId === store.storeId" class="shrink-0 text-terracotta">
-                <span class="text-xs tracking-wider font-light">已選擇</span>
+                <span class="text-xs tracking-wider font-light">{{ t('store.selectedTag') }}</span>
               </div>
             </div>
           </div>
@@ -404,7 +411,7 @@ onUnmounted(() => {
               @click="closeModal"
               class="w-full sm:w-auto border border-clay text-warm-gray hover:text-charcoal hover:bg-oatmeal rounded px-5 py-2.5 text-xs tracking-[0.1em] transition-colors duration-200 cursor-pointer"
             >
-              取消
+              {{ t('common.cancel') }}
             </button>
             <button
               type="button"
@@ -412,7 +419,7 @@ onUnmounted(() => {
               :disabled="!tempSelectedId"
               class="w-full sm:w-auto bg-terracotta text-cream hover:bg-copper rounded px-6 py-2.5 text-xs tracking-[0.1em] uppercase font-body font-normal transition-colors duration-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
             >
-              確認選擇
+              {{ t('store.confirmSelection') }}
             </button>
           </div>
         </div>

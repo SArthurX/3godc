@@ -1,6 +1,9 @@
 <script setup>
 import { ref, reactive, computed, watch } from 'vue'
 import { commerceConfig, contactInfo, pricingInfo } from '../composables/useSiteConfig.js'
+import { useI18n } from '../composables/useI18n.js'
+
+const { t } = useI18n()
 
 const DRAFT_STORAGE_KEY = 'cloudprint_checkout_draft'
 
@@ -64,21 +67,21 @@ const errors = computed(() => {
   const errs = {}
 
   if (!name.value.trim()) {
-    errs.name = '請填寫收件人真實姓名'
+    errs.name = t('checkout.errNameRequired')
   }
 
   const cleanPhone = phone.value.trim()
   if (!cleanPhone) {
-    errs.phone = '請填寫聯絡電話'
+    errs.phone = t('checkout.errPhoneRequired')
   } else if (!/^09\d{8}$/.test(cleanPhone)) {
-    errs.phone = '電話格式需為 09 開頭之 10 碼數字（例：0912345678）'
+    errs.phone = t('checkout.errPhoneFormat')
   }
 
   const cleanEmail = email.value.trim()
   if (!cleanEmail) {
-    errs.email = '請填寫電子郵件（接收訂單狀態與付款通知）'
+    errs.email = t('checkout.errEmailRequired')
   } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    errs.email = '請填寫正確格式的電子郵件'
+    errs.email = t('checkout.errEmailFormat')
   }
 
   return errs
@@ -98,18 +101,18 @@ const isEcpay = computed(
 )
 const ecpayMethodLabel = computed(() => {
   const m = String(commerceConfig.ecpayPaymentMethods || 'Credit').trim()
-  if (m === 'Credit_ATM') return '信用卡 / Apple Pay / ATM 轉帳'
-  if (m === 'Credit_ATM_CVS' || m === 'ALL') return '信用卡 / Apple Pay / ATM / 超商代碼'
-  if (m === 'ATM') return 'ATM 虛擬帳號轉帳'
-  if (m === 'CVS') return '超商代碼繳費'
-  return '綠界線上信用卡一次付清'
+  if (m === 'Credit_ATM') return t('checkout.ecpayMethodCreditAtm')
+  if (m === 'Credit_ATM_CVS' || m === 'ALL') return t('checkout.ecpayMethodAll')
+  if (m === 'ATM') return t('checkout.ecpayMethodAtm')
+  if (m === 'CVS') return t('checkout.ecpayMethodCvs')
+  return t('checkout.ecpayMethodCredit')
 })
 const ecpayCtaLabel = computed(() => {
   const m = String(commerceConfig.ecpayPaymentMethods || 'Credit').trim()
-  if (m === 'Credit') return '前往綠界信用卡付款'
-  return '前往綠界安全付款（刷卡 / 轉帳）'
+  if (m === 'Credit') return t('checkout.ecpayCtaCredit')
+  return t('checkout.ecpayCtaMulti')
 })
-const brandName = computed(() => contactInfo.brandName || 'CloudPrint 雲端列印工坊')
+const brandName = computed(() => contactInfo.brandName || t('checkout.defaultBrandName'))
 
 function handleSubmit() {
   touched.name = true
@@ -136,20 +139,18 @@ function handleSubmit() {
     <!-- ── 單一配送方式說明卡 (7-11 店到店) ──────────────── -->
     <div class="p-3.5 rounded border border-clay/80 bg-cream/80 flex items-center justify-between gap-3">
       <div>
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-medium text-charcoal">7-11 店到店取貨</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-medium text-charcoal">{{ t('checkout.cvsPickupTitle') }}</span>
           <span class="text-[10px] px-1.5 py-0.5 rounded bg-terracotta/10 text-terracotta font-mono">
-            {{ isEcpay ? ecpayMethodLabel : '線上下單' }}
+            {{ isEcpay ? ecpayMethodLabel : t('checkout.onlineOrderBadge') }}
           </span>
         </div>
         <p class="text-[11px] text-warm-gray font-light mt-1 leading-relaxed">
-          {{ isEcpay
-            ? '付款完成後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市取貨（請攜帶證件領取）。'
-            : '送出訂單後自動進入列印佇列，成品將配送至您指定的 7-ELEVEN 門市取貨。' }}
+          {{ isEcpay ? t('checkout.cvsDescEcpay') : t('checkout.cvsDescDirect') }}
         </p>
       </div>
       <div class="text-right shrink-0">
-        <span class="text-[10px] uppercase tracking-wider text-stone block">運費</span>
+        <span class="text-[10px] uppercase tracking-wider text-stone block">{{ t('checkout.shippingShortLabel') }}</span>
         <span class="text-sm font-mono font-medium text-charcoal">NT$ {{ pricingInfo.cvsShippingFee }}</span>
       </div>
     </div>
@@ -159,13 +160,13 @@ function handleSubmit() {
       <!-- 收件人姓名 -->
       <div>
         <label for="recipient-name" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2">
-          收件人真實姓名 <span class="text-terracotta">*</span>
+          {{ t('checkout.fieldName') }} <span class="text-terracotta">*</span>
         </label>
         <input
           id="recipient-name"
           v-model="name"
           type="text"
-          placeholder="請填寫與證件相符之中文姓名（門市取貨核對用）"
+          :placeholder="t('checkout.fieldNamePlaceholder')"
           autocomplete="name"
           @blur="touched.name = true"
           class="w-full border rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta focus:ring-1 focus:ring-terracotta/20 transition-all text-sm font-light"
@@ -179,14 +180,14 @@ function handleSubmit() {
       <!-- 聯絡電話 -->
       <div>
         <label for="recipient-phone" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2">
-          聯絡電話 (09開頭) <span class="text-terracotta">*</span>
+          {{ t('checkout.fieldPhone') }} <span class="text-terracotta">*</span>
         </label>
         <input
           id="recipient-phone"
           v-model="phone"
           type="tel"
           maxlength="10"
-          placeholder="例：0912345678（到店簡訊通知）"
+          :placeholder="t('checkout.fieldPhonePlaceholder')"
           autocomplete="tel"
           @blur="touched.phone = true"
           class="w-full border rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta focus:ring-1 focus:ring-terracotta/20 transition-all text-sm font-light tracking-wide"
@@ -200,13 +201,13 @@ function handleSubmit() {
       <!-- 電子郵件 -->
       <div>
         <label for="recipient-email" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2">
-          Email <span class="text-terracotta">*</span>
+          {{ t('checkout.fieldEmail') }} <span class="text-terracotta">*</span>
         </label>
         <input
           id="recipient-email"
           v-model="email"
           type="email"
-          placeholder="例：atelier@cloudprint.tw"
+          :placeholder="t('checkout.fieldEmailPlaceholder')"
           autocomplete="email"
           @blur="touched.email = true"
           class="w-full border rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta focus:ring-1 focus:ring-terracotta/20 transition-all text-sm font-light"
@@ -220,7 +221,7 @@ function handleSubmit() {
       <!-- 7-11 門市選擇插槽 -->
       <div class="pt-1">
         <label class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2">
-          取貨門市 (7-ELEVEN) <span class="text-terracotta">*</span>
+          {{ t('checkout.fieldStore') }} <span class="text-terracotta">*</span>
         </label>
         <slot></slot>
         <p
@@ -228,21 +229,21 @@ function handleSubmit() {
           class="mt-2 text-xs text-warm-gray font-light flex items-center gap-1.5"
         >
           <span class="inline-block w-1.5 h-1.5 rounded-full bg-terracotta shrink-0"></span>
-          <span>請點選按鈕選擇 7-11 取件門市</span>
+          <span>{{ t('checkout.fieldStoreRequired') }}</span>
         </p>
       </div>
 
       <!-- 訂單備註 -->
       <div>
         <label for="combine-notes" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-1.5">
-          訂單備註（選填）
+          {{ t('checkout.fieldNotes') }}
         </label>
         <input
           id="combine-notes"
           v-model="combineNotes"
           type="text"
           maxlength="120"
-          placeholder="例：需與前單合併寄送／特殊包裝注意事項"
+          :placeholder="t('checkout.fieldNotesPlaceholder')"
           class="w-full border border-clay rounded px-4 py-2.5 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta text-xs font-light"
         />
       </div>
@@ -260,8 +261,8 @@ function handleSubmit() {
       >
         <span>
           {{ submitting
-            ? (isEcpay ? '正在跳轉至綠界付款…' : '正在建立訂單…')
-            : (isEcpay ? ecpayCtaLabel : '確認送出訂單') }}
+            ? (isEcpay ? t('checkout.btnSubmittingEcpay') : t('checkout.btnSubmittingDirect'))
+            : (isEcpay ? ecpayCtaLabel : t('checkout.btnSubmitDirect')) }}
         </span>
         <svg v-if="!submitting" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
           <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
@@ -269,13 +270,13 @@ function handleSubmit() {
       </button>
 
       <p class="text-center text-[11px] text-light-gray tracking-wide mt-3 font-light">
-        按下送出即代表您已閱讀並同意
+        {{ t('checkout.termsAgreePrefix') }}
         <button
           type="button"
           @click="showTermsModal = true"
           class="underline text-warm-gray hover:text-terracotta cursor-pointer transition-colors"
         >
-          {{ brandName }} 服務條款與退換貨須知
+          {{ t('checkout.termsLinkText', { brand: brandName }) }}
         </button>
       </p>
     </div>
@@ -289,46 +290,38 @@ function handleSubmit() {
       <div class="bg-linen border border-clay rounded-xl max-w-lg w-full max-h-[82vh] flex flex-col shadow-xl">
         <div class="px-5 py-4 border-b border-clay flex items-center justify-between">
           <h3 class="font-heading text-base text-charcoal font-medium">
-            {{ brandName }} 服務條款與退換貨須知
+            {{ t('checkout.termsLinkText', { brand: brandName }) }}
           </h3>
           <button
             type="button"
             @click="showTermsModal = false"
             class="text-xs text-warm-gray hover:text-charcoal cursor-pointer px-2 py-1"
           >
-            關閉 ✕
+            {{ t('checkout.termsClose') }}
           </button>
         </div>
 
         <div class="p-5 overflow-y-auto text-xs text-charcoal/90 leading-relaxed space-y-3.5 font-light">
           <div>
-            <h4 class="font-medium text-charcoal mb-1">1. 客製化製造與七天鑑賞期排除說明</h4>
-            <p>
-              本服務屬依消費者提供之 3D 模型檔案（STL / 3MF）所進行之客製化積層製造給付，依《通訊交易解除權合理例外情事適用準則》第 2 條第 2 款規定，經付款確認排程列印後，除商品本身瑕疵或運送損壞外，不適用七日無條件退貨解除權。
-            </p>
+            <h4 class="font-medium text-charcoal mb-1">{{ t('checkout.terms1Title') }}</h4>
+            <p>{{ t('checkout.terms1Body') }}</p>
           </div>
           <div>
-            <h4 class="font-medium text-charcoal mb-1">2. 線上付款與取消退款規定</h4>
-            <p>
-              信用卡交易委託綠界科技（ECPay）SSL 安全收銀台處理。於機台尚未正式開印前，若因模型檢核失敗或您主動來信取消訂單，我們將辦理免費重新報價或全額刷退；若已開始列印耗材成型，恕無法因個人因素取消退款。
-            </p>
+            <h4 class="font-medium text-charcoal mb-1">{{ t('checkout.terms2Title') }}</h4>
+            <p>{{ t('checkout.terms2Body') }}</p>
           </div>
           <div>
-            <h4 class="font-medium text-charcoal mb-1">3. 瑕疵補印與配送責任</h4>
-            <p>
-              出貨前均經過外觀與尺寸檢查。若您收件時發現列印嚴重斷層、缺件或運輸破損，請於取貨後 3 日內拍照並聯繫客服，經確認後將免費為您重新列印補寄或辦理退款。
-            </p>
+            <h4 class="font-medium text-charcoal mb-1">{{ t('checkout.terms3Title') }}</h4>
+            <p>{{ t('checkout.terms3Body') }}</p>
           </div>
           <div>
-            <h4 class="font-medium text-charcoal mb-1">4. 7-11 店到店取貨須知</h4>
-            <p>
-              請務必填寫與身分證件相符之真實姓名及 09 開頭手機門號，貨到門市後需攜帶證件取貨（不需於門市再付款）。逾期未領遭退回之再次寄送運費需由買方自行負擔。
-            </p>
+            <h4 class="font-medium text-charcoal mb-1">{{ t('checkout.terms4Title') }}</h4>
+            <p>{{ t('checkout.terms4Body') }}</p>
           </div>
           <div>
-            <h4 class="font-medium text-charcoal mb-1">5. 隱私權與模型保密</h4>
+            <h4 class="font-medium text-charcoal mb-1">{{ t('checkout.terms5Title') }}</h4>
             <p>
-              您上傳之 3D 模型與個人聯絡資訊僅供本次切片計價、列印排程及物流寄送使用，不會對外公開或轉作他用；客服信箱：{{ contactInfo.email || '請見網站聯絡方式' }}。
+              {{ t('checkout.terms5Body', { email: contactInfo.email || t('checkout.termsContactFallback') }) }}
             </p>
           </div>
         </div>
@@ -339,7 +332,7 @@ function handleSubmit() {
             @click="showTermsModal = false"
             class="px-4 py-1.5 rounded bg-terracotta text-cream hover:bg-copper text-xs cursor-pointer"
           >
-            我已閱讀並了解
+            {{ t('checkout.termsAckBtn') }}
           </button>
         </div>
       </div>

@@ -1,6 +1,9 @@
 <script setup>
 import { computed } from 'vue'
 import { pricingInfo } from '../composables/useSiteConfig.js'
+import { useI18n } from '../composables/useI18n.js'
+
+const { t } = useI18n()
 
 const props = defineProps({
   step: {
@@ -55,7 +58,7 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
             <path stroke-linecap="round" stroke-linejoin="round" d="M12 16.5V9.75m0 0 3 3m-3-3-3 3M6.75 19.5a4.5 4.5 0 0 1-1.41-8.775 5.25 5.25 0 0 1 10.233-2.33 3 3 0 0 1 3.758 3.848A3.752 3.752 0 0 1 18 19.5H6.75Z" />
           </svg>
         </div>
-        <p class="text-xs font-medium text-charcoal">拖放 .STL / .3MF 模型至此處</p>
+        <p class="text-xs font-medium text-charcoal">{{ t('guide.visualDropHint') }}</p>
         <div class="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
           <span class="inline-flex items-center gap-1 rounded-full border border-clay bg-linen/80 px-2.5 py-0.5 text-[10px] text-charcoal font-mono">
             ribbed_vase.stl
@@ -74,7 +77,7 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
           https://www.printables.com/model/ceramic-vase
         </span>
         <span class="rounded bg-terracotta px-2.5 py-1 text-[10px] font-medium text-cream shrink-0">
-          一鍵匯入
+          {{ t('guide.visualImportBtn') }}
         </span>
       </div>
     </div>
@@ -84,12 +87,12 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
       <!-- 頂部切換分頁與右上角擺放下拉 -->
       <div class="flex items-center justify-between gap-2 mb-2">
         <div class="flex items-center gap-3 text-[11px]">
-          <span class="border-b border-terracotta pb-0.5 font-medium text-charcoal">切片預覽</span>
-          <span class="pb-0.5 text-light-gray">模型預覽</span>
+          <span class="border-b border-terracotta pb-0.5 font-medium text-charcoal">{{ t('guide.visualTabSliced') }}</span>
+          <span class="pb-0.5 text-light-gray">{{ t('guide.visualTabModel') }}</span>
         </div>
         <div class="inline-flex items-center gap-1 rounded border border-clay bg-linen/80 px-2 py-0.5 text-[10px] text-charcoal">
-          <span class="text-warm-gray">擺放</span>
-          <span class="font-medium text-terracotta">面積最大 ▾</span>
+          <span class="text-warm-gray">{{ t('guide.visualOrientLabel') }}</span>
+          <span class="font-medium text-terracotta">{{ t('guide.visualOrientMaxArea') }}</span>
         </div>
       </div>
 
@@ -135,8 +138,8 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
             <span class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full border border-cream bg-terracotta"></span>
           </div>
           <div class="mt-1 flex justify-between text-[9px] text-light-gray">
-            <span>原始</span>
-            <span class="underline text-warm-gray">最大可印</span>
+            <span>{{ t('guide.visualScaleOrig') }}</span>
+            <span class="underline text-warm-gray">{{ t('guide.visualScaleMaxFit') }}</span>
           </div>
         </div>
       </div>
@@ -147,33 +150,33 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
       <div class="flex items-center justify-between border-b border-clay/60 pb-2 mb-2.5">
         <div>
           <p class="text-[10px] tracking-[0.16em] uppercase text-light-gray">SAMPLE ESTIMATE</p>
-          <p class="text-xs font-medium text-charcoal">自動切片試算範例（{{ sampleWeight }} g）</p>
+          <p class="text-xs font-medium text-charcoal">{{ t('guide.visualSampleTitle', { weight: sampleWeight }) }}</p>
         </div>
         <span class="rounded-full bg-sage/15 border border-sage/30 px-2 py-0.5 text-[10px] font-medium text-sage">
-          免問價 · 秒出價
+          {{ t('guide.visualInstantBadge') }}
         </span>
       </div>
 
       <dl class="space-y-1.5 text-[11px] mb-3">
         <div class="flex items-center justify-between">
-          <dt class="text-warm-gray">材料費（NT$ {{ pricingInfo.pricePerGram }}/g，起印 NT$ {{ pricingInfo.minPrintFee }}）</dt>
+          <dt class="text-warm-gray">{{ t('guide.visualMaterialRow', { perGram: pricingInfo.pricePerGram, minFee: pricingInfo.minPrintFee }) }}</dt>
           <dd class="font-mono font-medium text-charcoal">NT$ {{ sampleMaterialFee }}</dd>
         </div>
         <div class="flex items-center justify-between">
-          <dt class="text-warm-gray">7-11 超商取貨運費</dt>
+          <dt class="text-warm-gray">{{ t('guide.visualShippingRow') }}</dt>
           <dd class="font-mono font-medium" :class="sampleShippingFee === 0 ? 'text-sage' : 'text-charcoal'">
-            {{ sampleShippingFee === 0 ? '免運' : `NT$ ${sampleShippingFee}` }}
+            {{ sampleShippingFee === 0 ? t('common.freeShipping') : `NT$ ${sampleShippingFee}` }}
           </dd>
         </div>
       </dl>
 
       <div class="flex items-center justify-between rounded-lg bg-linen/80 border border-clay/60 px-3 py-2">
         <div>
-          <span class="text-[10px] text-warm-gray block">預估總金額</span>
+          <span class="text-[10px] text-warm-gray block">{{ t('guide.visualTotalLabel') }}</span>
           <span class="font-heading text-xl font-medium text-charcoal tabular-nums">NT$ {{ sampleTotal }}</span>
         </div>
         <span class="rounded-lg bg-charcoal px-3 py-1.5 text-[11px] font-medium text-cream">
-          前往結帳 →
+          {{ t('guide.visualCheckoutBtn') }}
         </span>
       </div>
     </div>
@@ -186,11 +189,11 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
             <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-sage opacity-75"></span>
             <span class="relative inline-flex h-2 w-2 rounded-full bg-sage"></span>
           </span>
-          <span>列印中 · 即時影像</span>
+          <span>{{ t('guide.visualPrintingLive') }}</span>
         </div>
         <div class="flex items-center gap-1.5 text-[10px] font-mono text-warm-gray">
-          <span class="rounded bg-linen px-1.5 py-0.5">噴嘴 210°C</span>
-          <span class="rounded bg-linen px-1.5 py-0.5">熱床 60°C</span>
+          <span class="rounded bg-linen px-1.5 py-0.5">{{ t('guide.visualNozzleTemp') }}</span>
+          <span class="rounded bg-linen px-1.5 py-0.5">{{ t('guide.visualBedTemp') }}</span>
         </div>
       </div>
 
@@ -219,9 +222,9 @@ const sampleTotal = computed(() => sampleMaterialFee.value + sampleShippingFee.v
         <div class="flex items-center justify-between text-[10px] text-warm-gray">
           <span class="inline-flex items-center gap-1">
             <span class="w-1.5 h-1.5 rounded-full bg-sage"></span>
-            7-11 店到店取貨
+            {{ t('guide.visualCvsPickup') }}
           </span>
-          <span class="text-terracotta font-medium">完成附縮時攝影 ✦</span>
+          <span class="text-terracotta font-medium">{{ t('guide.visualTimelapseIncluded') }}</span>
         </div>
       </div>
     </div>

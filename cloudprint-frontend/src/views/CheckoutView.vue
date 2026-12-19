@@ -12,6 +12,9 @@ import {
   slicerConfig,
 } from '../composables/useSiteConfig.js'
 import { rememberOrderToken, submitGatewayPostForm } from '../utils/paymentForm.js'
+import { useI18n } from '../composables/useI18n.js'
+
+const { t, locale, formatDuration, formatApiError } = useI18n()
 
 const router = useRouter()
 const route = useRoute()
@@ -23,7 +26,13 @@ const selectedStore = ref(null)
 const COUPON_DRAFT_KEY = 'cloudprint_checkout_coupon'
 const promoCodeInput = ref('')
 const appliedCoupon = ref(null) // { code, discount, description }
-const promoMessage = ref('')
+const promoMessage = computed(() => {
+  if (!appliedCoupon.value) return ''
+  const desc =
+    appliedCoupon.value.description ||
+    t('checkout.promoDiscountFallback', { amount: appliedCoupon.value.discount })
+  return t('checkout.promoAppliedBanner', { code: appliedCoupon.value.code, description: desc })
+})
 const promoError = ref('')
 const promoChecking = ref(false)
 
@@ -54,7 +63,7 @@ async function applyPromoCode(customCode = null) {
   promoError.value = ''
 
   if (!code) {
-    promoError.value = '請輸入優惠折扣碼'
+    promoError.value = t('checkout.promoEmptyError')
     return
   }
 
@@ -73,21 +82,20 @@ async function applyPromoCode(customCode = null) {
       appliedCoupon.value = {
         code: data.code,
         discount: Number(data.discount || 0),
-        description: data.description || `折抵 NT$ ${data.discount}`,
+        description: data.description || '',
       }
       promoCodeInput.value = data.code
-      promoMessage.value = `✦ 優惠碼 [${data.code}] 已成功套用：${appliedCoupon.value.description}`
       saveCouponDraft(appliedCoupon.value)
     } else {
       appliedCoupon.value = null
-      promoMessage.value = ''
       saveCouponDraft(null)
-      promoError.value = data.detail || '此優惠碼無效或已過期'
+      promoError.value = data.code
+        ? formatApiError(data.code, data.detail)
+        : (data.detail || t('checkout.promoInvalid'))
     }
   } catch (_) {
     appliedCoupon.value = null
-    promoMessage.value = ''
-    promoError.value = '驗證優惠碼失敗，請稍後再試'
+    promoError.value = t('checkout.promoVerifyFailed')
   } finally {
     promoChecking.value = false
   }
@@ -96,7 +104,6 @@ async function applyPromoCode(customCode = null) {
 function cancelPromoCode() {
   appliedCoupon.value = null
   promoCodeInput.value = ''
-  promoMessage.value = ''
   promoError.value = ''
   saveCouponDraft(null)
 }
@@ -220,19 +227,9 @@ function loadStoredPricing() {
   return null
 }
 
-function formatPrintDuration(seconds) {
-  if (seconds == null || !Number.isFinite(Number(seconds)) || Number(seconds) <= 0) return ''
-  const totalMin = Math.max(1, Math.round(Number(seconds) / 60))
-  const h = Math.floor(totalMin / 60)
-  const m = totalMin % 60
-  if (h > 0 && m > 0) return `約 ${h} 小時 ${m} 分鐘`
-  if (h > 0) return `約 ${h} 小時`
-  return `約 ${m} 分鐘`
-}
-
 function formatCurrency(val) {
   if (val === undefined || val === null || isNaN(val)) return '0'
-  return Number(val).toLocaleString('zh-TW')
+  return Number(val).toLocaleString(locale.value === 'en' ? 'en-US' : 'zh-TW')
 }
 
 function handleStoreSelected(store) {
@@ -252,12 +249,15 @@ async function handleFormSubmit(formData) {
   lastFormData.value = formData
 
   const weight = pricingData.value?.model_weight_g ? `${pricingData.value.model_weight_g} g` : '50 g'
-  const time = pricingData.value?.estimated_print_time_human || '約 2 小時'
+  const printTimeSec = pricingData.value?.estimated_print_time_sec ?? pricingData.value?.print_time_sec ?? null
+  const time =
+    formatDuration(printTimeSec, pricingData.value?.estimated_print_time_human) ||
+    t('checkout.defaultEstimatedTime')
   const filename = pricingData.value?.gcode_filename || pricingData.value?.stl_filename || pricingData.value?.filename || 'custom_model.stl'
 
   const gcodeFile = pricingData.value?.gcode_filename || (pricingData.value?.job_id ? `${pricingData.value.job_id}.gcode` : null)
   if (!gcodeFile) {
-    submitError.value = '找不到切片資訊，請先返回首頁重新上傳模型。'
+    submitError.value = t('checkout.missingSliceError')
     isSubmitting.value = false
     return
   }
@@ -298,7 +298,9 @@ async function handleFormSubmit(formData) {
 
     if (!resp.ok) {
       const errData = await resp.json().catch(() => ({}))
-      submitError.value = errData.detail || '建立訂單時發生問題，請稍後再試。'
+      submitError.value = errData.code
+        ? formatApiError(errData.code, errData.detail)
+        : (errData.detail || t('checkout.createOrderFailed'))
       isSubmitting.value = false
       return
     }
@@ -306,7 +308,7 @@ async function handleFormSubmit(formData) {
     printResult = await resp.json().catch(() => ({}))
   } catch (err) {
     console.warn('呼叫結帳 API 失敗:', err)
-    submitError.value = '無法連線到伺服器，請檢查網路狀態或稍後再試。'
+    submitError.value = t('errors.NETWORK_ERROR')
     isSubmitting.value = false
     return
   }
@@ -329,11 +331,11 @@ async function handleFormSubmit(formData) {
       pricingData.value?.layer_height ?? selectedPrinterMeta.value?.layerHeight ?? slicerConfig.layerHeight
     const infillVal =
       pricingData.value?.infill_density || selectedPrinterMeta.value?.infillDensity || slicerConfig.infillDensity
-    const layerHeightLabel = layerHeightVal ? `${layerHeightVal}mm 標準層高` : '—'
-    const infillLabel = infillVal ? `${infillVal} 幾何填充` : '—'
+    const layerHeightLabel = layerHeightVal ? t('checkout.layerHeightValue', { val: layerHeightVal }) : '—'
+    const infillLabel = infillVal ? t('checkout.infillValue', { val: infillVal }) : '—'
     const bv = pricingData.value?.build_volume || selectedPrinterMeta.value?.buildVolume || slicerConfig.buildVolume
     const buildVolumeLabel = bv && bv.x && bv.y && bv.z ? ` (${bv.x}×${bv.y}×${bv.z}mm)` : ''
-    const printerModelLabel = `雲端自動派工${buildVolumeLabel}`
+    const printerModelLabel = `${t('checkout.defaultPrinterModel')}${buildVolumeLabel}`
 
     const resolvedSlot =
       pricingData.value?.ams_slot !== undefined && pricingData.value?.ams_slot !== null
@@ -342,6 +344,7 @@ async function handleFormSubmit(formData) {
           ? pricingData.value.filament_slot
           : null
     const resolvedColor = printResult?.filament_color || displayFilamentColor.value || ''
+    const nowIso = new Date().toISOString()
 
     const orderData = {
       orderId: finalOrderId,
@@ -351,11 +354,15 @@ async function handleFormSubmit(formData) {
       gcode_filename: gcodeFile,
       printer_id: printResult?.printer_id || pricingData.value?.printer_id || null,
       profile_id: pricingData.value?.profile_id || null,
+      payment_provider: isExternalPayment ? 'ecpay' : 'direct',
+      layer_height: layerHeightVal || null,
+      infill_density: infillVal || null,
       ...(resolvedSlot !== null ? { filament_slot: resolvedSlot, ams_slot: resolvedSlot } : {}),
       ...(resolvedColor ? { filament_color: resolvedColor } : {}),
       ...(materialLabel && materialLabel !== '—' ? { filament_display_name: materialLabel } : {}),
       ...(bv ? { build_volume: bv } : {}),
-      createdAt: new Date().toLocaleDateString('zh-TW', {
+      created_at: nowIso,
+      createdAt: new Date(nowIso).toLocaleDateString(locale.value === 'en' ? 'en-US' : 'zh-TW', {
         year: 'numeric',
         month: 'long',
         day: 'numeric',
@@ -377,12 +384,13 @@ async function handleFormSubmit(formData) {
         email: formData.email,
       },
       shipping: {
-        method: '7-ELEVEN 店到店門市取貨',
+        method: t('checkout.defaultShippingMethod'),
         shippingMethod: 'cvs',
         combineNotes: formData.combineNotes || null,
-        storeName: `${formData.storeName} (店號 ${formData.storeId})`,
-        storeAddress: formData.storeAddress || '指定 7-ELEVEN 門市',
-        estimatedDelivery: '3 - 5 個工作天配送到店',
+        storeId: formData.storeId,
+        storeName: formData.storeName,
+        storeAddress: formData.storeAddress || t('checkout.defaultStoreAddress'),
+        estimatedDelivery: t('checkout.defaultDeliveryEta'),
       },
       item: {
         filename,
@@ -390,7 +398,7 @@ async function handleFormSubmit(formData) {
         layerHeight: layerHeightLabel,
         infill: infillLabel,
         printerModel: printerModelLabel,
-        dimensions: '標準成型尺寸',
+        dimensions: t('checkout.defaultDimensions'),
         weight,
         estimatedTime: time,
       },
@@ -400,16 +408,18 @@ async function handleFormSubmit(formData) {
         discount: serverDiscount,
         coupon_code: printResult?.pricing?.coupon_code ?? (appliedCoupon.value ? appliedCoupon.value.code : null),
         total: serverTotal,
-        paymentMethod: isExternalPayment ? '綠界線上信用卡一次付清' : '排隊確認下單',
-        paymentStatus: isExternalPayment ? '待完成線上付款' : '已確認排入佇列',
+        paymentMethod: isExternalPayment ? t('checkout.ecpayMethodCredit') : t('order.paymentMethodDirect'),
+        paymentStatus: isExternalPayment ? t('order.paymentStatusPending') : t('order.paymentStatusQueued'),
         model_weight_g: pricingData.value?.model_weight_g,
         weight_g: printResult?.pricing?.weight_g ?? pricingData.value?.model_weight_g,
+        print_time_sec: printTimeSec,
         estimated_print_time_human: time,
         material_cost: serverMatCost,
         shipping_cost: serverShipCost,
         total_price: serverTotal,
       },
       model_weight_g: pricingData.value?.model_weight_g,
+      print_time_sec: printTimeSec,
       estimated_print_time_human: time,
       material_cost: serverMatCost,
       shipping_cost: serverShipCost,
@@ -444,7 +454,7 @@ async function handleFormSubmit(formData) {
     await router.push(trackingUrl)
   } catch (err) {
     console.error('處理訂單資料或跳轉時發生錯誤:', err)
-    submitError.value = '訂單已建立，但跳轉頁面時發生異常，請至「訂單查詢」確認最新狀態。'
+    submitError.value = t('checkout.redirectError')
     isSubmitting.value = false
   }
 }
@@ -466,7 +476,6 @@ onMounted(() => {
     if (savedCoupon) {
       appliedCoupon.value = savedCoupon
       promoCodeInput.value = savedCoupon.code
-      promoMessage.value = `✦ 優惠碼 [${savedCoupon.code}] 已成功套用：${savedCoupon.description || `折抵 NT$ ${savedCoupon.discount}`}`
       applyPromoCode(savedCoupon.code)
     }
   }
@@ -478,7 +487,7 @@ onMounted(() => {
     <!-- 載入中過渡 -->
     <div v-if="!pricingData" class="max-w-5xl mx-auto px-4 sm:px-6 py-16 sm:py-20 text-center font-body text-warm-gray animate-fade-in">
       <div class="w-8 h-8 mx-auto mb-4 border-2 border-clay border-t-terracotta rounded-full animate-spin"></div>
-      <p class="text-xs tracking-[0.2em] uppercase font-light">正在載入訂單摘要...</p>
+      <p class="text-xs tracking-[0.2em] uppercase font-light">{{ t('checkout.loadingSummary') }}</p>
     </div>
 
     <!-- 結帳主要內容 -->
@@ -490,11 +499,11 @@ onMounted(() => {
           class="inline-flex items-center gap-2 text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 group"
         >
           <span class="transition-transform duration-300 group-hover:-translate-x-1 font-body">←</span>
-          <span class="tracking-wide">返回修改</span>
+          <span class="tracking-wide">{{ t('checkout.backToEdit') }}</span>
         </router-link>
 
         <span class="text-xs text-warm-gray font-light">
-          工藝級 3D 代印結帳
+          {{ t('checkout.topTag') }}
         </span>
       </div>
 
@@ -504,7 +513,7 @@ onMounted(() => {
         class="mb-6 p-3.5 rounded-lg bg-amber-500/10 border border-amber-600/30 text-xs text-amber-900 flex items-center gap-2.5"
       >
         <span class="w-2 h-2 rounded-full bg-amber-600 shrink-0"></span>
-        <span>目前為 <strong>綠界測試環境 (Stage)</strong> 模式，僅供模擬測試，不會產生真實信用卡扣款。</span>
+        <span>{{ t('checkout.ecpayTestPrefix') }}<strong>{{ t('checkout.ecpayTestBadge') }}</strong>{{ t('checkout.ecpayTestSuffix') }}</span>
       </div>
 
       <!-- 優惠碼套用提示橫幅 -->
@@ -521,7 +530,7 @@ onMounted(() => {
           @click="cancelPromoCode"
           class="text-stone hover:text-charcoal underline underline-offset-2 cursor-pointer text-[11px] shrink-0"
         >
-          取消套用
+          {{ t('checkout.removePromo') }}
         </button>
       </div>
 
@@ -529,17 +538,17 @@ onMounted(() => {
       <div class="mb-10 pb-6 border-b border-clay/60 flex items-end justify-between gap-4">
         <div>
           <p class="text-xs tracking-[0.2em] uppercase text-warm-gray mb-1.5 font-light">
-            Step 02 / Finalize Order
+            {{ t('checkout.stepEyebrow') }}
           </p>
           <h1 class="font-heading text-3xl sm:text-4xl text-charcoal font-medium">
-            結帳確認
+            {{ t('checkout.title') }}
           </h1>
         </div>
 
         <div class="hidden sm:flex items-center gap-3 text-stone/80">
           <span class="w-8 h-px bg-clay"></span>
           <span class="text-[11px] tracking-[0.25em] uppercase text-warm-gray/70 font-light">
-            CloudPrint 雲端列印
+            {{ t('checkout.brandBadge') }}
           </span>
           <div class="w-1.5 h-1.5 rounded-full bg-terracotta/70"></div>
         </div>
@@ -553,10 +562,10 @@ onMounted(() => {
             <!-- 區塊標題 -->
             <div class="flex items-baseline justify-between mb-6 pb-3 border-b border-clay/60">
               <h2 class="font-heading text-2xl text-charcoal font-medium">
-                訂單摘要
+                {{ t('checkout.summaryTitle') }}
               </h2>
               <span class="text-[10px] tracking-[0.2em] uppercase text-warm-gray font-light">
-                Summary
+                {{ t('checkout.summaryEyebrow') }}
               </span>
             </div>
 
@@ -568,7 +577,7 @@ onMounted(() => {
                     class="w-3 h-3 rounded-full border border-charcoal/20 shrink-0"
                     :style="{ backgroundColor: displayFilamentColor || '#D9D2C7' }"
                   ></span>
-                  列印線材
+                  {{ t('checkout.filamentLabel') }}
                 </span>
                 <span class="font-medium text-charcoal text-right">
                   {{ displayMaterialLabel }}
@@ -580,7 +589,7 @@ onMounted(() => {
                   <svg class="w-3.5 h-3.5 text-stone shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v17.25m0 0c-1.472 0-2.882.265-4.185.75M12 20.25c1.472 0 2.882.265 4.185.75M18.75 4.97A48.416 48.416 0 0 0 12 4.5c-2.291 0-4.545.16-6.75.47m13.5 0c1.01.143 2.01.317 3 .52m-16.5-.52c-1.01.143-2.01.317-3 .52m16.5 0V8.25m-16.5 0V8.25" />
                   </svg>
-                  模型預估重量
+                  {{ t('checkout.estWeightLabel') }}
                 </span>
                 <span class="font-medium text-charcoal">
                   {{ pricingData.model_weight_g }} g
@@ -592,10 +601,10 @@ onMounted(() => {
                   <svg class="w-3.5 h-3.5 text-stone shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
                   </svg>
-                  預估列印工時
+                  {{ t('checkout.estTimeLabel') }}
                 </span>
                 <span class="font-medium text-charcoal">
-                  {{ pricingData.estimated_print_time_human || formatPrintDuration(pricingData.estimated_print_time_sec ?? pricingData.print_time_sec) || '—' }}
+                  {{ formatDuration(pricingData.estimated_print_time_sec ?? pricingData.print_time_sec, pricingData.estimated_print_time_human) || '—' }}
                 </span>
               </div>
             </div>
@@ -606,7 +615,7 @@ onMounted(() => {
             <!-- 費用明細 -->
             <div class="space-y-3 text-sm font-body">
               <div class="flex items-center justify-between text-warm-gray font-light">
-                <span class="tracking-wide">材料與工藝製作費</span>
+                <span class="tracking-wide">{{ t('checkout.materialCostLabel') }}</span>
                 <span class="text-charcoal font-normal">
                   NT$ {{ formatCurrency(materialCost) }}
                 </span>
@@ -614,8 +623,8 @@ onMounted(() => {
 
               <div class="flex items-center justify-between text-warm-gray font-light">
                 <span class="tracking-wide">
-                  7-11 店到店取貨運費
-                  <span v-if="freeShippingApplied" class="text-[11px] text-sage ml-1">(滿額免運)</span>
+                  {{ t('checkout.shippingFeeLabel') }}
+                  <span v-if="freeShippingApplied" class="text-[11px] text-sage ml-1">{{ t('checkout.freeShippingTag') }}</span>
                 </span>
                 <span class="text-charcoal font-normal">
                   NT$ {{ formatCurrency(shippingFee) }}
@@ -625,7 +634,7 @@ onMounted(() => {
               <!-- 優惠折扣行 -->
               <div v-if="discountAmount > 0" class="flex items-center justify-between text-sage font-light pt-1">
                 <span class="tracking-wide flex items-center gap-1">
-                  <span>✦ 優惠碼折抵{{ appliedCoupon?.code ? ` (${appliedCoupon.code})` : '' }}</span>
+                  <span>{{ t('checkout.promoDiscountLabel') }}{{ appliedCoupon?.code ? ` (${appliedCoupon.code})` : '' }}</span>
                 </span>
                 <span class="font-medium">
                   - NT$ {{ formatCurrency(discountAmount) }}
@@ -636,13 +645,13 @@ onMounted(() => {
             <!-- 優惠碼輸入區塊 -->
             <div class="mt-6 pt-5 border-t border-clay/60">
               <label class="block text-[11px] tracking-[0.15em] uppercase text-warm-gray mb-2">
-                優惠折扣碼 (Promo Code)
+                {{ t('checkout.promoCodeLabel') }}
               </label>
               <div class="flex flex-col sm:flex-row gap-2">
                 <input
                   v-model="promoCodeInput"
                   type="text"
-                  placeholder="輸入優惠碼"
+                  :placeholder="t('checkout.promoPlaceholder')"
                   @keydown.enter.prevent="applyPromoCode()"
                   class="min-w-0 flex-1 border border-clay rounded px-3 py-2 bg-cream text-charcoal text-xs font-mono uppercase focus:outline-none focus:border-terracotta"
                 />
@@ -652,7 +661,7 @@ onMounted(() => {
                   @click="applyPromoCode()"
                   class="px-3.5 py-2 rounded bg-stone/20 hover:bg-stone/30 disabled:opacity-50 text-charcoal text-xs font-medium cursor-pointer transition-colors shrink-0"
                 >
-                  {{ promoChecking ? '驗證中…' : '套用' }}
+                  {{ promoChecking ? t('checkout.promoChecking') : t('checkout.promoApply') }}
                 </button>
               </div>
               <p v-if="promoError" class="mt-1 text-[11px] text-rose">
@@ -667,10 +676,10 @@ onMounted(() => {
             <div class="flex flex-wrap items-baseline justify-between gap-2 pt-1">
               <div>
                 <span class="block text-xs tracking-[0.15em] uppercase text-warm-gray">
-                  應付總額
+                  {{ t('checkout.totalDueLabel') }}
                 </span>
                 <span class="text-[11px] text-light-gray font-light">
-                  含稅金與防震工藝紙盒包裝
+                  {{ t('checkout.totalNote') }}
                 </span>
               </div>
               <div class="text-right">
@@ -683,19 +692,19 @@ onMounted(() => {
                   v-if="minGatewayFloorApplied"
                   class="block text-[11px] text-warm-gray mt-1"
                 >
-                  依綠界金流最低交易金額規範，實付保底 NT$ 6
+                  {{ t('checkout.ecpayMinFloorNote') }}
                 </span>
                 <span
                   v-else-if="finalTotal === 0 && discountAmount > 0"
                   class="block text-[11px] text-sage mt-1"
                 >
-                  優惠碼已全額折抵，送出後直接進入列印佇列
+                  {{ t('checkout.fullDiscountNote') }}
                 </span>
               </div>
             </div>
 
             <div class="mt-8 pt-5 border-t border-clay/60 text-[11px] text-warm-gray leading-relaxed font-light">
-              <p>✦ 每一件作品印製完成，確認無誤後寄出。</p>
+              <p>{{ t('checkout.craftPromise') }}</p>
             </div>
           </div>
         </div>
@@ -707,14 +716,14 @@ onMounted(() => {
             <div class="flex flex-wrap items-baseline justify-between gap-2 mb-6 sm:mb-8 pb-3 border-b border-clay/60">
               <div>
                 <h2 class="font-heading text-2xl text-charcoal font-medium">
-                  寄送方式與收件資料
+                  {{ t('checkout.shippingSectionTitle') }}
                 </h2>
                 <p class="text-xs text-warm-gray font-light mt-1">
-                  統一採用 7-ELEVEN 店到店取貨寄送，請填寫與證件相符之取件人資訊
+                  {{ t('checkout.shippingSectionDesc') }}
                 </p>
               </div>
               <span class="text-[10px] tracking-[0.2em] uppercase text-warm-gray font-light">
-                Shipping
+                {{ t('checkout.shippingEyebrow') }}
               </span>
             </div>
 
@@ -726,8 +735,8 @@ onMounted(() => {
               <div class="w-4 h-4 border-2 border-terracotta border-t-transparent rounded-full animate-spin"></div>
               <p class="text-xs text-charcoal font-medium">
                 {{ commerceConfig.paymentProvider === 'ecpay' && finalTotal > 0
-                  ? '正在建立訂單並跳轉至綠界安全付款頁面…'
-                  : '正在建立訂單並加入列印佇列…' }}
+                  ? t('checkout.submittingEcpay')
+                  : t('checkout.submittingDirect') }}
               </p>
             </div>
 
@@ -742,7 +751,7 @@ onMounted(() => {
                 </svg>
                 <div class="text-xs text-charcoal leading-relaxed">
                   <p class="font-medium text-rose mb-0.5">
-                    {{ createdOrderUrl ? '訂單已建立，跳轉異常：' : '無法建立訂單：' }}
+                    {{ createdOrderUrl ? t('checkout.errorRedirectTitle') : t('checkout.errorCreateTitle') }}
                   </p>
                   <p>{{ submitError }}</p>
                 </div>
@@ -755,7 +764,7 @@ onMounted(() => {
                   :to="createdOrderUrl"
                   class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors cursor-pointer"
                 >
-                  前往訂單頁面（確認狀態／付款）
+                  {{ t('checkout.goToOrderBtn') }}
                 </router-link>
                 <button
                   v-else
@@ -763,7 +772,7 @@ onMounted(() => {
                   @click="handleFormSubmit(lastFormData)"
                   class="px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors cursor-pointer"
                 >
-                  重試送出訂單
+                  {{ t('checkout.retryOrderBtn') }}
                 </button>
               </div>
             </div>

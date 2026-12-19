@@ -1,6 +1,9 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { cameraConfig, slicerConfig, loadSiteConfig } from '../composables/useSiteConfig.js'
+import { useI18n } from '../composables/useI18n.js'
+
+const { t, isEnglish } = useI18n()
 
 const props = defineProps({
   streamUrl: {
@@ -44,7 +47,19 @@ const props = defineProps({
 // 狀態：'connecting' (連線中) | 'live' (即時串流正常) | 'offline' (鏡頭離線/無訊號)
 const streamStatus = ref('connecting')
 const streamEnded = ref(false)
-const statusMessage = ref('正在連線機台即時影像…')
+const statusMessageKey = ref('liveStream.msgConnecting')
+const statusMessageParams = ref(null)
+const statusMessageOverride = ref('')
+const statusMessage = computed(() =>
+  (!isEnglish.value && statusMessageOverride.value) ||
+  t(statusMessageKey.value, statusMessageParams.value || undefined)
+)
+
+function setStatusMsg(key, params = null, rawOverride = '') {
+  statusMessageKey.value = key
+  statusMessageParams.value = params
+  statusMessageOverride.value = rawOverride
+}
 const containerEl = ref(null)
 const imgEl = ref(null)
 const isFullscreen = ref(false)
@@ -64,7 +79,7 @@ const effectiveMirrorHorizontal = computed(() => {
   return cameraConfig.mirrorHorizontal
 })
 const effectiveMachineLabel = computed(
-  () => props.machineLabel || (props.adminMode ? slicerConfig.machineName : '') || '雲端 3D 列印機台'
+  () => props.machineLabel || (props.adminMode ? slicerConfig.machineName : '') || t('liveStream.defaultMachine')
 )
 const videoTransformClass = computed(() => [
   streamStatus.value === 'live' ? 'opacity-100' : 'opacity-0',
@@ -149,7 +164,7 @@ async function connectWebSocket() {
 
   if (!props.adminMode && !props.token) {
     streamStatus.value = 'offline'
-    statusMessage.value = '僅供列印中訂單持有者觀看即時畫面'
+    setStatusMsg('liveStream.msgOrderOwnerOnly')
     return
   }
 
@@ -173,16 +188,17 @@ async function connectWebSocket() {
       streamStatus.value = 'offline'
       const errBody = await ticketResp.json().catch(() => ({}))
       if (props.adminMode) {
-        statusMessage.value =
-          ticketResp.status === 401 || ticketResp.status === 403
-            ? '請先登入管理員驗證憑證再開啟即時監控'
-            : errBody.detail || `管理後台視訊授權失敗 (HTTP ${ticketResp.status})`
+        if (ticketResp.status === 401 || ticketResp.status === 403) {
+          setStatusMsg('liveStream.msgAdminAuthRequired')
+        } else {
+          setStatusMsg('liveStream.msgAdminAuthFailed', { status: ticketResp.status }, errBody.detail || '')
+        }
       } else {
         if (ticketResp.status === 403 && (props.status === 'completed' || props.status === 'shipped')) {
           streamEnded.value = true
-          statusMessage.value = '列印已完工，即時監控畫面關閉'
+          setStatusMsg('liveStream.msgEnded')
         } else {
-          statusMessage.value = ticketResp.status === 403 ? '訂單開印時將自動開啟即時監控畫面' : '攝影機連線失敗'
+          setStatusMsg(ticketResp.status === 403 ? 'liveStream.msgOpensWhenPrinting' : 'liveStream.msgConnectFailed')
         }
       }
       return
@@ -195,7 +211,7 @@ async function connectWebSocket() {
       typeof ticketData.camera_mirror_horizontal === 'boolean' ? ticketData.camera_mirror_horizontal : null
   } catch (_) {
     streamStatus.value = 'offline'
-    statusMessage.value = '無法連線至視訊服務，正在自動重連…'
+    setStatusMsg('liveStream.msgReconnecting')
     scheduleReconnect()
     return
   }
@@ -214,7 +230,7 @@ async function connectWebSocket() {
 
     ws.onopen = () => {
       streamStatus.value = 'connecting'
-      statusMessage.value = '已建立連線，等待視訊影格…'
+      setStatusMsg('liveStream.msgWaitingFrames')
     }
 
     ws.onmessage = (event) => {
@@ -242,15 +258,15 @@ async function connectWebSocket() {
             if (payload.ended === true) {
               streamEnded.value = true
               streamStatus.value = 'offline'
-              statusMessage.value = payload.message || '列印已完工，即時監控畫面關閉'
+              setStatusMsg('liveStream.msgEnded', null, payload.message || '')
               cleanupWebSocket()
             } else if (payload.connected === false) {
               streamStatus.value = 'offline'
-              statusMessage.value = payload.message || '攝影機未連線或關閉中'
+              setStatusMsg('liveStream.msgCameraOffline', null, payload.message || '')
             } else if (payload.connected === true) {
               streamEnded.value = false
               streamStatus.value = 'connecting'
-              statusMessage.value = '訊號接收中…'
+              setStatusMsg('liveStream.msgReceiving')
             }
           }
         } catch (_) {}
@@ -260,7 +276,7 @@ async function connectWebSocket() {
     ws.onerror = () => {
       if (streamStatus.value !== 'live') {
         streamStatus.value = 'offline'
-        statusMessage.value = '無法連線至視訊服務，正在自動重連…'
+        setStatusMsg('liveStream.msgReconnecting')
       }
     }
 
@@ -268,13 +284,13 @@ async function connectWebSocket() {
       if (isDestroyed || streamEnded.value) return
       if (streamStatus.value !== 'offline') {
         streamStatus.value = 'offline'
-        statusMessage.value = '視訊訊號中斷，正在自動重連…'
+        setStatusMsg('liveStream.msgDisconnected')
       }
       scheduleReconnect()
     }
   } catch (err) {
     streamStatus.value = 'offline'
-    statusMessage.value = '攝影機連線失敗'
+    setStatusMsg('liveStream.msgConnectFailed')
     scheduleReconnect()
   }
 }
@@ -436,7 +452,7 @@ onUnmounted(() => {
       class="absolute transition-opacity duration-300"
       :class="[isPseudoFullscreen && isLandscapeRotated ? '' : 'inset-0 w-full h-full', videoTransformClass]"
       :style="videoInlineStyle"
-      alt="列印機即時視訊影像"
+      :alt="t('liveStream.imgAlt')"
       draggable="false"
     />
 
@@ -449,19 +465,19 @@ onUnmounted(() => {
       <div class="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 rounded bg-charcoal/70 backdrop-blur-md text-[10px] sm:text-[11px] tracking-[0.08em] sm:tracking-[0.15em] text-cream font-body border border-white/10 min-w-0 max-w-full">
         <template v-if="streamStatus === 'live'">
           <span class="w-1.5 h-1.5 rounded-full bg-terracotta animate-pulse shrink-0"></span>
-          <span class="uppercase truncate">Live · Cam 01</span>
+          <span class="uppercase truncate">{{ t('liveStream.badgeLive') }}</span>
         </template>
         <template v-else-if="streamStatus === 'connecting'">
           <span class="w-1.5 h-1.5 rounded-full bg-stone animate-pulse shrink-0"></span>
-          <span class="uppercase truncate">訊號連接中...</span>
+          <span class="uppercase truncate">{{ t('liveStream.badgeConnecting') }}</span>
         </template>
         <template v-else-if="streamEnded">
           <span class="w-1.5 h-1.5 rounded-full bg-sage/80 shrink-0"></span>
-          <span class="uppercase text-cream/80 truncate">監控已結束</span>
+          <span class="uppercase text-cream/80 truncate">{{ t('liveStream.badgeEnded') }}</span>
         </template>
         <template v-else>
           <span class="w-1.5 h-1.5 rounded-full bg-rose/80 shrink-0"></span>
-          <span class="uppercase text-rose/90 truncate">離線重試中</span>
+          <span class="uppercase text-rose/90 truncate">{{ t('liveStream.badgeOffline') }}</span>
         </template>
       </div>
     </div>
@@ -477,10 +493,10 @@ onUnmounted(() => {
         type="button"
         @click="isLandscapeRotated = !isLandscapeRotated"
         class="h-7 sm:h-8 px-2 sm:px-2.5 rounded bg-charcoal/75 backdrop-blur-md border border-white/15 flex items-center gap-1 text-[10px] sm:text-[11px] text-cream/90 hover:text-cream transition-colors cursor-pointer shrink-0"
-        :title="isLandscapeRotated ? '恢復直向' : '橫向放大觀看'"
+        :title="isLandscapeRotated ? t('liveStream.portraitTitle') : t('liveStream.landscapeTitle')"
       >
         <span>↻</span>
-        <span>{{ isLandscapeRotated ? '直向' : '橫屏' }}</span>
+        <span>{{ isLandscapeRotated ? t('liveStream.portrait') : t('liveStream.landscape') }}</span>
       </button>
 
       <button
@@ -488,7 +504,7 @@ onUnmounted(() => {
         @click="toggleFullscreen"
         class="rounded bg-charcoal/75 backdrop-blur-md border border-white/15 flex items-center justify-center text-cream/90 hover:text-cream transition-colors cursor-pointer shrink-0"
         :class="isPseudoFullscreen ? 'w-7 h-7 sm:w-8 sm:h-8' : 'w-7 h-7'"
-        :title="isFullscreen ? '退出全螢幕' : '全螢幕觀看'"
+        :title="isFullscreen ? t('liveStream.exitFullscreen') : t('liveStream.enterFullscreen')"
       >
         <svg v-if="!isFullscreen" class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15" />
@@ -518,7 +534,7 @@ onUnmounted(() => {
 
         <!-- 標題與說明文字 -->
         <h3 class="text-sm font-medium text-cream tracking-wide mb-1">
-          {{ streamEnded ? '即時監控已關閉' : streamStatus === 'offline' ? '攝影機未連線' : '正在連接機台影像' }}
+          {{ streamEnded ? t('liveStream.overlayEnded') : streamStatus === 'offline' ? t('liveStream.overlayOffline') : t('liveStream.overlayConnecting') }}
         </h3>
         <p class="text-xs text-cream/50 font-light tracking-wide leading-relaxed">
           {{ statusMessage }}

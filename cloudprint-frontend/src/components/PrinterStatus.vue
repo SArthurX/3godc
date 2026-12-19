@@ -1,6 +1,9 @@
 <script setup>
 import { computed } from 'vue'
 import { slicerConfig } from '../composables/useSiteConfig.js'
+import { useI18n } from '../composables/useI18n.js'
+
+const { t } = useI18n()
 
 const props = defineProps({
   nozzleTemp: {
@@ -31,16 +34,16 @@ const bedMax = computed(() => (props.status === 'heating' ? Math.max(props.bedTa
 const statusBadge = computed(() => {
   switch (props.status) {
     case 'heating':
-      return { label: '預熱準備中', dotClass: 'bg-terracotta animate-pulse', borderClass: 'border-terracotta/30 text-terracotta' }
+      return { label: t('printerStatus.statusHeating'), dotClass: 'bg-terracotta animate-pulse', borderClass: 'border-terracotta/30 text-terracotta' }
     case 'printing':
-      return { label: '高速列印中', dotClass: 'bg-sage animate-pulse', borderClass: 'border-sage/40 text-charcoal' }
+      return { label: t('printerStatus.statusPrinting'), dotClass: 'bg-sage animate-pulse', borderClass: 'border-sage/40 text-charcoal' }
     case 'completed':
-      return { label: '列印已就緒', dotClass: 'bg-sage', borderClass: 'border-sage/40 text-charcoal' }
+      return { label: t('printerStatus.statusCompleted'), dotClass: 'bg-sage', borderClass: 'border-sage/40 text-charcoal' }
     case 'shipped':
-      return { label: '機台待命中', dotClass: 'bg-stone', borderClass: 'border-clay text-warm-gray' }
+      return { label: t('printerStatus.statusShipped'), dotClass: 'bg-stone', borderClass: 'border-clay text-warm-gray' }
     case 'queued':
     default:
-      return { label: '排隊待機中', dotClass: 'bg-stone', borderClass: 'border-clay text-warm-gray' }
+      return { label: t('printerStatus.statusQueued'), dotClass: 'bg-stone', borderClass: 'border-clay text-warm-gray' }
   }
 })
 </script>
@@ -52,7 +55,7 @@ const statusBadge = computed(() => {
       <div class="flex items-center gap-2">
         <span class="w-1.5 h-1.5 rounded-full bg-stone"></span>
         <span class="text-xs tracking-[0.15em] uppercase text-warm-gray font-body">
-          {{ slicerConfig.machineName || '雲端 3D 列印機台' }}
+          {{ slicerConfig.machineName || t('printerStatus.defaultMachine') }}
         </span>
       </div>
       <!-- Status Badge -->
@@ -78,7 +81,7 @@ const statusBadge = computed(() => {
         ></div>
 
         <div class="flex items-center justify-between mb-2">
-          <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">噴嘴溫度</span>
+          <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">{{ t('printerStatus.nozzleTemp') }}</span>
           <!-- Small Icon with warm tint if temp > 0 -->
           <div
             class="w-6 h-6 rounded flex items-center justify-center transition-colors duration-300"
@@ -100,7 +103,7 @@ const statusBadge = computed(() => {
             v-if="status === 'heating' && nozzleTarget > 0"
             class="text-xs text-terracotta/90 font-light tracking-wide"
           >
-            / 目標 {{ nozzleTarget }}°C
+            {{ t('printerStatus.targetTemp', { temp: nozzleTarget }) }}
           </span>
         </div>
 
@@ -124,7 +127,7 @@ const statusBadge = computed(() => {
         ></div>
 
         <div class="flex items-center justify-between mb-2">
-          <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">熱床溫度</span>
+          <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">{{ t('printerStatus.bedTemp') }}</span>
           <!-- Small Icon with warm tint if temp > 0 -->
           <div
             class="w-6 h-6 rounded flex items-center justify-center transition-colors duration-300"
@@ -146,7 +149,7 @@ const statusBadge = computed(() => {
             v-if="status === 'heating' && bedTarget > 0"
             class="text-xs text-terracotta/90 font-light tracking-wide"
           >
-            / 目標 {{ bedTarget }}°C
+            {{ t('printerStatus.targetTemp', { temp: bedTarget }) }}
           </span>
         </div>
 

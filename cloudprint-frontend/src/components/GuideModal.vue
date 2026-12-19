@@ -5,12 +5,14 @@ import GuideStepVisual from './GuideStepVisual.vue'
 import { buildGuideSteps } from '../data/guideSteps.js'
 import { pricingInfo, slicerConfig, siteMeta } from '../composables/useSiteConfig.js'
 import { useOnboardingGuide } from '../composables/useOnboardingGuide.js'
+import { useI18n } from '../composables/useI18n.js'
 
+const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const { isModalOpen, activeStep, closeModal } = useOnboardingGuide()
 
-const steps = computed(() => buildGuideSteps({ pricingInfo, slicerConfig, siteMeta }))
+const steps = computed(() => buildGuideSteps({ pricingInfo, slicerConfig, siteMeta, t }))
 const currentStep = computed(() => steps.value[activeStep.value] || steps.value[0])
 const isFirst = computed(() => activeStep.value === 0)
 const isLast = computed(() => activeStep.value === steps.value.length - 1)
@@ -89,14 +91,14 @@ onUnmounted(() => {
               <p class="text-[10px] tracking-[0.22em] uppercase text-light-gray">
                 QUICK GUIDE · {{ currentStep.num }} / 0{{ steps.length }}
               </p>
-              <div class="mt-2 flex items-center gap-1.5" role="tablist" aria-label="教學步驟">
+              <div class="mt-2 flex items-center gap-1.5" role="tablist" :aria-label="t('guide.modalTablistAria')">
                 <button
                   v-for="(s, idx) in steps"
                   :key="s.key"
                   type="button"
                   role="tab"
                   :aria-selected="activeStep === idx"
-                  :aria-label="`步驟 ${s.num}：${s.shortTitle}`"
+                  :aria-label="t('guide.modalStepAria', { num: s.num, title: s.shortTitle })"
                   @click="activeStep = idx"
                   class="h-1.5 rounded-full transition-all duration-300 cursor-pointer"
                   :class="
@@ -114,7 +116,7 @@ onUnmounted(() => {
               type="button"
               @click="closeModal"
               class="flex h-8 w-8 items-center justify-center rounded-full border border-transparent text-warm-gray hover:border-clay hover:text-charcoal transition-colors cursor-pointer"
-              aria-label="關閉教學視窗"
+              :aria-label="t('guide.modalCloseAria')"
             >
               <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
@@ -162,7 +164,7 @@ onUnmounted(() => {
                 @click="prevStep"
                 class="text-xs text-warm-gray hover:text-charcoal transition-colors cursor-pointer"
               >
-                ← 上一步
+                {{ t('guide.modalPrev') }}
               </button>
               <button
                 v-else
@@ -170,7 +172,7 @@ onUnmounted(() => {
                 @click="closeModal"
                 class="text-xs text-warm-gray hover:text-charcoal transition-colors cursor-pointer"
               >
-                略過導覽
+                {{ t('guide.modalSkip') }}
               </button>
 
               <span aria-hidden="true" class="text-clay">·</span>
@@ -180,7 +182,7 @@ onUnmounted(() => {
                 @click="openFullGuide"
                 class="text-xs text-warm-gray hover:text-terracotta underline underline-offset-4 transition-colors cursor-pointer"
               >
-                完整圖文教學
+                {{ t('guide.modalFullGuide') }}
               </button>
             </div>
 
@@ -194,7 +196,7 @@ onUnmounted(() => {
                   : 'bg-charcoal hover:bg-charcoal/85 text-cream'
               "
             >
-              <span>{{ isLast ? '開始上傳模型' : '下一步' }}</span>
+              <span>{{ isLast ? t('guide.modalStartUpload') : t('guide.modalNext') }}</span>
               <span aria-hidden="true">→</span>
             </button>
           </div>

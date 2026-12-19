@@ -1,5 +1,8 @@
 <script setup>
 import { computed } from 'vue'
+import { useI18n } from '../composables/useI18n.js'
+
+const { t } = useI18n()
 
 const props = defineProps({
   status: {
@@ -33,32 +36,32 @@ const props = defineProps({
 const steps = computed(() => [
   {
     key: 'queued',
-    label: '排隊等候',
-    sublabel: '訂單已接收，等待機台空出分配排程',
+    label: t('timeline.stepQueuedLabel'),
+    sublabel: t('timeline.stepQueuedSublabel'),
     icon: 'clock',
   },
   {
     key: 'heating',
-    label: '機台加熱',
-    sublabel: '機台歸位校準與噴嘴／熱床預熱準備中，就緒後即自動開印',
+    label: t('timeline.stepHeatingLabel'),
+    sublabel: t('timeline.stepHeatingSublabel'),
     icon: 'flame',
   },
   {
     key: 'printing',
-    label: '正在列印',
-    sublabel: '0.2mm 精細層高，逐層溫潤積層中',
+    label: t('timeline.stepPrintingLabel'),
+    sublabel: t('timeline.stepPrintingSublabel'),
     icon: 'printer',
   },
   {
     key: 'completed',
-    label: '列印完成',
-    sublabel: '作品冷卻脫模，外觀確認並準備包裝出貨',
+    label: t('timeline.stepCompletedLabel'),
+    sublabel: t('timeline.stepCompletedSublabel'),
     icon: 'check',
   },
   {
     key: 'shipped',
-    label: '已出貨',
-    sublabel: '已妥善包裝，交由 7-ELEVEN 物流寄出',
+    label: t('timeline.stepShippedLabel'),
+    sublabel: t('timeline.stepShippedSublabel'),
     icon: 'truck',
   },
 ])
@@ -71,32 +74,32 @@ const blockedMeta = computed(() => {
   switch (props.status) {
     case 'pending_payment':
       return {
-        label: '待完成付款',
-        title: '等待線上付款完成',
-        message: '請於剛才開啟的金流分頁完成付款；付款確認後，系統會自動將此訂單排入製作佇列。',
+        label: t('timeline.blockedPendingLabel'),
+        title: t('timeline.blockedPendingTitle'),
+        message: t('timeline.blockedPendingMsg'),
         isError: false,
       }
     case 'payment_failed':
       return {
-        label: '付款失敗',
-        title: '線上付款未完成或授權失敗',
+        label: t('timeline.blockedPayFailLabel'),
+        title: t('timeline.blockedPayFailTitle'),
         message: props.paymentError
-          ? `金流回傳訊息：${props.paymentError}。此訂單不會進入列印排程，請重新下單。`
-          : '此訂單付款未成功，不會進入列印排程，請返回首頁重新下單。',
+          ? t('timeline.blockedPayFailMsgWithError', { error: props.paymentError })
+          : t('timeline.blockedPayFailMsg'),
         isError: true,
       }
     case 'failed':
       return {
-        label: '製作失敗',
-        title: '訂單製作中止',
-        message: props.paymentError || '機台作業異常或切片驗證未通過，請聯繫客服或重新下單。',
+        label: t('timeline.blockedFailedLabel'),
+        title: t('timeline.blockedFailedTitle'),
+        message: props.paymentError || t('timeline.blockedFailedMsg'),
         isError: true,
       }
     case 'cancelled':
       return {
-        label: '已取消',
-        title: '訂單已取消或付款逾時',
-        message: props.paymentError || '此訂單已取消，不會進行列印製作。',
+        label: t('timeline.blockedCancelledLabel'),
+        title: t('timeline.blockedCancelledTitle'),
+        message: props.paymentError || t('timeline.blockedCancelledMsg'),
         isError: true,
       }
     default:
@@ -126,8 +129,8 @@ const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.va
     <!-- Header -->
     <div class="flex items-center justify-between pb-6 border-b border-clay/60 mb-6">
       <div>
-        <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-1">Craft Progress</p>
-        <h3 class="font-heading text-xl text-charcoal font-medium">製作進度歷程</h3>
+        <p class="text-xs tracking-[0.15em] uppercase text-warm-gray mb-1">{{ t('timeline.eyebrow') }}</p>
+        <h3 class="font-heading text-xl text-charcoal font-medium">{{ t('timeline.title') }}</h3>
       </div>
       <div
         class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-body tracking-wider border"
@@ -168,7 +171,7 @@ const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.va
         to="/"
         class="inline-block mt-3 px-3 py-1.5 rounded bg-terracotta text-cream hover:bg-copper transition-colors text-[11px] tracking-wider"
       >
-        返回首頁重新下單
+        {{ t('timeline.reorderBtn') }}
       </router-link>
     </div>
 
@@ -317,13 +320,13 @@ const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.va
               v-if="getNodeState(idx) === 'completed'"
               class="text-[10px] tracking-widest uppercase text-sage font-medium"
             >
-              已完成
+              {{ t('timeline.stepDone') }}
             </span>
             <span
               v-else-if="getNodeState(idx) === 'active'"
               class="text-[10px] tracking-widest uppercase text-terracotta font-medium"
             >
-              進行中
+              {{ t('timeline.stepActive') }}
             </span>
           </div>
 
@@ -345,7 +348,7 @@ const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.va
             class="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded bg-cream border border-clay/70 text-xs text-charcoal shadow-2xs"
           >
             <span class="w-1.5 h-1.5 rounded-full bg-terracotta animate-ping"></span>
-            <span>前方還有 <strong class="text-terracotta font-medium">{{ queuePosition }}</strong> 筆訂單排隊製作</span>
+            <span>{{ t('timeline.queuePrefix') }}<strong class="text-terracotta font-medium">{{ queuePosition }}</strong>{{ t('timeline.queueSuffix') }}</span>
           </div>
 
           <!-- Special State: Heating Detail -->
@@ -355,9 +358,9 @@ const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.va
           >
             <span class="w-1.5 h-1.5 rounded-full bg-terracotta animate-pulse"></span>
             <span>
-              預熱校準中
+              {{ t('timeline.heatingStatus') }}
               <template v-if="nozzleTarget > 0 || bedTarget > 0">
-                · 目標 噴嘴 {{ nozzleTarget }}°C / 熱床 {{ bedTarget }}°C
+                {{ t('timeline.heatingTargets', { nozzle: nozzleTarget, bed: bedTarget }) }}
               </template>
             </span>
           </div>
@@ -368,7 +371,7 @@ const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.va
             class="mt-3.5 w-full max-w-sm"
           >
             <div class="flex items-center justify-between text-xs text-warm-gray mb-1.5">
-              <span class="tracking-wider">目前列印進度</span>
+              <span class="tracking-wider">{{ t('timeline.printingProgressLabel') }}</span>
               <span class="font-heading text-sm text-terracotta font-medium tracking-wide">
                 {{ Math.round(progress) }}%
               </span>
@@ -381,8 +384,8 @@ const statusLabel = computed(() => blockedMeta.value?.label || currentStepObj.va
               ></div>
             </div>
             <div class="flex items-center justify-between mt-1 text-[11px] text-light-gray">
-              <span>0.2mm Layer Height</span>
-              <span>高精度恆溫積層</span>
+              <span>{{ t('timeline.layerHeightTag') }}</span>
+              <span>{{ t('timeline.precisionTag') }}</span>
             </div>
           </div>
         </div>
