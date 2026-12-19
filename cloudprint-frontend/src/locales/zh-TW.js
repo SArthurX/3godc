@@ -31,6 +31,8 @@ export default {
     switchToDark: '切換至深灰主題',
     switchLangAria: '切換為英文介面 (Switch to English)',
     switchLangTitle: 'Switch to English',
+    openMenuAria: '開啟導覽選單',
+    closeMenuAria: '關閉導覽選單',
   },
   footer: {
     studio: '工作室',
@@ -41,6 +43,8 @@ export default {
   pricingGuide: {
     ariaLabel: '計價方式與價目表',
     title: '計價方式',
+    multiMaterialBadge: '{types} · {count} 色',
+    multiColorCount: '{count} 色可選',
     filamentUnit: '耗材單價',
     machineTime: '機台工時費',
     perMinute: 'NT$ {price} / 分鐘',

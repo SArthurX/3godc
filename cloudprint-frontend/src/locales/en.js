@@ -31,6 +31,8 @@ export default {
     switchToDark: 'Switch to dark theme',
     switchLangAria: '切換為繁體中文介面',
     switchLangTitle: '切換為繁體中文',
+    openMenuAria: 'Open navigation menu',
+    closeMenuAria: 'Close navigation menu',
   },
   footer: {
     studio: 'Studio',
@@ -41,6 +43,8 @@ export default {
   pricingGuide: {
     ariaLabel: 'Pricing Guide',
     title: 'Pricing Formula',
+    multiMaterialBadge: '{types} · {count} colors',
+    multiColorCount: '{count} colors',
     filamentUnit: 'Material Rate',
     machineTime: 'Machine Time',
     perMinute: 'NT$ {price} / min',

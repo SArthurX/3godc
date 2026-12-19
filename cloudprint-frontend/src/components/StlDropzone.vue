@@ -167,9 +167,7 @@ function onDrop(event) {
       <!-- Atelier Specs Badges -->
       <div class="mt-6 flex flex-wrap items-center justify-center gap-2 text-[11px] text-warm-gray tracking-wider uppercase">
         <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">{{ t('dropzone.badgeFormats') }}</span>
-        <span class="text-stone">·</span>
         <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">{{ t('dropzone.badgeMaxSize', { max: maxFileSizeMb }) }}</span>
-        <span class="text-stone">·</span>
         <span class="px-2 py-0.5 rounded bg-cream/70 border border-clay/50">{{ t('dropzone.badgeAutoQuote') }}</span>
       </div>
     </div>

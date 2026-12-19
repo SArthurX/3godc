@@ -40,10 +40,23 @@ const props = defineProps({
 const emit = defineEmits(['select-material'])
 
 const isOpen = ref(false)
+const openUpward = ref(false)
 const rootRef = ref(null)
 
 const hasMultipleMaterials = computed(() => props.materials.length > 1)
 const inlineSwatches = computed(() => props.materials.slice(0, 6))
+
+function formatCleanMaterialLabel(mat) {
+  const raw = String(mat?.label || '').trim()
+  if (!raw) return t('common.standardMaterial')
+  const fType = String(mat?.filamentType || '').trim()
+  if (fType) {
+    const escaped = fType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const stripped = raw.replace(new RegExp(`^${escaped}\\s*[·\\-–—:/]\\s*`, 'i'), '').trim()
+    if (stripped) return stripped
+  }
+  return raw
+}
 
 function formatVolume(bv) {
   if (!bv || !(bv.x > 0) || !(bv.y > 0) || !(bv.z > 0)) return ''
@@ -82,6 +95,12 @@ const activeVolumeText = computed(() => formatVolume(props.activeMaterial?.maxBu
 
 function togglePopover() {
   if (!hasMultipleMaterials.value) return
+  if (!isOpen.value && rootRef.value && typeof window !== 'undefined') {
+    const rect = rootRef.value.getBoundingClientRect()
+    const spaceBelow = window.innerHeight - rect.bottom
+    const spaceAbove = rect.top
+    openUpward.value = spaceBelow < 320 && spaceAbove > spaceBelow
+  }
   isOpen.value = !isOpen.value
 }
 
@@ -143,78 +162,32 @@ onUnmounted(() => {
       {{ t('material.noProfileConfigured') }}
     </div>
 
-    <!-- 緊湊單列材質與顏色觸發列（隱藏機台廠牌型號，僅顯示顏色／材質與即時閒置狀態） -->
+    <!-- 緊湊兩列材質與顏色觸發列（隱藏機台廠牌型號，避免窄螢幕與英文模式截字） -->
     <div
       v-else-if="hasAnyEnabledPrinter"
-      class="rounded-lg border border-clay bg-cream/85 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-2xs transition-colors"
+      class="rounded-lg border border-clay bg-cream/85 px-3.5 py-2.5 space-y-2 shadow-2xs transition-colors"
       :class="hasMultipleMaterials ? 'hover:border-stone' : ''"
     >
-      <div
-        class="min-w-0 flex-1 flex items-center gap-2.5"
-        :class="hasMultipleMaterials ? 'cursor-pointer' : ''"
-        @click="togglePopover"
-      >
-        <span
-          class="w-3.5 h-3.5 rounded-full border border-charcoal/25 shrink-0"
-          :style="{ backgroundColor: activeMaterial?.color || '#d4ccc2' }"
-        ></span>
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-1.5 min-w-0 text-xs">
-            <span class="font-medium text-charcoal truncate">
-              {{ activeMaterial?.label || t('common.standardMaterial') }}
-            </span>
-            <span
-              v-if="activeMaterial?.filamentType"
-              class="px-1.5 py-0.2 rounded bg-linen border border-clay/70 text-[10px] font-mono text-warm-gray shrink-0"
-            >
-              {{ activeMaterial.filamentType }}
-            </span>
-          </div>
-          <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-warm-gray leading-tight">
-            <span v-if="fleetSummaryText" class="inline-flex items-center gap-1">
-              <span
-                class="w-1.5 h-1.5 rounded-full shrink-0"
-                :class="fleetStatus.idleCount > 0 ? 'bg-sage' : 'bg-terracotta'"
-              ></span>
-              <span>{{ fleetSummaryText }}</span>
-            </span>
-            <span v-if="activeVolumeText" class="font-mono opacity-80">
-              ≤ {{ activeVolumeText }}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <div class="flex items-center gap-2 shrink-0">
-        <!-- 一鍵快速切換色票圓點 -->
+      <!-- 第一列：目前材質名稱 + 類型徽章 + 展開鈕 -->
+      <div class="flex items-center justify-between gap-2">
         <div
-          v-if="hasMultipleMaterials"
-          class="flex items-center gap-1.5"
-          role="radiogroup"
-          :aria-label="t('material.quickSwatchAria')"
+          class="min-w-0 flex-1 flex items-center gap-2"
+          :class="hasMultipleMaterials ? 'cursor-pointer' : ''"
+          @click="togglePopover"
         >
-          <button
-            v-for="mat in inlineSwatches"
-            :key="'quick-mat-' + mat.key"
-            type="button"
-            role="radio"
-            :aria-checked="activeMaterial?.key === mat.key"
-            :title="
-              getMaterialFitInfo(mat).fits
-                ? `${mat.label}${mat.filamentType ? ` (${mat.filamentType})` : ''}`
-                : t('material.swatchOversizeTitle', { label: mat.label, maxScale: getMaterialFitInfo(mat).maxScale })
-            "
-            :aria-label="mat.label"
-            @click.stop="handleSelectMaterial(mat)"
-            class="w-5 h-5 rounded-full border border-charcoal/25 transition-transform hover:scale-110 cursor-pointer shrink-0"
-            :class="[
-              activeMaterial?.key === mat.key
-                ? 'ring-2 ring-terracotta ring-offset-1 ring-offset-cream scale-105'
-                : 'opacity-80 hover:opacity-100',
-              !getMaterialFitInfo(mat).fits ? 'opacity-45' : '',
-            ]"
-            :style="{ backgroundColor: mat.color || '#d4ccc2' }"
-          ></button>
+          <span
+            class="w-3.5 h-3.5 rounded-full border border-charcoal/25 shrink-0"
+            :style="{ backgroundColor: activeMaterial?.color || '#d4ccc2' }"
+          ></span>
+          <span class="text-xs font-medium text-charcoal truncate" :title="activeMaterial?.label || ''">
+            {{ formatCleanMaterialLabel(activeMaterial) }}
+          </span>
+          <span
+            v-if="activeMaterial?.filamentType"
+            class="px-1.5 py-0.5 rounded bg-linen border border-clay/70 text-[10px] font-mono text-warm-gray shrink-0 leading-none"
+          >
+            {{ activeMaterial.filamentType }}
+          </span>
         </div>
 
         <!-- 展開彈出小方格按鈕 -->
@@ -224,7 +197,7 @@ onUnmounted(() => {
           @click.stop="togglePopover"
           :aria-expanded="isOpen"
           aria-haspopup="true"
-          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-clay/90 bg-linen/80 hover:border-terracotta hover:text-terracotta text-[11px] font-medium text-charcoal transition-colors cursor-pointer whitespace-nowrap"
+          class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-clay/90 bg-linen/80 hover:border-terracotta hover:text-terracotta text-[11px] font-medium text-charcoal transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
           <span>{{ t('material.triggerLabel') }}</span>
           <svg
@@ -239,12 +212,60 @@ onUnmounted(() => {
           </svg>
         </button>
       </div>
+
+      <!-- 第二列：閒置狀態與最大成型範圍 + 一鍵快速切換色票 -->
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-warm-gray leading-tight">
+          <span v-if="fleetSummaryText" class="inline-flex items-center gap-1 whitespace-nowrap">
+            <span
+              class="w-1.5 h-1.5 rounded-full shrink-0"
+              :class="fleetStatus.idleCount > 0 ? 'bg-sage' : 'bg-terracotta'"
+            ></span>
+            <span>{{ fleetSummaryText }}</span>
+          </span>
+          <span v-if="activeVolumeText" class="font-mono opacity-80 whitespace-nowrap">
+            ≤ {{ activeVolumeText }}
+          </span>
+        </div>
+
+        <!-- 一鍵快速切換色票圓點 -->
+        <div
+          v-if="hasMultipleMaterials"
+          class="flex items-center gap-1.5 shrink-0"
+          role="radiogroup"
+          :aria-label="t('material.quickSwatchAria')"
+        >
+          <button
+            v-for="mat in inlineSwatches"
+            :key="'quick-mat-' + mat.key"
+            type="button"
+            role="radio"
+            :aria-checked="activeMaterial?.key === mat.key"
+            :title="
+              getMaterialFitInfo(mat).fits
+                ? `${formatCleanMaterialLabel(mat)}${mat.filamentType ? ` (${mat.filamentType})` : ''}`
+                : t('material.swatchOversizeTitle', { label: formatCleanMaterialLabel(mat), maxScale: getMaterialFitInfo(mat).maxScale })
+            "
+            :aria-label="formatCleanMaterialLabel(mat)"
+            @click.stop="handleSelectMaterial(mat)"
+            class="w-5 h-5 rounded-full border border-charcoal/25 transition-transform hover:scale-110 cursor-pointer shrink-0"
+            :class="[
+              activeMaterial?.key === mat.key
+                ? 'ring-2 ring-terracotta ring-offset-1 ring-offset-cream scale-105'
+                : 'opacity-80 hover:opacity-100',
+              !getMaterialFitInfo(mat).fits ? 'opacity-45' : '',
+            ]"
+            :style="{ backgroundColor: mat.color || '#d4ccc2' }"
+          ></button>
+        </div>
+      </div>
     </div>
 
-    <!-- 彈出小方格 Popover：所有可選材質與顏色（系統依尺寸與閒置負載自動分配機台） -->
+    <!-- 彈出小方格 Popover：空間不足時自動向上展開，避免遮住頁尾或被視窗裁切 -->
     <div
       v-if="isOpen && hasMultipleMaterials"
-      class="absolute left-0 right-0 sm:right-auto sm:min-w-[330px] sm:max-w-[400px] max-w-[calc(100vw-2rem)] top-full mt-2 z-30 rounded-xl border border-clay bg-cream/98 backdrop-blur-md shadow-lg p-3 space-y-2.5 animate-fade-in"
+      class="absolute left-0 right-0 sm:right-auto sm:min-w-[330px] sm:max-w-[400px] max-w-[calc(100vw-2rem)] z-40 rounded-xl border border-clay bg-cream/98 backdrop-blur-md shadow-xl p-3 space-y-2.5 animate-fade-in"
+      :class="openUpward ? 'bottom-full mb-2' : 'top-full mt-2'"
     >
       <div class="flex items-center justify-between gap-2 px-1 pb-1.5 border-b border-clay/50">
         <div class="min-w-0">
@@ -265,7 +286,7 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div class="max-h-64 overflow-y-auto space-y-1 pr-0.5" role="radiogroup" :aria-label="t('material.listAria')">
+      <div class="max-h-[min(17rem,calc(100dvh-10rem))] overflow-y-auto space-y-1 pr-0.5" role="radiogroup" :aria-label="t('material.listAria')">
         <button
           v-for="mat in materials"
           :key="'pop-mat-' + mat.key"
@@ -287,7 +308,7 @@ onUnmounted(() => {
             ></span>
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-xs font-medium truncate">{{ mat.label }}</span>
+                <span class="text-xs font-medium truncate">{{ formatCleanMaterialLabel(mat) }}</span>
                 <span
                   v-if="mat.filamentType"
                   class="text-[9px] font-mono px-1 rounded bg-linen border border-clay/60 text-warm-gray shrink-0"

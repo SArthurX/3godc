@@ -179,7 +179,7 @@ function cancel() {
           v-model="url"
           type="url"
           inputmode="url"
-          placeholder="https://www.printables.com/model/..."
+          placeholder="printables.com/model/..."
           :disabled="status === 'resolving'"
           :aria-label="t('printables.urlInputAria')"
           class="flex-1 min-w-0 px-4 py-3 rounded-lg border border-clay bg-cream text-sm text-charcoal placeholder:text-light-gray focus:outline-none focus:border-terracotta transition-colors disabled:opacity-60"
