@@ -85,11 +85,15 @@ def _fits_volume(dims: tuple[float, float, float], bv: dict[str, float] | None) 
     )
 
 
-def _candidate_rank_key(cand: dict[str, Any]) -> tuple[int, int, float, int]:
-    """排序優先順序：1. 閒置優先  2. 排隊最少  3. 成型體積貼合優先（保留大熱床給大件）  4. 預設機台優先。"""
+def _candidate_rank_key(cand: dict[str, Any]) -> tuple[int, int, int, float, int]:
+    """排序優先順序：1. 閒置優先  2. 排隊最少  3. 已放行下一單自動開印優先  4. 成型體積貼合優先  5. 預設機台優先。"""
+    pid = str(cand.get("printer_id") or "").strip()
+    drv = printer_registry.get(pid) if pid else None
+    is_armed = bool(drv is not None and drv.config.auto_dispatch_next)
     return (
         0 if cand.get("is_idle") else 1,
         int(cand.get("queue_count") or 0),
+        0 if is_armed else 1,
         _volume_area_score(cand.get("build_volume")),
         0 if cand.get("is_default") else 1,
     )

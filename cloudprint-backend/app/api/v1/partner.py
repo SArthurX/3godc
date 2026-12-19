@@ -37,6 +37,7 @@ from app.commerce.router import (
 )
 from app.config import settings
 from app.services.notifications.mailer import schedule_order_confirmed_email
+from app.services.printer.dispatcher import schedule_auto_dispatch_for_order
 from app.services.orders.store import (
     FULFILLMENT_DIR,
     cleanup_fulfillment_artifact,
@@ -420,6 +421,7 @@ async def partner_checkout(
     if not gateway:
         if parsed.send_confirmation_email:
             schedule_order_confirmed_email(order_id)
+        schedule_auto_dispatch_for_order(order_id)
         return {
             "success": True,
             "action": "direct",

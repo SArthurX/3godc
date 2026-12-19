@@ -363,6 +363,20 @@ class RuntimeConfigStore:
             self._write_raw(current)
             return next(p for p in printers if p["id"] == pid)
 
+    def set_printer_auto_dispatch_next(self, printer_id: str, enabled: bool) -> dict[str, Any] | None:
+        """原子切換單台列印機的一次性「放行下一單自動開印」旗標（不影響其餘設定或連線）。"""
+        with self._lock:
+            current = self._read_raw()
+            printers = self.get_printers()
+            clean_id = str(printer_id or "").strip().lower()
+            target = next((p for p in printers if p.get("id") == clean_id), None)
+            if target is None:
+                return None
+            target["auto_dispatch_next"] = bool(enabled)
+            current["printers"] = printers
+            self._write_raw(current)
+            return dict(target)
+
     def delete_printer(self, printer_id: str) -> list[dict[str, Any]]:
         """刪除指定列印機，若刪除了預設機台則自動將其餘第一台啟用機台提升為預設。"""
         with self._lock:

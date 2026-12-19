@@ -106,6 +106,16 @@ class PrinterRegistry:
                 else:
                     self._bind_camera_broadcaster(pid, bc)
 
+    def sync_auto_dispatch_next(self, printer_id: str, enabled: bool) -> bool:
+        """原地更新已載入機台之 auto_dispatch_next 並同步指紋，避免觸發全機台驅動重載與連線重建。"""
+        clean_id = str(printer_id or "").strip().lower()
+        with self._lock:
+            drv = self._drivers.get(clean_id)
+            if drv is not None:
+                drv.config.auto_dispatch_next = bool(enabled)
+            self._fingerprint = self._compute_fingerprint(self._current_raw_printers())
+            return drv is not None
+
     def _bind_camera_broadcaster(self, printer_id: str, broadcaster: CameraBroadcaster) -> None:
         def _get_url(pid: str = printer_id) -> str:
             drv = self.get(pid)

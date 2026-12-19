@@ -51,6 +51,7 @@ from app.services.printer.dispatcher import (
     GCODE_NAME_RE,
     cleanup_gcode_if_unreferenced,
     resolve_or_download_gcode,
+    schedule_auto_dispatch_for_order,
 )
 
 logger = logging.getLogger(__name__)
@@ -513,6 +514,7 @@ async def create_checkout(req: UnifiedCheckoutRequest):
     # 情况 A：未啟用外部金流（直接進入 queued 排隊佇列）
     if not gateway:
         schedule_order_confirmed_email(order_id)
+        schedule_auto_dispatch_for_order(order_id)
         return {
             "success": True,
             "action": "direct",
@@ -659,6 +661,8 @@ def apply_verified_payment_result(
         schedule_order_confirmed_email(order_id)
         if updated:
             schedule_partner_status_callback(updated, "payment_paid")
+            if updated.get("status") == "queued":
+                schedule_auto_dispatch_for_order(order_id)
         return True, "Paid and queued"
 
     if result.is_pending:

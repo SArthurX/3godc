@@ -192,6 +192,7 @@ class PrinterConfig:
     camera_flip_vertical: bool = True
     camera_mirror_horizontal: bool = False
     timelapse_enabled: bool = True
+    auto_dispatch_next: bool = False
 
     # 認證設定（寫入唯寫，API 輸出永不回傳明文）
     use_global_auth: bool = True
@@ -251,6 +252,7 @@ class PrinterConfig:
             camera_flip_vertical=bool(raw.get("camera_flip_vertical", True)),
             camera_mirror_horizontal=bool(raw.get("camera_mirror_horizontal", False)),
             timelapse_enabled=bool(raw.get("timelapse_enabled", driver in ("moonraker", "bambu_bridge"))),
+            auto_dispatch_next=bool(raw.get("auto_dispatch_next", False)),
             use_global_auth=bool(raw.get("use_global_auth", True)),
             api_key=str(raw.get("api_key") or "").strip()[:256],
             cf_access_client_id=str(raw.get("cf_access_client_id") or "").strip()[:256],
@@ -278,6 +280,7 @@ class PrinterConfig:
             "camera_flip_vertical": self.camera_flip_vertical,
             "camera_mirror_horizontal": self.camera_mirror_horizontal,
             "timelapse_enabled": self.timelapse_enabled,
+            "auto_dispatch_next": self.auto_dispatch_next,
             "use_global_auth": self.use_global_auth,
             "api_key": self.api_key,
             "cf_access_client_id": self.cf_access_client_id,
@@ -311,6 +314,7 @@ class PrinterConfig:
             "camera_flip_vertical": self.camera_flip_vertical,
             "camera_mirror_horizontal": self.camera_mirror_horizontal,
             "timelapse_enabled": self.timelapse_enabled,
+            "auto_dispatch_next": self.auto_dispatch_next,
             "use_global_auth": self.use_global_auth,
             "has_api_key": bool(self.api_key),
             "has_cf_access": bool(self.cf_access_client_id and self.cf_access_client_secret),

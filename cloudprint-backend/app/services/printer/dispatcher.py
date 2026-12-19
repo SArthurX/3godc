@@ -10,6 +10,7 @@ CloudPrint Backend — 列印機任務調度、G-code 資產同步與急停／�
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
@@ -339,6 +340,7 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
         logger.info(f"📋 訂單 {order_id} 已成功加入排隊佇列 (機台: {resolved_pid or 'default'}, 排隊順位: 第 {queue_position} 位)")
         from app.services.notifications.mailer import schedule_order_confirmed_email
         schedule_order_confirmed_email(order_id)
+        schedule_auto_dispatch_for_order(order_id)
         return {
             "success": True,
             "order_id": order_id,
@@ -375,6 +377,15 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
         )
 
     async with printer_registry.get_dispatch_lock(driver.printer_id):
+        if _auto_triggered and not driver.config.auto_dispatch_next:
+            return {
+                "success": False,
+                "dispatched": False,
+                "printer_id": driver.printer_id,
+                "printer_name": driver.name,
+                "message": f"機台「{driver.name}」自動放行已解除，略過自動開印。",
+                "remaining_queue_count": 0,
+            }
         telemetry = await driver.get_telemetry()
         if not telemetry.is_connected:
             raise HTTPException(
@@ -418,6 +429,8 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
                 "started_at": started_iso,
             },
         )
+        if driver.config.auto_dispatch_next:
+            set_printer_auto_dispatch_state(driver.printer_id, False)
         from app.services.notifications.mailer import schedule_order_printing_email
         schedule_order_printing_email(order_id)
         await printer_registry.get_camera_broadcaster(driver.printer_id).disconnect_other_orders(order_id)
@@ -447,6 +460,13 @@ async def execute_print_local(req: PrintLocalRequest, *, is_admin: bool) -> dict
     }
 
 
+def set_printer_auto_dispatch_state(printer_id: str, enabled: bool) -> bool:
+    """同步更新機台的一次性「放行下一單自動開印」設定（持久化 + 記憶體熱更新，不斷開既有機台串流）。"""
+    updated = runtime_config.set_printer_auto_dispatch_next(printer_id, enabled)
+    synced = printer_registry.sync_auto_dispatch_next(printer_id, enabled)
+    return updated is not None or synced
+
+
 def _order_belongs_to_printer(order: dict, target_printer_id: str) -> bool:
     drv = printer_registry.resolve_for_order(order)
     return bool(drv and drv.printer_id == target_printer_id)
@@ -455,6 +475,8 @@ def _order_belongs_to_printer(order: dict, target_printer_id: str) -> bool:
 async def execute_dispatch_next(
     target_order_id: str | None = None,
     printer_id: str | None = None,
+    *,
+    _auto_triggered: bool = False,
 ) -> dict:
     """共用多機台開印調度核心（供 /printer/dispatch-next 與 /admin/printer/dispatch 共用）。"""
     # 1. 先解析目標機台與目標訂單（若指定 order_id，直接透過機台驅動能力檢核，避免誤觸其他機台）
@@ -507,6 +529,15 @@ async def execute_dispatch_next(
         )
 
     async with printer_registry.get_dispatch_lock(driver.printer_id):
+        if _auto_triggered and not driver.config.auto_dispatch_next:
+            return {
+                "success": False,
+                "dispatched": False,
+                "printer_id": driver.printer_id,
+                "printer_name": driver.name,
+                "message": f"機台「{driver.name}」自動放行已解除，略過自動開印。",
+                "remaining_queue_count": 0,
+            }
         telemetry = await driver.get_telemetry()
         if not telemetry.is_connected:
             raise HTTPException(
@@ -592,8 +623,14 @@ async def execute_dispatch_next(
 
         dispatched = await driver.dispatch_artifact(target_path, order=target_order)
         if not dispatched:
-            order_store.update(actual_order_id, {"status": "failed"})
-            cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
+            if _auto_triggered:
+                set_printer_auto_dispatch_state(driver.printer_id, False)
+                logger.warning(
+                    f"⚠️ 自動放行開印失敗，已保留訂單 {actual_order_id} 於 queued 並自動解除「{driver.name}」放行狀態。"
+                )
+            else:
+                order_store.update(actual_order_id, {"status": "failed"})
+                cleanup_gcode_if_unreferenced(target_path.name, exclude_order_id=actual_order_id)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"向「{driver.name}」上傳或啟動列印時失敗，請檢查機台連線。",
@@ -607,6 +644,9 @@ async def execute_dispatch_next(
                 "started_at": datetime.now(timezone.utc).isoformat(),
             },
         )
+        # 只要該機台成功啟動任何列印任務，立即解除一次性自動放行，避免完工後成品尚未清床又自動撞機
+        if driver.config.auto_dispatch_next:
+            set_printer_auto_dispatch_state(driver.printer_id, False)
         from app.services.notifications.mailer import schedule_order_printing_email
         schedule_order_printing_email(actual_order_id)
         await printer_registry.get_camera_broadcaster(driver.printer_id).disconnect_other_orders(actual_order_id)
@@ -631,9 +671,63 @@ async def execute_dispatch_next(
         "printer_name": driver.name,
         "filename": target_path.name,
         "printer_state": "printing",
+        "auto_dispatch_next": False,
         "remaining_queue_count": remaining_count,
         "message": f"訂單 {actual_order_id} ({target_path.name}) 已成功下發至「{driver.name}」開始列印！剩餘排隊數: {remaining_count}",
     }
+
+
+async def try_auto_dispatch_order(order_id: str) -> bool:
+    """
+    若指定訂單歸屬之機台已開啟「放行下一單自動開印」，且處於連線空閒狀態，
+    則自動下發開印並於啟動後立即解除一次性放行旗標。
+    """
+    order = order_store.get(order_id)
+    if not order or order.get("status") != "queued":
+        return False
+
+    driver = printer_registry.resolve_for_order(order)
+    if (
+        driver is None
+        or not driver.config.enabled
+        or not driver.capabilities.supports_remote_dispatch
+        or not driver.config.auto_dispatch_next
+    ):
+        return False
+
+    try:
+        res = await execute_dispatch_next(
+            target_order_id=order_id,
+            printer_id=driver.printer_id,
+            _auto_triggered=True,
+        )
+        if res.get("dispatched"):
+            logger.info(
+                f"⚡ 自動放行觸發成功：訂單 {order_id} 已自動下發至「{driver.name}」開印（已自動解除放行）。"
+            )
+            return True
+        return False
+    except HTTPException as exc:
+        logger.warning(
+            f"⚠️ 自動放行略過 (訂單 {order_id} -> {driver.name}): {exc.detail}"
+        )
+        return False
+    except Exception as exc:
+        logger.warning(
+            f"⚠️ 自動放行發生非預期錯誤 (訂單 {order_id} -> {driver.name}): {exc}"
+        )
+        return False
+
+
+def schedule_auto_dispatch_for_order(order_id: str) -> asyncio.Task | None:
+    """在訂單進入 queued 後以背景任務檢查並觸發單機一次性自動放行開印（不阻塞結帳／回呼回應）。"""
+    if not order_id:
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    return loop.create_task(try_auto_dispatch_order(order_id))
 
 
 async def build_print_queue_snapshot(printer_id: str | None = None) -> dict:

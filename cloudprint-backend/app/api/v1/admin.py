@@ -57,12 +57,15 @@ from app.services.orders.store import FULFILLMENT_DIR, cleanup_fulfillment_artif
 from app.services.printer.dispatcher import (
     DispatchNextRequest,
     EmergencyStopRequest,
+    PRINT_READY_STATES,
     cleanup_gcode_if_unreferenced,
     execute_cancel_print,
     execute_dispatch_next,
     execute_emergency_stop,
     mark_active_printing_orders,
     resolve_or_download_gcode,
+    schedule_auto_dispatch_for_order,
+    set_printer_auto_dispatch_state,
     telemetry_to_dict,
 )
 from app.services.core.runtime_config import runtime_config
@@ -410,6 +413,7 @@ async def admin_approve_order(
     updated = order_store.update(order_id, updates)
     logger.info(f"✅ 管理員 ({identity}) 已放行訂單 {order_id} 進入排隊佇列 (queued)")
     schedule_order_confirmed_email(order_id)
+    schedule_auto_dispatch_for_order(order_id)
     return {"success": True, "order": updated}
 
 
@@ -1147,6 +1151,94 @@ async def admin_delete_printer(
         "printers": fleet,
         "default_printer_id": printer_registry.get_default_id(),
         "message": f"已移除列印機「{clean_id}」。",
+    }
+
+
+class AdminAutoDispatchNextRequest(BaseModel):
+    enabled: bool = Field(..., description="是否開啟一次性「放行下一單自動開印」")
+    dispatch_if_queued: bool = Field(
+        default=True,
+        description="開啟當下若該機台佇列已有待印訂單且機台空閒，是否立即自動開印並自動解除放行",
+    )
+
+
+@router.post(
+    "/printers/{printer_id}/auto-dispatch-next",
+    summary="切換單台列印機的一次性「放行下一單自動開印」（開印後自動解除）",
+)
+async def admin_set_printer_auto_dispatch_next(
+    printer_id: str,
+    req: AdminAutoDispatchNextRequest,
+    identity: str = Depends(require_admin),
+):
+    drv = printer_registry.get(printer_id)
+    if not drv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"找不到列印機: {printer_id}")
+
+    if not req.enabled:
+        set_printer_auto_dispatch_state(drv.printer_id, False)
+        logger.info(f"🛑 管理員 ({identity}) 已取消機台「{drv.name}」({drv.printer_id}) 的自動放行下一單")
+        return {
+            "success": True,
+            "printer_id": drv.printer_id,
+            "printer_name": drv.name,
+            "auto_dispatch_next": False,
+            "dispatched_immediately": False,
+            "message": f"已取消「{drv.name}」的自動放行下一單設定。",
+        }
+
+    if not drv.config.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台「{drv.name}」目前已停用，無法開啟自動放行。",
+        )
+    if not drv.capabilities.supports_remote_dispatch:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台「{drv.name}」不支援遠端自動開印，無法開啟自動放行。",
+        )
+
+    telemetry = await drv.get_telemetry()
+    if telemetry.is_connected and telemetry.state in (PrinterState.PRINTING, PrinterState.PAUSED):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"機台「{drv.name}」目前仍在列印中，請待完工並清理熱床後再開啟自動放行下一單。",
+        )
+
+    set_printer_auto_dispatch_state(drv.printer_id, True)
+    logger.info(f"⚡ 管理員 ({identity}) 已開啟機台「{drv.name}」({drv.printer_id}) 一次性自動放行下一單")
+
+    if req.dispatch_if_queued and telemetry.is_connected and telemetry.state in PRINT_READY_STATES:
+        queued_for_printer = [
+            o
+            for o in order_store.list_all(limit=None)
+            if o.get("status") == "queued"
+            and (assigned := printer_registry.resolve_for_order(o)) is not None
+            and assigned.printer_id == drv.printer_id
+        ]
+        if queued_for_printer:
+            res = await execute_dispatch_next(printer_id=drv.printer_id, _auto_triggered=True)
+            if res.get("dispatched"):
+                return {
+                    "success": True,
+                    "printer_id": drv.printer_id,
+                    "printer_name": drv.name,
+                    "auto_dispatch_next": False,
+                    "dispatched_immediately": True,
+                    "order_id": res.get("order_id"),
+                    "message": (
+                        f"已立即自動開印佇列訂單 {res.get('order_id')} 至「{drv.name}」，"
+                        "並已自動解除一次性放行。"
+                    ),
+                }
+
+    return {
+        "success": True,
+        "printer_id": drv.printer_id,
+        "printer_name": drv.name,
+        "auto_dispatch_next": True,
+        "dispatched_immediately": False,
+        "message": f"已開啟「{drv.name}」自動放行：下一筆新單入列將自動開印（開印後自動解除）。",
     }
 
 

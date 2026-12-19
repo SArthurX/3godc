@@ -1422,5 +1422,156 @@ class TestMaterialFirstAutoDispatch(unittest.TestCase):
                 self.assertTrue(t_adm_small.json()["camera_mirror_horizontal"])
 
 
+class TestAutoDispatchNext(unittest.TestCase):
+    """驗證單機一次性「放行下一單自動開印」API、自動觸發開印、防撞自動解除與列印中防呆。"""
+
+    def test_one_shot_arm_auto_dispatch_and_disarm_safety(self) -> None:
+        from app.services.printer import dispatcher as dispatcher_mod
+        from app.services.printer.moonraker import PrinterTelemetry
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            rc_file = tmp / "runtime_config.json"
+            orders_file = tmp / "orders.json"
+            gcodes_dir = tmp / "gcodes"
+            gcodes_dir.mkdir(parents=True, exist_ok=True)
+
+            gcode_name1 = "aabbcc112233.gcode"
+            gcode_name2 = "ddeeff445566.gcode"
+            (gcodes_dir / gcode_name1).write_text("G28\nM104 S205\nG1 X10 Y10 E1.0\n", encoding="utf-8")
+            (gcodes_dir / gcode_name2).write_text("G28\nM104 S205\nG1 X12 Y12 E1.2\n", encoding="utf-8")
+
+            rc_store = RuntimeConfigStore(rc_file)
+            o_store = LocalOrderStore()
+            o_store._orders = {}
+            o_store._tokens = {}
+            o_store._save = lambda: None  # type: ignore[method-assign]
+            rc_store.upsert_printer(
+                {
+                    "id": "bambu_auto",
+                    "name": "Bambu Auto",
+                    "driver": "bambu_bridge",
+                    "host": "https://bambu.example.com",
+                    "is_default": True,
+                },
+                is_create=True,
+            )
+
+            admin_headers = {
+                "Authorization": "Bearer test-admin-secret",
+                "X-CloudPrint-Client": "1",
+            }
+            fake_state = {"state": PrinterState.STANDBY}
+            dispatched_orders: list[str] = []
+
+            async def fake_telemetry():
+                return PrinterTelemetry(state=fake_state["state"], is_connected=True)
+
+            async def fake_dispatch_artifact(_path, *, order):
+                dispatched_orders.append(order.get("id") or order.get("orderId"))
+                return True
+
+            with ExitStack() as stack:
+                for cm in (
+                    mock.patch.object(settings, "admin_token", "test-admin-secret"),
+                    mock.patch.object(settings, "gcode_dir", str(gcodes_dir)),
+                    mock.patch("app.services.core.runtime_config.runtime_config", rc_store),
+                    mock.patch.object(admin_router_mod, "runtime_config", rc_store),
+                    mock.patch.object(admin_router_mod, "order_store", o_store),
+                    mock.patch.object(dispatcher_mod, "runtime_config", rc_store),
+                    mock.patch.object(dispatcher_mod, "order_store", o_store),
+                ):
+                    stack.enter_context(cm)
+
+                printer_registry.reload()
+                drv = printer_registry.get("bambu_auto")
+                assert drv is not None
+                drv.get_telemetry = fake_telemetry  # type: ignore[method-assign]
+                drv.dispatch_artifact = fake_dispatch_artifact  # type: ignore[method-assign]
+
+                client = TestClient(backend_app)
+
+                # 1. 列印中不可開啟放行 -> 409
+                fake_state["state"] = PrinterState.PRINTING
+                r_busy = client.post(
+                    "/api/v1/admin/printers/bambu_auto/auto-dispatch-next",
+                    headers=admin_headers,
+                    json={"enabled": True},
+                )
+                self.assertEqual(r_busy.status_code, 409, r_busy.text)
+                self.assertFalse(drv.config.auto_dispatch_next)
+
+                # 2. 待機空床且佇列為空 -> 成功開啟待命放行並持久化
+                fake_state["state"] = PrinterState.STANDBY
+                r_arm = client.post(
+                    "/api/v1/admin/printers/bambu_auto/auto-dispatch-next",
+                    headers=admin_headers,
+                    json={"enabled": True},
+                )
+                self.assertEqual(r_arm.status_code, 200, r_arm.text)
+                self.assertTrue(r_arm.json()["auto_dispatch_next"])
+                self.assertFalse(r_arm.json()["dispatched_immediately"])
+                self.assertTrue(drv.config.auto_dispatch_next)
+                self.assertTrue(rc_store.get_printer("bambu_auto")["auto_dispatch_next"])
+
+                # 3. 第一筆新單入列 -> 自動開印並立即解除放行（一次性安全機制）
+                o_store.create({
+                    "id": "CP-AUTO-1",
+                    "orderId": "CP-AUTO-1",
+                    "status": "queued",
+                    "printer_id": "bambu_auto",
+                    "gcode_filename": gcode_name1,
+                    "filename": gcode_name1,
+                })
+                triggered1 = asyncio.run(dispatcher_mod.try_auto_dispatch_order("CP-AUTO-1"))
+                self.assertTrue(triggered1)
+                self.assertEqual(dispatched_orders, ["CP-AUTO-1"])
+                self.assertEqual(o_store.get("CP-AUTO-1")["status"], "printing")
+                self.assertFalse(drv.config.auto_dispatch_next)
+                self.assertFalse(rc_store.get_printer("bambu_auto")["auto_dispatch_next"])
+
+                # 4. 第二筆新單入列 -> 因已自動解除，不會自動開印
+                o_store.create({
+                    "id": "CP-AUTO-2",
+                    "orderId": "CP-AUTO-2",
+                    "status": "queued",
+                    "printer_id": "bambu_auto",
+                    "gcode_filename": gcode_name2,
+                    "filename": gcode_name2,
+                })
+                triggered2 = asyncio.run(dispatcher_mod.try_auto_dispatch_order("CP-AUTO-2"))
+                self.assertFalse(triggered2)
+                self.assertEqual(o_store.get("CP-AUTO-2")["status"], "queued")
+
+                # 5. 再次點擊放行時因佇列已有 CP-AUTO-2 且機台空閒 -> 立即開印並自動解除
+                r_arm_now = client.post(
+                    "/api/v1/admin/printers/bambu_auto/auto-dispatch-next",
+                    headers=admin_headers,
+                    json={"enabled": True, "dispatch_if_queued": True},
+                )
+                self.assertEqual(r_arm_now.status_code, 200, r_arm_now.text)
+                self.assertTrue(r_arm_now.json()["dispatched_immediately"])
+                self.assertEqual(r_arm_now.json()["order_id"], "CP-AUTO-2")
+                self.assertFalse(r_arm_now.json()["auto_dispatch_next"])
+                self.assertEqual(o_store.get("CP-AUTO-2")["status"], "printing")
+                self.assertEqual(dispatched_orders, ["CP-AUTO-1", "CP-AUTO-2"])
+
+                # 6. 手動取消待命放行
+                r_arm2 = client.post(
+                    "/api/v1/admin/printers/bambu_auto/auto-dispatch-next",
+                    headers=admin_headers,
+                    json={"enabled": True},
+                )
+                self.assertTrue(r_arm2.json()["auto_dispatch_next"])
+                r_disarm = client.post(
+                    "/api/v1/admin/printers/bambu_auto/auto-dispatch-next",
+                    headers=admin_headers,
+                    json={"enabled": False},
+                )
+                self.assertEqual(r_disarm.status_code, 200, r_disarm.text)
+                self.assertFalse(r_disarm.json()["auto_dispatch_next"])
+                self.assertFalse(drv.config.auto_dispatch_next)
+
+
 if __name__ == "__main__":
     unittest.main()
