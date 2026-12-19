@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, Field, field_validator
 
 from app.services.notifications.mailer import send_contact_inquiry_email
+from app.services.notifications.telegram import schedule_telegram_contact_inquiry
 
 router = APIRouter()
 
@@ -92,6 +93,12 @@ async def submit_contact_form(request: Request, req: ContactFormRequest):
     _check_contact_rate_limit(request)
 
     ok, _reason = await send_contact_inquiry_email(
+        sender_name=req.name,
+        sender_email=req.email,
+        subject=req.subject,
+        message=req.message,
+    )
+    schedule_telegram_contact_inquiry(
         sender_name=req.name,
         sender_email=req.email,
         subject=req.subject,

@@ -45,6 +45,7 @@ from .schemas import (
     TestEmailRequest,
 )
 from .templates import (
+    render_admin_new_order_email,
     render_contact_inquiry_email,
     render_order_completed_email,
     render_order_confirmed_email,
@@ -165,6 +166,16 @@ async def send_order_confirmed(payload: OrderEmailPayload):
         event="order_confirmed",
         label="訂單確認信",
         renderer=render_order_confirmed_email,
+    )
+
+
+@app.post("/send/admin-new-order", dependencies=[Depends(verify_mailer_auth)])
+async def send_admin_new_order(payload: OrderEmailPayload):
+    return await _send_order_event(
+        payload,
+        event="admin_new_order",
+        label="管理員新訂單通知信",
+        renderer=render_admin_new_order_email,
     )
 
 

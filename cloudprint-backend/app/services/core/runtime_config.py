@@ -235,6 +235,34 @@ class RuntimeConfigStore:
             "slice_timeout_sec": _clamp_int(raw.get("slice_timeout_sec"), settings.slice_timeout_sec, 15, 600),
         }
 
+    def get_notifications(self) -> dict[str, Any]:
+        """取得完整通知設定（含本機持久化 Bot Token，僅供後端通知模組使用，不可回傳前端）。"""
+        raw = self._read_raw().get("notifications") or {}
+        stored_token = str(raw.get("telegram_bot_token") or "").strip()
+        env_token = str(settings.telegram_bot_token or "").strip()
+        stored_chat = str(raw.get("telegram_chat_id") or "").strip()
+        env_chat = str(settings.telegram_chat_id or "").strip()
+        return {
+            "telegram_enabled": bool(raw.get("telegram_enabled", True)),
+            "telegram_bot_token": stored_token or env_token,
+            "telegram_chat_id": stored_chat or env_chat,
+            "admin_order_email_enabled": bool(raw.get("admin_order_email_enabled", True)),
+        }
+
+    def get_notifications_masked(self) -> dict[str, Any]:
+        """取得安全遮罩後的通知設定（供管理後台顯示，絕不回傳明文 Bot Token）。"""
+        raw = self._read_raw().get("notifications") or {}
+        stored_token = str(raw.get("telegram_bot_token") or "").strip()
+        env_token = str(settings.telegram_bot_token or "").strip()
+        effective = self.get_notifications()
+        return {
+            "telegram_enabled": effective["telegram_enabled"],
+            "has_telegram_bot_token": bool(stored_token or env_token),
+            "telegram_bot_token_from_env": bool(env_token and not stored_token),
+            "telegram_chat_id": effective["telegram_chat_id"],
+            "admin_order_email_enabled": effective["admin_order_email_enabled"],
+        }
+
     def get_max_upload_bytes(self) -> int:
         return self.get_operations()["max_upload_size_mb"] * 1024 * 1024
 
@@ -418,6 +446,7 @@ class RuntimeConfigStore:
             "coupons": self.get_coupons(),
             "site": self.get_site(),
             "operations": self.get_operations(),
+            "notifications": self.get_notifications_masked(),
             "printers": printers_masked,
             "updated_at": raw.get("updated_at"),
         }
@@ -512,6 +541,21 @@ class RuntimeConfigStore:
                     in_o.get("slice_timeout_sec"), cur_o["slice_timeout_sec"], 15, 600
                 )
                 current["operations"] = cur_o
+
+            if "notifications" in patch and isinstance(patch["notifications"], dict):
+                raw_n = dict(current.get("notifications") or {})
+                in_n = patch["notifications"]
+                if "telegram_enabled" in in_n:
+                    raw_n["telegram_enabled"] = bool(in_n["telegram_enabled"])
+                if "admin_order_email_enabled" in in_n:
+                    raw_n["admin_order_email_enabled"] = bool(in_n["admin_order_email_enabled"])
+                if "telegram_chat_id" in in_n and in_n["telegram_chat_id"] is not None:
+                    raw_n["telegram_chat_id"] = str(in_n["telegram_chat_id"]).strip()[:64]
+                if in_n.get("clear_telegram_bot_token"):
+                    raw_n["telegram_bot_token"] = ""
+                elif in_n.get("telegram_bot_token"):
+                    raw_n["telegram_bot_token"] = str(in_n["telegram_bot_token"]).strip()[:256]
+                current["notifications"] = raw_n
 
             self._write_raw(current)
             return self.get_all()

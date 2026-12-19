@@ -25,6 +25,10 @@ import httpx
 from app.config import settings
 from app.services.core.r2_storage import is_r2_upload_configured, upload_timelapse_mp4
 from app.services.core.runtime_config import runtime_config
+from app.services.notifications.telegram import (
+    schedule_telegram_order_completed,
+    schedule_telegram_order_confirmed,
+)
 from app.services.orders.store import order_store
 from app.services.printer.base import PrinterDriver
 from app.services.printer.registry import printer_registry
@@ -139,6 +143,12 @@ def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
 
     brand_name = str(order.get("brand_name") or settings.mailer_brand_name or "CloudPrint 3D").strip()
 
+    frontend_base = (settings.public_frontend_url or "").strip().rstrip("/")
+    admin_url = f"{frontend_base}/admin" if frontend_base else ""
+    material_label = str(
+        order.get("filament_display_name") or order.get("filament_type") or ""
+    ).strip()
+
     return {
         "order_id": str(order.get("external_order_id") or order_id),
         "to_email": _extract_customer_email(order),
@@ -146,6 +156,8 @@ def _build_order_payload(order: dict[str, Any]) -> dict[str, Any]:
         "brand_name": brand_name,
         "contact_email": str(site_cfg.get("contact_email") or site_cfg.get("email") or "").strip(),
         "tracking_url": tracking_url,
+        "admin_url": admin_url,
+        "material_label": material_label,
         "timelapse_url": str(order.get("timelapse_url") or "").strip(),
         "timelapse_retention_days": max(1, int(settings.timelapse_retention_days or 30)),
         "queue_position": order.get("queue_position"),
@@ -877,8 +889,74 @@ def schedule_payment_info_email(order_id: str) -> asyncio.Task[Any] | None:
     return _schedule_email(order_id, "繳費取號通知信", send_payment_info_email)
 
 
+async def send_admin_new_order_email(order_id: str, *, force: bool = False) -> dict[str, Any]:
+    """寄送「新訂單已付款通知」給工作室客服信箱（獨立冪等紀錄 notifications.admin_new_order）。"""
+    base_url = _mailer_base_url()
+    if not base_url:
+        return _log_skip(order_id, "管理員新訂單通知信", "MAILER_URL not configured")
+    notif_cfg = runtime_config.get_notifications()
+    if not force and not notif_cfg.get("admin_order_email_enabled", True):
+        return _log_skip(order_id, "管理員新訂單通知信", "admin_order_email disabled")
+    to_email = _resolve_service_email()
+    if not to_email:
+        return _log_skip(order_id, "管理員新訂單通知信", "service_email not configured")
+
+    order = order_store.get(order_id)
+    if not order:
+        return _log_skip(order_id, "管理員新訂單通知信", "order not found")
+    existing = (order.get("notifications") or {}).get("admin_new_order") or {}
+    if existing.get("sent") and not force:
+        return {"skipped": True, "reason": "already_sent"}
+
+    key = (order_id, "admin_new_order")
+    if key in _inflight:
+        return {"skipped": True, "reason": "inflight"}
+
+    payload = _build_order_payload(order)
+    payload["to_email"] = to_email
+    now_iso = datetime.now(timezone.utc).isoformat()
+    _inflight.add(key)
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                f"{base_url}/send/admin-new-order",
+                headers=_mailer_headers(),
+                json=payload,
+            )
+        if resp.status_code >= 400:
+            err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            _record_notification_state(order_id, "admin_new_order", {"sent": False, "last_attempt_at": now_iso, "error": err})
+            logger.warning(f"⚠️ 訂單 {order_id} 管理員新訂單通知信寄送失敗: {err}")
+            return {"success": False, "error": err}
+        data = resp.json()
+        _record_notification_state(
+            order_id,
+            "admin_new_order",
+            {
+                "sent": True,
+                "sent_at": now_iso,
+                "provider": data.get("provider", ""),
+                "message_id": data.get("message_id", ""),
+            },
+        )
+        logger.info(f"📧 已寄出管理員新訂單通知信: {order_id} (provider={data.get('provider')})")
+        return {"success": True, **data}
+    except Exception as e:
+        err = str(e)[:200]
+        _record_notification_state(order_id, "admin_new_order", {"sent": False, "last_attempt_at": now_iso, "error": err})
+        logger.warning(f"⚠️ 訂單 {order_id} 管理員新訂單通知信連線異常: {e}")
+        return {"success": False, "error": err}
+    finally:
+        _inflight.discard(key)
+
+
 def schedule_order_confirmed_email(order_id: str) -> asyncio.Task[Any] | None:
-    """於背景排程寄送訂單確認信（不阻塞 API 或 Webhook 回應）。"""
+    """於背景排程寄送顧客訂單確認信，並同步觸發管理員新訂單 Email 與 Telegram Bot 即時推播。"""
+    order = order_store.get(order_id) if order_id else None
+    if order:
+        schedule_telegram_order_confirmed(order)
+        if _mailer_base_url() and _resolve_service_email():
+            _schedule_coro(send_admin_new_order_email(order_id))
     return _schedule_email(order_id, "訂單確認信", send_order_confirmed_email)
 
 
@@ -888,7 +966,10 @@ def schedule_order_printing_email(order_id: str) -> asyncio.Task[Any] | None:
 
 
 def schedule_order_completed_email(order_id: str) -> asyncio.Task[Any] | None:
-    """於背景排程抓取縮時影片並寄送完工通知信（不阻塞 5 秒遙測排程或訂單查詢）。"""
+    """於背景排程抓取縮時影片並寄送完工通知信，同時推播 Telegram 完工提醒。"""
+    order = order_store.get(order_id) if order_id else None
+    if order:
+        schedule_telegram_order_completed(order)
     return _schedule_email(order_id, "完工通知信", send_order_completed_email)
 
 

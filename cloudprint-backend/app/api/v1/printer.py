@@ -24,6 +24,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Response, WebSocket
 from fastapi.responses import StreamingResponse
 
 from app.services.core.runtime_config import runtime_config
+from app.services.notifications.telegram import schedule_telegram_order_alert
 from app.services.printer.camera_auth import (
     CAMERA_TICKET_TTL_SEC,
     consume_camera_ticket_details,
@@ -373,8 +374,16 @@ async def emergency_stop(
             detail="只有管理員或當前列印訂單之合法持有者可以觸發緊急停止。",
         )
 
-    return await execute_emergency_stop(
+    result = await execute_emergency_stop(
         active_order=active_order,
         mark_all_printing=is_admin,
         printer_id=target_pid,
     )
+    if not is_admin:
+        oid = str((active_order or {}).get("id") or (active_order or {}).get("orderId") or "")
+        schedule_telegram_order_alert(
+            oid,
+            "顧客觸發緊急停止 (M112)",
+            f"機台 {target_pid or '預設機台'} 已被顧客觸發緊急停止，請立即檢視機台狀態。",
+        )
+    return result

@@ -90,10 +90,12 @@ class Settings(BaseSettings):
     public_frontend_url: str = ""
     public_backend_url: str = ""
 
-    # ── Email 通知微服務與縮時攝影設定（未設定 MAILER_URL 時自動靜默略過）──
+    # ── Email 通知微服務、Telegram Bot 與縮時攝影設定（未設定時自動靜默略過）──
     mailer_url: str = ""
     mailer_api_key: str = ""
     mailer_brand_name: str = ""
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
     timelapse_enabled: bool = True       # 列印完工時是否自動向機台抓取縮時並上傳 R2 提供高畫質連結
     timelapse_wait_timeout_sec: int = 90 # 完工後等待 Moonraker 轉檔完成之最長秒數
     timelapse_poll_interval_sec: float = 5.0

@@ -18,6 +18,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.services.notifications.mailer import schedule_order_feedback_email
+from app.services.notifications.telegram import (
+    schedule_telegram_order_feedback,
+    schedule_telegram_shipping_updated,
+)
 from app.services.orders.store import order_store, sanitize_order_for_public
 from app.services.printer.dispatcher import resolve_timeline_status
 from app.services.printer.moonraker import PrinterState
@@ -324,6 +328,13 @@ async def submit_order_feedback(
     }
     order_store.update(oid, {"feedback": feedback})
     schedule_order_feedback_email(oid, feedback)
+    fb_customer = order.get("customer") if isinstance(order.get("customer"), dict) else {}
+    schedule_telegram_order_feedback(
+        order_id=oid,
+        customer_name=str(fb_customer.get("name") or order.get("customer_name") or "貴賓"),
+        tags=clean_tags,
+        comment=clean_comment,
+    )
 
     return {
         "success": True,
@@ -400,6 +411,11 @@ async def update_order_shipping(
     updates["customer"] = customer
 
     updated = order_store.update(oid, updates) or {**order, **updates}
+    schedule_telegram_shipping_updated(
+        order_id=oid,
+        customer_name=str(customer.get("name") or updated.get("customer_name") or ""),
+        shipping=shipping,
+    )
     enriched_updated = dict(updated)
     enriched_updated.update(
         resolve_order_filament_meta(enriched_updated, driver=printer_registry.resolve_for_order(enriched_updated))

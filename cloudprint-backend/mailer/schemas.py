@@ -37,6 +37,8 @@ class OrderEmailPayload(BaseModel):
     tracking_number: str = Field(default="", max_length=64)
     shipped_at: str = Field(default="", max_length=64)
     finished_at: str = Field(default="", max_length=64)
+    admin_url: str = Field(default="", max_length=512)
+    material_label: str = Field(default="", max_length=128)
 
 
 class TestEmailRequest(BaseModel):

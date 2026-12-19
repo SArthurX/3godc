@@ -554,3 +554,65 @@ def render_order_feedback_email(payload: OrderFeedbackNotifyPayload, cfg: Mailer
     if admin_url:
         text_lines.extend(["", f"管理後台連結：{admin_url}"])
     return subject, html_body, "\n".join(text_lines)
+
+
+def render_admin_new_order_email(payload: OrderEmailPayload, cfg: MailerConfig) -> tuple[str, str, str]:
+    brand = sanitize_header_text(payload.brand_name or cfg.from_name or "CloudPrint 3D", 80)
+    oid = sanitize_header_text(payload.order_id, 64)
+    customer_name = (payload.customer_name or "貴賓").strip()
+    admin_url = sanitize_http_url(payload.admin_url)
+
+    rows = [
+        _info_row("訂單編號", oid),
+        _info_row("訂購人", customer_name),
+        _info_row("付款狀態", payload.payment_label or "已付款確認"),
+    ]
+    if payload.total_price is not None:
+        rows.append(_info_row("實付總金額", f"NT$ {payload.total_price:,}"))
+    if payload.weight_g is not None:
+        rows.append(_info_row("模型克重", f"{payload.weight_g:.1f} g"))
+    if payload.estimated_print_time_human:
+        rows.append(_info_row("預估列印工時", payload.estimated_print_time_human))
+    if payload.material_label:
+        rows.append(_info_row("指定線材", payload.material_label))
+    if payload.printer_name:
+        rows.append(_info_row("分配機台", payload.printer_name))
+    store_line = " ".join(p for p in (payload.store_name, f"({payload.store_id})" if payload.store_id else "") if p)
+    if store_line:
+        rows.append(_info_row("7-11 取件門市", store_line))
+
+    subject = sanitize_header_text(
+        f"【{brand} 後台通知】新訂單成立 #{oid}"
+        + (f"（NT$ {payload.total_price:,}）" if payload.total_price is not None else "")
+    )
+    html_body = _render_shell(
+        brand_name=brand,
+        eyebrow="NEW PAID ORDER",
+        title=f"新訂單 #{oid} 已付款進入佇列",
+        intro=f"顧客 {customer_name} 已完成付款。請前往管理後台檢視 3D 切片預覽，確認模型結構無誤後安排上機列印。",
+        body_html=_info_card(rows),
+        cta_url=admin_url,
+        cta_label="前往管理後台審單開印",
+        contact_email="",
+    )
+
+    text_lines = [
+        f"【{brand} 後台通知】新訂單成立 #{oid}",
+        "",
+        f"- 訂單編號：{oid}",
+        f"- 訂購人：{customer_name}",
+        f"- 付款狀態：{payload.payment_label or '已付款確認'}",
+    ]
+    if payload.total_price is not None:
+        text_lines.append(f"- 實付總金額：NT$ {payload.total_price:,}")
+    if payload.weight_g is not None:
+        text_lines.append(f"- 模型克重：{payload.weight_g:.1f} g")
+    if payload.estimated_print_time_human:
+        text_lines.append(f"- 預估工時：{payload.estimated_print_time_human}")
+    if payload.material_label:
+        text_lines.append(f"- 指定線材：{payload.material_label}")
+    if store_line:
+        text_lines.append(f"- 7-11 取件門市：{store_line}")
+    if admin_url:
+        text_lines.extend(["", f"管理後台連結：{admin_url}"])
+    return subject, html_body, "\n".join(text_lines)

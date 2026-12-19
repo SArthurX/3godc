@@ -131,6 +131,7 @@ async def _order_status_sync():
     """多機台背景排程：每 5 秒巡迴所有支援遙測之列印機，廣播 SSE 並精準同步該機台之 printing 訂單。"""
     from app.commerce.router import schedule_partner_status_callback
     from app.services.notifications.mailer import schedule_order_completed_email
+    from app.services.notifications.telegram import schedule_telegram_order_alert
     from app.services.orders.store import order_store
     from app.services.printer.registry import printer_registry
 
@@ -201,6 +202,11 @@ async def _order_status_sync():
                                 f"狀態: {t.state.value}, 檔案: {current or order_file})"
                             )
                             updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                            schedule_telegram_order_alert(
+                                oid,
+                                "機台列印異常／中止",
+                                f"機台 {drv.name} ({drv.printer_id}) 回報狀態 {t.state.value}，請確認作品與熱床狀況。",
+                            )
                             transitioned_event = "failed"
                         elif action == "fail_never_started":
                             logger.warning(
@@ -208,6 +214,11 @@ async def _order_status_sync():
                                 f"{drv.printer_id} 偵測到列印狀態（目前狀態: {t.state.value}），標記為 failed（不誤發完工信）"
                             )
                             updated_order = order_store.update(oid, {"status": "failed", "finished_at": now_iso})
+                            schedule_telegram_order_alert(
+                                oid,
+                                "開印逾時未啟動",
+                                f"機台 {drv.name} ({drv.printer_id}) 超過 {int(never_started_timeout_sec)} 秒未進入列印（目前狀態: {t.state.value}）。",
+                            )
                             transitioned_event = "failed"
 
                         if transitioned_event and updated_order:
