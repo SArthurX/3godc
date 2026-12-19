@@ -87,6 +87,7 @@ async function openModal() {
         sub_type: 'UNIMARTC2C',
         is_collection: 'N',
         device: mobile ? '1' : '0',
+        return_path: window.location.pathname || '/checkout',
       }),
     })
     if (resp.ok) {

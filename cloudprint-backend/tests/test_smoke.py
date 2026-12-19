@@ -623,6 +623,63 @@ class TestECPayCreditFlow(unittest.TestCase):
                 self.assertNotIn("</script><script>alert(1)</script>", map_cb.text)
                 self.assertIn("\\u003c/script\\u003e", map_cb.text)
                 self.assertEqual(map_cb.headers.get("x-content-type-options"), "nosniff")
+
+                # 4c. 訂單頁重選門市：return_path 經 ExtraData session 安全導回原訂單頁，並攔截開放重導向
+                map_order = client.post(
+                    "/api/v1/commerce/logistics/map",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={
+                        "sub_type": "UNIMARTC2C",
+                        "is_collection": "N",
+                        "device": "1",
+                        "return_path": "/order/CP20261219-abc123",
+                    },
+                )
+                self.assertEqual(map_order.status_code, 200, map_order.text)
+                order_extra = map_order.json()["fields"]["ExtraData"]
+                self.assertTrue(order_extra)
+                map_order_cb = client.post(
+                    "/api/v1/commerce/logistics/map/callback",
+                    content=urllib.parse.urlencode(
+                        {
+                            "CVSStoreID": "991182",
+                            "CVSStoreName": "信義門市",
+                            "CVSAddress": "台北市信義區",
+                            "ExtraData": order_extra,
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(map_order_cb.status_code, 200)
+                self.assertIn("/order/CP20261219-abc123#cvs_store=", map_order_cb.text)
+
+                map_evil = client.post(
+                    "/api/v1/commerce/logistics/map",
+                    headers={"X-CloudPrint-Client": "1"},
+                    json={
+                        "sub_type": "UNIMARTC2C",
+                        "is_collection": "N",
+                        "device": "1",
+                        "return_path": "//evil.example/phish",
+                    },
+                )
+                self.assertEqual(map_evil.status_code, 200, map_evil.text)
+                evil_extra = map_evil.json()["fields"]["ExtraData"]
+                map_evil_cb = client.post(
+                    "/api/v1/commerce/logistics/map/callback",
+                    content=urllib.parse.urlencode(
+                        {
+                            "CVSStoreID": "991182",
+                            "CVSStoreName": "信義門市",
+                            "CVSAddress": "台北市信義區",
+                            "ExtraData": evil_extra,
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                self.assertEqual(map_evil_cb.status_code, 200)
+                self.assertNotIn("evil.example", map_evil_cb.text)
+                self.assertIn("/checkout#cvs_store=", map_evil_cb.text)
                 cfg_store.update({"commerce": {"logistics_provider": "mock"}})
 
                 # 5. 舊的嘗試編號 (trade_no_1) 失敗回調不應覆蓋較新的 trade_no_2

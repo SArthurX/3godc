@@ -718,8 +718,14 @@ async function retryPayment() {
 async function checkOrderSource() {
   const currentId = route.params.id
   const token = extractFragmentToken() || (currentId ? sessionStorage.getItem(`order_token_${currentId}`) : '') || ''
-  if (currentId && currentId !== 'search' && token) {
-    sessionStorage.setItem(`order_token_${currentId}`, token)
+  if (currentId && currentId !== 'search') {
+    if (token) {
+      sessionStorage.setItem(`order_token_${currentId}`, token)
+    }
+    const savedPhone = sessionStorage.getItem(`order_phone_${currentId}`) || ''
+    if (savedPhone && !verifiedPhone.value) {
+      verifiedPhone.value = savedPhone
+    }
   }
 
   // If route is explicitly 'search', force search form view
@@ -813,7 +819,10 @@ async function handleSearch(customId) {
     if (resp.ok) {
       const data = await resp.json()
       const resolvedId = data.id || data.orderId || targetId
-      if (phone) verifiedPhone.value = phone
+      if (phone) {
+        verifiedPhone.value = phone
+        sessionStorage.setItem(`order_phone_${resolvedId}`, phone)
+      }
       orderData.value = data
       hasOrderData.value = true
       orderQueuePos.value = data.queue_position || (data.status === 'queued' ? 1 : 0)
@@ -1018,7 +1027,7 @@ onUnmounted(() => {
           查詢訂單製作進度
         </h2>
         <p class="text-xs sm:text-sm text-warm-gray leading-relaxed mb-8 max-w-sm mx-auto font-light">
-          請輸入您的 CloudPrint 訂單編號，即時查閱工房機台溫度、排程進度與即時影像。
+          請輸入您的 CloudPrint 訂單編號，查閱排程進度與即時影像。
         </p>
 
         <!-- Search Form -->
@@ -1399,7 +1408,7 @@ onUnmounted(() => {
         <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-clay/60 mb-5">
           <div>
             <p class="text-[10px] tracking-[0.2em] uppercase text-warm-gray mb-0.5">Order Feedback</p>
-            <h2 class="font-heading text-xl text-charcoal font-medium">成品驗收與回饋</h2>
+            <h2 class="font-heading text-xl text-charcoal font-medium">建議回饋</h2>
           </div>
           <span
             v-if="existingFeedback && !feedbackEditing"

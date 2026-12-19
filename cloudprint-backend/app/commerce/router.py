@@ -906,10 +906,29 @@ class LogisticsMapRequest(BaseModel):
     sub_type: str = Field(default="UNIMARTC2C", description="超商類型：UNIMARTC2C (7-11 店到店)")
     is_collection: str = Field(default="N", description="是否取貨付款 (Y/N)")
     device: str = Field(default="0", pattern=r"^[01]$", description="裝置類型：0=PC 電腦版、1=Mobile 行動版")
+    return_path: str = Field(
+        default="/checkout",
+        max_length=256,
+        description="選店完成後同頁導回之前端相對路徑",
+    )
+
+
+def _sanitize_map_return_path(raw_path: str | None) -> str:
+    """僅允許站內相對路徑（以單一 / 開頭且不含空白與換行），防止開放重導向。"""
+    cleaned = (raw_path or "").strip().split("#", 1)[0]
+    if (
+        not cleaned
+        or not cleaned.startswith("/")
+        or cleaned.startswith("//")
+        or any(ch.isspace() for ch in cleaned)
+        or "\\" in cleaned
+    ):
+        return "/checkout"
+    return cleaned
 
 
 @router.post("/logistics/map", summary="取得超商電子地圖 (7-11) 選店跳轉表單")
-async def create_logistics_map(req: LogisticsMapRequest):
+async def create_logistics_map(req: LogisticsMapRequest, request: Request):
     gateway = get_logistics_gateway()
     if not gateway:
         return {"provider": "mock", "action": "mock"}
@@ -920,12 +939,22 @@ async def create_logistics_map(req: LogisticsMapRequest):
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="尚未設定有效的 PUBLIC_BACKEND_URL，無法開啟超商電子地圖回呼。",
         )
+    frontend_base = (settings.public_frontend_url or "").strip().rstrip("/")
+    if not frontend_base.startswith(("https://", "http://")):
+        req_origin = _origin_from_url(request.headers.get("origin") or "")
+        frontend_base = req_origin if req_origin != "*" else ""
+    clean_return_path = _sanitize_map_return_path(req.return_path)
+    fallback_url = f"{frontend_base}{clean_return_path}" if frontend_base else clean_return_path
+    target_origin = _origin_from_url(frontend_base)
+    map_sid = register_map_session(target_origin, fallback_url)
+
     reply_url = f"{backend_base}/api/v1/commerce/logistics/map/callback"
     try:
         res = gateway.build_map_Redirect(
             sub_type=req.sub_type,
             is_collection=req.is_collection,
             server_reply_url=reply_url,
+            extra_data=map_sid,
             device=req.device,
         )
     except PaymentConfigError as e:
@@ -1001,7 +1030,7 @@ async def logistics_map_callback(request: Request):
 <body>
   <div class="card">
     <h3>✓ 已選取 {safe_name} ({safe_id})</h3>
-    <p>正在返回結帳頁面...</p>
+    <p>正在返回原頁面...</p>
   </div>
   <script>
     (function() {{
