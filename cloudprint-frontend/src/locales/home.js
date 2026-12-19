@@ -114,9 +114,12 @@ export const homeZh = {
 
   printables: {
     divider: '或貼上 Printables 網址',
+    dividerPrefix: '或貼上 ',
+    dividerSuffix: ' 網址',
     urlInputAria: 'Printables 模型網址',
     resolving: '解析中…',
     importButton: '匯入模型',
+    visitSiteButton: '前往網站',
     policyNote: 'Printables 功能因官方政策可能有所改動，若下載失敗請至官方頁面下載模型後上傳。',
     resetUrl: '重新輸入',
     chooseFilePrompt: '此模型有 {count} 個模型檔（STL / 3MF），請選擇要列印的檔案：',
@@ -326,9 +329,12 @@ export const homeEn = {
 
   printables: {
     divider: 'Or paste a Printables URL',
+    dividerPrefix: 'Or paste a ',
+    dividerSuffix: ' URL',
     urlInputAria: 'Printables model URL',
     resolving: 'Loading…',
     importButton: 'Import',
+    visitSiteButton: 'Visit Site',
     policyNote: 'Direct import depends on Printables availability. If download fails, grab the file there and upload it above.',
     resetUrl: 'Change URL',
     chooseFilePrompt: 'This model includes {count} files (STL / 3MF). Choose one to print:',

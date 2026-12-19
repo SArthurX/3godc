@@ -196,7 +196,7 @@ async function handleSubmit() {
 
   if (combineChecking.value || props.submitting) return
 
-  // 若顧客已輸入合併訂單編號但忘記按「驗證合併」，送出前自動協助驗證
+  // 若顧客已輸入合併訂單編號但忘記按「合併」，送出前自動協助驗證
   if (combineOrderInput.value.trim() && !appliedCombine.value) {
     const ok = await verifyCombineOrder()
     if (!ok) return

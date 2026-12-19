@@ -167,7 +167,14 @@ function cancel() {
   <div class="w-full">
     <div class="flex items-center gap-4 mb-5">
       <span class="flex-1 h-px bg-clay"></span>
-      <span class="text-xs tracking-[0.2em] uppercase text-warm-gray">{{ t('printables.divider') }}</span>
+      <span class="text-xs tracking-[0.2em] uppercase text-warm-gray">
+        {{ t('printables.dividerPrefix') }}<a
+          href="https://www.printables.com"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="text-terracotta hover:text-copper underline underline-offset-4 transition-colors"
+        >Printables</a>{{ t('printables.dividerSuffix') }}
+      </span>
       <span class="flex-1 h-px bg-clay"></span>
     </div>
 
@@ -184,11 +191,23 @@ function cancel() {
           :aria-label="t('printables.urlInputAria')"
           class="flex-1 min-w-0 px-4 py-3 rounded-lg border border-clay bg-cream text-sm text-charcoal placeholder:text-light-gray focus:outline-none focus:border-terracotta transition-colors disabled:opacity-60"
         />
+        <a
+          v-if="status === 'idle' && !url.trim()"
+          id="printables-submit"
+          href="https://www.printables.com"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="shrink-0 inline-flex items-center gap-1 px-5 py-3 rounded-lg border border-terracotta text-terracotta text-sm tracking-wide hover:bg-terracotta hover:text-cream transition-colors"
+        >
+          <span>{{ t('printables.visitSiteButton') }}</span>
+          <span aria-hidden="true">↗</span>
+        </a>
         <button
+          v-else
           id="printables-submit"
           type="submit"
-          :disabled="status === 'resolving' || !url.trim()"
-          class="shrink-0 px-5 py-3 rounded-lg border border-terracotta text-terracotta text-sm tracking-wide hover:bg-terracotta hover:text-cream transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          :disabled="status === 'resolving'"
+          class="shrink-0 px-5 py-3 rounded-lg border border-terracotta text-terracotta text-sm tracking-wide hover:bg-terracotta hover:text-cream transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
           {{ status === 'resolving' ? t('printables.resolving') : t('printables.importButton') }}
         </button>

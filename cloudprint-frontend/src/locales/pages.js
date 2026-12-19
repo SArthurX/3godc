@@ -91,7 +91,7 @@ export const pagesZh = {
     combineFieldLabel: '合併訂單免運（選填）',
     combineFieldPlaceholder: '輸入尚未出貨的原訂單編號（例：CP20261219-xxxx）',
     combineFieldHint: '若您有同門號且尚未出貨的訂單，填入單號驗證通過即可併箱寄出、本單免運費。',
-    combineVerifyBtn: '驗證合併',
+    combineVerifyBtn: '合併',
     combineVerifyingBtn: '驗證中…',
     combineRemoveBtn: '取消合併',
     combineFreeBadge: '合併免運',
