@@ -104,6 +104,23 @@ export function formatApiError(code, fallbackDetail = '') {
   return fallbackDetail || t('errors.GENERIC')
 }
 
+export function localizeSiteText(raw) {
+  const text = String(raw || '').trim()
+  if (!text || locale.value !== 'en') return text
+  const normalized = text.replace(/\s+/g, ' ')
+  const exactMap = {
+    '台灣・台北市': 'Taipei, Taiwan',
+    '台灣·台北市': 'Taipei, Taiwan',
+    '台灣 台北市': 'Taipei, Taiwan',
+    '台北市': 'Taipei, Taiwan',
+  }
+  if (exactMap[normalized]) return exactMap[normalized]
+  return normalized
+    .replace(/^週一至週五\s*/, 'Mon–Fri ')
+    .replace(/^週一至週六\s*/, 'Mon–Sat ')
+    .replace(/^每日\s*/, 'Daily ')
+}
+
 export function useI18n() {
   return {
     locale,
@@ -113,5 +130,6 @@ export function useI18n() {
     t,
     formatDuration,
     formatApiError,
+    localizeSiteText,
   }
 }

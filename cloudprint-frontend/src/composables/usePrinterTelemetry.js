@@ -50,7 +50,9 @@ export function usePrinterTelemetry() {
 
     const query = currentPrinterId ? `?printer_id=${encodeURIComponent(currentPrinterId)}` : ''
     const url = `/api/v1/printer/telemetry/stream${query}`
-    console.log('[Telemetry] 連線 SSE:', url)
+    if (import.meta.env.DEV) {
+      console.log('[Telemetry] 連線 SSE:', url)
+    }
 
     eventSource = new EventSource(url)
 
@@ -85,6 +87,7 @@ export function usePrinterTelemetry() {
   }
 
   function disconnect() {
+    const hadConnection = Boolean(eventSource || retryTimeout)
     if (retryTimeout) {
       clearTimeout(retryTimeout)
       retryTimeout = null
@@ -95,7 +98,9 @@ export function usePrinterTelemetry() {
     }
     connected.value = false
     retryCount = 0
-    console.log('[Telemetry] SSE 已斷線')
+    if (hadConnection && import.meta.env.DEV) {
+      console.log('[Telemetry] SSE 已斷線')
+    }
   }
 
   return {

@@ -11,7 +11,7 @@ import {
 } from './composables/useSiteConfig.js'
 import { useOnboardingGuide } from './composables/useOnboardingGuide.js'
 import { DARK_MODE_ENABLED, isDarkTheme, initTheme, toggleTheme } from './composables/useTheme.js'
-import { isEnglish, toggleLocale, t } from './composables/useI18n.js'
+import { isEnglish, toggleLocale, t, localizeSiteText } from './composables/useI18n.js'
 import BrandLogo from './components/BrandLogo.vue'
 import GuideModal from './components/GuideModal.vue'
 
@@ -116,8 +116,8 @@ watch(
 
 const footerContactItems = computed(() => {
   const items = []
-  if (contactInfo.location) items.push({ key: 'location', label: t('footer.studio'), text: contactInfo.location })
-  if (contactInfo.hours) items.push({ key: 'hours', label: t('footer.hours'), text: contactInfo.hours })
+  if (contactInfo.location) items.push({ key: 'location', label: t('footer.studio'), text: localizeSiteText(contactInfo.location) })
+  if (contactInfo.hours) items.push({ key: 'hours', label: t('footer.hours'), text: localizeSiteText(contactInfo.hours) })
   if (contactInfo.email) items.push({ key: 'email', label: t('footer.email'), text: contactInfo.email, href: `mailto:${contactInfo.email}` })
   if (contactInfo.phone) items.push({ key: 'phone', label: t('footer.phone'), text: contactInfo.phone, href: `tel:${contactInfo.phone}` })
   return items

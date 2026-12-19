@@ -1070,9 +1070,9 @@ onUnmounted(() => {
         </div>
 
         <p class="text-xs tracking-[0.2em] uppercase text-warm-gray mb-2">{{ t('order.trackingEyebrow') }}</p>
-        <h2 class="font-heading text-3xl text-charcoal font-medium mb-3">
+        <h1 class="font-heading text-3xl text-charcoal font-medium mb-3">
           {{ t('order.searchTitle') }}
-        </h2>
+        </h1>
         <p class="text-xs sm:text-sm text-warm-gray leading-relaxed mb-8 max-w-sm mx-auto font-light">
           {{ t('order.searchSubtitle') }}
         </p>
@@ -1080,12 +1080,15 @@ onUnmounted(() => {
         <!-- Search Form -->
         <form @submit.prevent="handleSearch()" class="space-y-4">
           <div class="relative text-left">
-            <label class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2 font-body">
+            <label for="order-search-id" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2 font-body">
               {{ t('order.searchOrderIdLabel') }}
             </label>
             <input
+              id="order-search-id"
+              name="order_id"
               v-model="searchQuery"
               type="text"
+              autocomplete="off"
               :placeholder="t('order.searchOrderIdPlaceholder')"
               class="w-full border border-clay rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta transition-colors text-sm font-body tracking-wider"
               required
@@ -1093,12 +1096,15 @@ onUnmounted(() => {
           </div>
 
           <div class="relative text-left">
-            <label class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2 font-body">
+            <label for="order-search-phone" class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2 font-body">
               {{ t('order.searchPhoneLabel') }}
             </label>
             <input
+              id="order-search-phone"
+              name="phone"
               v-model="searchPhone"
               type="tel"
+              autocomplete="tel"
               :placeholder="t('order.searchPhonePlaceholder')"
               class="w-full border border-clay rounded px-4 py-3 bg-cream text-charcoal placeholder-light-gray focus:outline-none focus:border-terracotta transition-colors text-sm font-body tracking-wider"
             />

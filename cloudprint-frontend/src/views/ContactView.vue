@@ -3,7 +3,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { contactInfo, loadSiteConfig } from '../composables/useSiteConfig.js'
 import { useI18n } from '../composables/useI18n.js'
 
-const { t, formatApiError } = useI18n()
+const { t, formatApiError, localizeSiteText } = useI18n()
 
 onMounted(() => {
   loadSiteConfig()
@@ -181,12 +181,12 @@ const disclaimers = computed(() => [
 
           <div>
             <dt class="text-xs tracking-[0.15em] uppercase text-light-gray mb-1">{{ t('contact.labelHours') }}</dt>
-            <dd class="text-charcoal font-medium">{{ contactInfo.hours || '—' }}</dd>
+            <dd class="text-charcoal font-medium">{{ localizeSiteText(contactInfo.hours) || '—' }}</dd>
           </div>
 
           <div>
             <dt class="text-xs tracking-[0.15em] uppercase text-light-gray mb-1">{{ t('contact.labelStudio') }}</dt>
-            <dd class="text-charcoal font-medium">{{ contactInfo.location || '—' }}</dd>
+            <dd class="text-charcoal font-medium">{{ localizeSiteText(contactInfo.location) || '—' }}</dd>
           </div>
         </dl>
       </address>
