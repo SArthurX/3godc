@@ -4,6 +4,7 @@ import { ref, computed, onMounted } from 'vue'
 import { pricingInfo, contactInfo, slicerConfig, loadSiteConfig, formatPricePerMinute } from './composables/useSiteConfig.js'
 import { useOnboardingGuide } from './composables/useOnboardingGuide.js'
 import { DARK_MODE_ENABLED, isDarkTheme, initTheme, toggleTheme } from './composables/useTheme.js'
+import { isEnglish, toggleLocale, t } from './composables/useI18n.js'
 import BrandLogo from './components/BrandLogo.vue'
 import GuideModal from './components/GuideModal.vue'
 
@@ -31,10 +32,10 @@ function onGuideNavClick(event, navigate) {
 
 const footerContactItems = computed(() => {
   const items = []
-  if (contactInfo.location) items.push({ key: 'location', label: '工作室', text: contactInfo.location })
-  if (contactInfo.hours) items.push({ key: 'hours', label: '服務時間', text: contactInfo.hours })
-  if (contactInfo.email) items.push({ key: 'email', label: '信箱', text: contactInfo.email, href: `mailto:${contactInfo.email}` })
-  if (contactInfo.phone) items.push({ key: 'phone', label: '電話', text: contactInfo.phone, href: `tel:${contactInfo.phone}` })
+  if (contactInfo.location) items.push({ key: 'location', label: t('footer.studio'), text: contactInfo.location })
+  if (contactInfo.hours) items.push({ key: 'hours', label: t('footer.hours'), text: contactInfo.hours })
+  if (contactInfo.email) items.push({ key: 'email', label: t('footer.email'), text: contactInfo.email, href: `mailto:${contactInfo.email}` })
+  if (contactInfo.phone) items.push({ key: 'phone', label: t('footer.phone'), text: contactInfo.phone, href: `tel:${contactInfo.phone}` })
   return items
 })
 
@@ -62,7 +63,7 @@ function onPricingFocusOut(event) {
           </div>
           <div>
             <span class="font-heading text-xl text-charcoal tracking-wide">CloudPrint</span>
-            <span class="hidden sm:inline text-xs text-light-gray ml-2 tracking-[0.15em] uppercase">3D 雲端列印</span>
+            <span class="hidden sm:inline text-xs text-light-gray ml-2 tracking-[0.15em] uppercase">{{ t('common.brandSubtitle') }}</span>
           </div>
         </router-link>
 
@@ -85,7 +86,7 @@ function onPricingFocusOut(event) {
               class="inline-flex items-center gap-1 text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide cursor-pointer whitespace-nowrap"
               :class="{ 'text-charcoal': pricingOpen }"
             >
-              <span>價目表</span>
+              <span>{{ t('nav.pricing') }}</span>
               <svg
                 aria-hidden="true"
                 class="w-3.5 h-3.5 text-light-gray transition-transform duration-200"
@@ -105,7 +106,7 @@ function onPricingFocusOut(event) {
             <div
               id="pricing-popover"
               role="region"
-              aria-label="計價方式與價目表"
+              :aria-label="t('pricingGuide.ariaLabel')"
               class="fixed left-4 right-4 top-16 sm:absolute sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:top-full sm:w-80 pt-3 z-50 transition-all duration-200 ease-out origin-top"
               :class="
                 pricingOpen
@@ -119,7 +120,7 @@ function onPricingFocusOut(event) {
                     <span class="text-[10px] tracking-[0.2em] uppercase text-light-gray block mb-0.5">
                       PRICING GUIDE
                     </span>
-                    <p class="font-heading text-lg text-charcoal font-medium">計價方式</p>
+                    <p class="font-heading text-lg text-charcoal font-medium">{{ t('pricingGuide.title') }}</p>
                   </div>
                   <span class="inline-flex items-center gap-1.5 text-[10px] tracking-wider text-terracotta border border-terracotta/30 bg-terracotta/10 px-2 py-0.5 rounded max-w-[140px] truncate">
                     <span
@@ -134,33 +135,33 @@ function onPricingFocusOut(event) {
                 <!-- 計價項目 -->
                 <dl class="space-y-2.5 text-xs mb-4">
                   <div class="flex items-baseline justify-between">
-                    <dt class="tracking-[0.08em] text-warm-gray">耗材單價</dt>
+                    <dt class="tracking-[0.08em] text-warm-gray">{{ t('pricingGuide.filamentUnit') }}</dt>
                     <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
                     <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.pricePerGram }} / g</dd>
                   </div>
 
                   <div v-if="pricingInfo.pricePerHour > 0" class="flex items-baseline justify-between">
-                    <dt class="tracking-[0.08em] text-warm-gray">機台工時費</dt>
+                    <dt class="tracking-[0.08em] text-warm-gray">{{ t('pricingGuide.machineTime') }}</dt>
                     <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
-                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricePerMinuteLabel }} / 分鐘</dd>
+                    <dd class="text-charcoal font-medium tabular-nums">{{ t('pricingGuide.perMinute', { price: pricePerMinuteLabel }) }}</dd>
                   </div>
 
                   <div class="flex items-baseline justify-between">
-                    <dt class="tracking-[0.08em] text-warm-gray">最低起印費</dt>
+                    <dt class="tracking-[0.08em] text-warm-gray">{{ t('pricingGuide.minPrintFee') }}</dt>
                     <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
-                    <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.minPrintFee }} / 件</dd>
+                    <dd class="text-charcoal font-medium tabular-nums">{{ t('pricingGuide.perPiece', { price: pricingInfo.minPrintFee }) }}</dd>
                   </div>
 
                   <div class="flex items-baseline justify-between">
-                    <dt class="tracking-[0.08em] text-warm-gray">超商取貨運費</dt>
+                    <dt class="tracking-[0.08em] text-warm-gray">{{ t('pricingGuide.cvsShipping') }}</dt>
                     <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
                     <dd class="text-charcoal font-medium tabular-nums">NT$ {{ pricingInfo.cvsShippingFee }}</dd>
                   </div>
 
                   <div v-if="pricingInfo.freeShippingThreshold > 0" class="flex items-baseline justify-between">
-                    <dt class="tracking-[0.08em] text-warm-gray">免運門檻</dt>
+                    <dt class="tracking-[0.08em] text-warm-gray">{{ t('pricingGuide.freeShippingThreshold') }}</dt>
                     <span aria-hidden="true" class="flex-1 mx-2.5 border-b border-dotted border-clay/80"></span>
-                    <dd class="text-sage font-medium tabular-nums">滿 NT$ {{ pricingInfo.freeShippingThreshold }}</dd>
+                    <dd class="text-sage font-medium tabular-nums">{{ t('pricingGuide.overAmount', { price: pricingInfo.freeShippingThreshold }) }}</dd>
                   </div>
                 </dl>
 
@@ -168,22 +169,22 @@ function onPricingFocusOut(event) {
                 <div class="rounded-lg bg-linen/70 border border-clay/60 px-3.5 py-2.5 text-[11px] space-y-1 text-warm-gray">
                   <p class="font-medium text-charcoal">
                     <template v-if="pricingInfo.pricePerHour > 0">
-                      印製費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }} + 分鐘 × NT$ {{ pricePerMinuteLabel }}⌉)
+                      {{ t('pricingGuide.formulaWithTime', { min: pricingInfo.minPrintFee, perGram: pricingInfo.pricePerGram, perMin: pricePerMinuteLabel }) }}
                     </template>
                     <template v-else>
-                      材料費 = max(NT$ {{ pricingInfo.minPrintFee }}, ⌈克重 × NT$ {{ pricingInfo.pricePerGram }}⌉)
+                      {{ t('pricingGuide.formulaWeightOnly', { min: pricingInfo.minPrintFee, perGram: pricingInfo.pricePerGram }) }}
                     </template>
                   </p>
                   <p>
-                    總價 = {{ pricingInfo.pricePerHour > 0 ? '印製費' : '材料費' }} + 運費 NT$ {{ pricingInfo.cvsShippingFee }}
+                    {{ pricingInfo.pricePerHour > 0 ? t('pricingGuide.totalWithTime', { ship: pricingInfo.cvsShippingFee }) : t('pricingGuide.totalWeightOnly', { ship: pricingInfo.cvsShippingFee }) }}
                     <span v-if="pricingInfo.freeShippingThreshold > 0" class="text-sage">
-                      （滿 NT$ {{ pricingInfo.freeShippingThreshold }} 免運）
+                      {{ t('pricingGuide.freeShipNote', { threshold: pricingInfo.freeShippingThreshold }) }}
                     </span>
                   </p>
                 </div>
 
                 <p class="mt-3 text-[11px] text-light-gray leading-relaxed">
-                  上傳 STL / 3MF 後，系統會透過切片引擎計算實際耗材克重{{ pricingInfo.pricePerHour > 0 ? '與預估工時' : '（含必要支撐）' }}並即時報價。
+                  {{ pricingInfo.pricePerHour > 0 ? t('pricingGuide.footnoteWithTime') : t('pricingGuide.footnoteWeightOnly') }}
                 </p>
               </div>
             </div>
@@ -197,7 +198,7 @@ function onPricingFocusOut(event) {
               class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide whitespace-nowrap"
               :class="{ 'text-charcoal font-medium': isGuide }"
             >
-              使用教學
+              {{ t('nav.guide') }}
             </a>
           </router-link>
 
@@ -207,7 +208,7 @@ function onPricingFocusOut(event) {
             class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide whitespace-nowrap"
             :class="{ 'text-charcoal font-medium': isContact }"
           >
-            聯絡我們
+            {{ t('nav.contact') }}
           </router-link>
 
           <router-link
@@ -215,23 +216,36 @@ function onPricingFocusOut(event) {
             class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide whitespace-nowrap"
             :class="{ 'text-charcoal font-medium': isHome }"
           >
-            代印服務
+            {{ t('nav.service') }}
           </router-link>
 
           <router-link
             to="/order/search"
             class="text-xs sm:text-sm text-warm-gray hover:text-charcoal transition-colors duration-300 tracking-wide whitespace-nowrap"
           >
-            訂單查詢
+            {{ t('nav.trackOrder') }}
           </router-link>
+
+          <!-- 語系切換 (繁中 / EN) -->
+          <button
+            type="button"
+            @click="toggleLocale"
+            :aria-label="t('nav.switchLangAria')"
+            :title="t('nav.switchLangTitle')"
+            class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-clay/80 bg-oatmeal/60 hover:border-terracotta text-[11px] font-medium tracking-wider text-warm-gray hover:text-charcoal transition-colors duration-200 cursor-pointer shrink-0"
+          >
+            <span :class="!isEnglish ? 'text-charcoal font-semibold' : 'opacity-55'">中</span>
+            <span aria-hidden="true" class="text-clay">/</span>
+            <span :class="isEnglish ? 'text-terracotta font-semibold' : 'opacity-55'">EN</span>
+          </button>
 
           <!-- 主題切換（目前由 DARK_MODE_ENABLED 關閉，預設固定原版淺米白） -->
           <button
             v-if="DARK_MODE_ENABLED"
             type="button"
             @click="toggleTheme"
-            :aria-label="isDarkTheme ? '切換至淺米白主題' : '切換至深灰主題'"
-            :title="isDarkTheme ? '切換至淺米白主題' : '切換至深灰主題'"
+            :aria-label="isDarkTheme ? t('nav.switchToLight') : t('nav.switchToDark')"
+            :title="isDarkTheme ? t('nav.switchToLight') : t('nav.switchToDark')"
             class="w-8 h-8 rounded-full border border-clay/80 bg-oatmeal/60 hover:border-terracotta text-warm-gray hover:text-charcoal flex items-center justify-center transition-colors duration-300 cursor-pointer shrink-0"
           >
             <!-- Sun icon (currently dark -> switch to light) -->
@@ -283,7 +297,7 @@ function onPricingFocusOut(event) {
         <div class="flex items-center gap-2 shrink-0">
           <span class="font-heading text-sm text-warm-gray">CloudPrint</span>
           <span aria-hidden="true" class="text-clay">·</span>
-          <span class="tracking-[0.1em]">以工藝之心，印生活之美</span>
+          <span class="tracking-[0.1em]">{{ t('common.tagline') }}</span>
         </div>
 
         <address
