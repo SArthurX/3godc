@@ -1058,7 +1058,7 @@ onUnmounted(() => {
 
           <div class="relative text-left">
             <label class="block text-xs tracking-[0.15em] uppercase text-warm-gray mb-2 font-body">
-              訂購人手機號碼 (輔助驗證)
+              訂購人手機號碼（身分驗證）
             </label>
             <input
               v-model="searchPhone"

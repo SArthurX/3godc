@@ -70,7 +70,7 @@ export function buildGuideSteps({ pricingInfo, slicerConfig, siteMeta }) {
       summary:
         '線上挑選取貨的 7-11 門市並完成綠界刷卡，作品進入列印後，就能透過訂單頁像看陶瓷入窯一樣即時監看進度。',
       bullets: [
-        '綠界 ECPay 線上刷卡＋電子地圖直選 7-11 取貨門市',
+        '綠界 ECPay 線上刷卡 7-11 取貨',
         '訂單進度頁提供即時影像畫面、機台溫度與完成百分比',
         '列印完成自動寄發通知，並附贈專屬列印縮時攝影影片',
       ],
