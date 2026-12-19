@@ -487,6 +487,43 @@ async function dispatchPrint(orderId = null, targetPrinterId = null) {
   }
 }
 
+async function toggleAutoDispatchNext(printer) {
+  const target = printer || selectedPrinter.value
+  if (!target?.id) return
+  const currentlyArmed = Boolean(target.auto_dispatch_next)
+  const nextEnabled = !currentlyArmed
+  if (nextEnabled && Number(target.queue_count || 0) > 0) {
+    const ok = window.confirm(
+      `「${target.name}」目前已有 ${target.queue_count} 筆排隊訂單，開啟放行將立即自動開印佇列第一筆（開印後自動解除）。\n請確認熱床已清空，確定要繼續嗎？`
+    )
+    if (!ok) return
+  }
+
+  actionBusyId.value = `__arm_${target.id}`
+  try {
+    const resp = await fetch(
+      `/api/v1/admin/printers/${encodeURIComponent(target.id)}/auto-dispatch-next`,
+      {
+        method: 'POST',
+        headers: buildHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          enabled: nextEnabled,
+          dispatch_if_queued: true,
+        }),
+      }
+    )
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) {
+      showBanner(data.detail || data.message || '切換自動放行失敗', true)
+      return
+    }
+    showBanner(data.message || (data.auto_dispatch_next ? '已開啟自動放行下一單' : '已取消自動放行下一單'))
+    await fetchDashboard(true)
+  } finally {
+    actionBusyId.value = ''
+  }
+}
+
 function getOrderCaps(order) {
   if (order?.printer_capabilities) return order.printer_capabilities
   return {
@@ -1102,6 +1139,14 @@ onUnmounted(() => {
               ></span>
               <span class="font-medium">{{ p.name }}</span>
               <span
+                v-if="p.auto_dispatch_next"
+                class="px-1.5 py-0.2 rounded-full text-[10px] font-medium"
+                :class="selectedPrinter?.id === p.id ? 'bg-sage text-cream' : 'bg-sage/20 text-sage'"
+                title="已放行下一單自動開印（開印後自動解除）"
+              >
+                ⚡放行
+              </span>
+              <span
                 v-if="p.queue_count > 0"
                 class="px-1.5 py-0.2 rounded-full text-[10px] font-mono"
                 :class="selectedPrinter?.id === p.id ? 'bg-cream/20 text-cream' : 'bg-terracotta/15 text-terracotta'"
@@ -1215,6 +1260,41 @@ onUnmounted(() => {
               class="px-4 py-2 rounded bg-terracotta text-cream hover:bg-copper text-xs tracking-wide cursor-pointer transition-colors disabled:opacity-50"
             >
               ▶ 開印下一筆 (FIFO)
+            </button>
+
+            <button
+              v-if="selectedCapabilities.supports_remote_dispatch"
+              type="button"
+              @click="toggleAutoDispatchNext(selectedPrinter)"
+              :disabled="
+                actionBusyId === `__arm_${selectedPrinter.id}` ||
+                !selectedPrinter.enabled ||
+                (!selectedPrinter.auto_dispatch_next &&
+                  (selectedTelemetry?.state === 'printing' || selectedTelemetry?.state === 'paused'))
+              "
+              class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded border text-xs tracking-wide cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              :class="
+                selectedPrinter.auto_dispatch_next
+                  ? 'bg-sage text-cream border-sage hover:opacity-90'
+                  : 'bg-cream text-charcoal border-sage/50 hover:border-sage hover:bg-sage/10'
+              "
+              :title="
+                selectedPrinter.auto_dispatch_next
+                  ? '目前處於自動放行待命：下一筆新單入列將自動開印並自動解除。點此可取消。'
+                  : '確認熱床已清空後開啟：下一筆入列訂單將自動開印，開印後自動解除防止撞機。'
+              "
+            >
+              <span
+                v-if="selectedPrinter.auto_dispatch_next"
+                class="w-1.5 h-1.5 rounded-full bg-cream animate-pulse shrink-0"
+              ></span>
+              <span>
+                {{
+                  selectedPrinter.auto_dispatch_next
+                    ? '已放行下一單（點此取消）'
+                    : '⚡ 放行下一單自動開印'
+                }}
+              </span>
             </button>
 
             <button
