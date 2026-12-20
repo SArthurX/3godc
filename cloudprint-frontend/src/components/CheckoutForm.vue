@@ -16,10 +16,6 @@ const props = defineProps({
     type: Object,
     default: () => ({ name: '', phone: '', email: '' }),
   },
-  devMode: {
-    type: Boolean,
-    default: false,
-  },
   submitting: {
     type: Boolean,
     default: false,

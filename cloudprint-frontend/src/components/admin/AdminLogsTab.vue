@@ -36,7 +36,6 @@ const servicesStatus = ref({
   orca: { state: 'unconfigured', detail: '' },
   mailer: { state: 'unconfigured', detail: '' },
 })
-const bufferStats = ref({ buffered: 0, capacity: 4000, subscribers: 0 })
 const clearingServer = ref(false)
 const copied = ref(false)
 
@@ -300,11 +299,6 @@ async function startStream() {
             pendingEntries.value = []
             if (payload.services && typeof payload.services === 'object') {
               servicesStatus.value = { ...servicesStatus.value, ...payload.services }
-            }
-            bufferStats.value = {
-              buffered: payload.buffered ?? entries.value.length,
-              capacity: payload.capacity ?? 1000,
-              subscribers: payload.subscribers ?? 1,
             }
             scrollToBottom(true)
           } else if (eventType === 'status') {

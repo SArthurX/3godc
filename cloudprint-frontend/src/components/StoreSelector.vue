@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from '../composables/useI18n.js'
 
 const { t, isEnglish } = useI18n()
@@ -66,7 +66,6 @@ function getStoreAddress(id) {
   return store ? store.address : t('store.defaultAddressNote')
 }
 
-const isMapLoading = ref(false)
 let expectedCallbackOrigin = ''
 
 function isMobileDevice() {
@@ -77,7 +76,6 @@ function isMobileDevice() {
 
 async function openModal() {
   // 詢問後端是否已啟用真實超商電子地圖 (如 LOGISTICS_PROVIDER=ecpay)
-  isMapLoading.value = true
   const mobile = isMobileDevice()
   try {
     const resp = await fetch('/api/v1/commerce/logistics/map', {
@@ -130,14 +128,12 @@ async function openModal() {
         document.body.appendChild(form)
         form.submit()
         document.body.removeChild(form)
-        isMapLoading.value = false
         return
       }
     }
   } catch (e) {
     console.warn('呼叫電子地圖 API 失敗，降級使用內建門市選擇器:', e)
   }
-  isMapLoading.value = false
   tempSelectedId.value = currentStore.value ? currentStore.value.storeId : MOCK_STORES[0].storeId
   isOpen.value = true
 }

@@ -79,21 +79,6 @@ export function useSliceEstimate() {
   }
 
   /**
-   * 取得指定組合的快取結果
-   */
-  const getCached = (file, scale = 100, orientation = 'original', strength = 'standard', extra = {}) => {
-    const key = getSliceCacheKey(file, scale, orientation, strength, extra)
-    return key ? estimateCache.get(key) || null : null
-  }
-
-  /**
-   * 清除前端切片快取（必要時）
-   */
-  const clearCache = () => {
-    estimateCache.clear()
-  }
-
-  /**
    * Resets estimate result and error state.
    */
   const reset = () => {
@@ -253,7 +238,5 @@ export function useSliceEstimate() {
     errorInfo,
     reset,
     hasCache,
-    getCached,
-    clearCache,
   }
 }

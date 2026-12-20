@@ -1,5 +1,5 @@
 <script setup>
-import { useRouter, useRoute } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
   pricingInfo,
@@ -16,7 +16,6 @@ import BrandLogo from './components/BrandLogo.vue'
 import GuideModal from './components/GuideModal.vue'
 
 const route = useRoute()
-const router = useRouter()
 const { hasActiveWorkspace, openModal } = useOnboardingGuide()
 
 const isHome = computed(() => route.name === 'home')

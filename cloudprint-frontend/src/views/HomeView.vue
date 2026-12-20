@@ -176,7 +176,6 @@ const strengthOptions = computed(() => [
     sublabel: t('home.strengthStandardSublabel'),
     walls: 2,
     infill: null, // 沿用啟用 3MF 設定檔預設
-    hint: t('home.strengthStandardHint'),
   },
   {
     value: 'durable',
@@ -184,7 +183,6 @@ const strengthOptions = computed(() => [
     sublabel: t('home.strengthDurableSublabel'),
     walls: 3,
     infill: '25%',
-    hint: t('home.strengthDurableHint'),
   },
   {
     value: 'strong',
@@ -192,7 +190,6 @@ const strengthOptions = computed(() => [
     sublabel: t('home.strengthStrongSublabel'),
     walls: 4,
     infill: '40%',
-    hint: t('home.strengthStrongHint'),
   },
 ])
 const strength = ref('standard')

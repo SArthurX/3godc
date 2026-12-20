@@ -113,6 +113,3 @@ export function buildGuideCraftNotes(t = defaultT) {
     },
   ]
 }
-
-export const getGuideCraftNotes = buildGuideCraftNotes
-export const GUIDE_CRAFT_NOTES = buildGuideCraftNotes(defaultT)

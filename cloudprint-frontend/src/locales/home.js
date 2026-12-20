@@ -71,13 +71,10 @@ export const homeZh = {
     strengthGroupAria: '列印強度選擇',
     strengthStandardLabel: '日常擺飾',
     strengthStandardSublabel: '預設輕量',
-    strengthStandardHint: '適合花瓶、公仔、桌面小物，輕量最省耗材',
     strengthDurableLabel: '加強耐用',
     strengthDurableSublabel: '支架／掛鉤',
-    strengthDurableHint: '結構更紮實，適合手機架、收納盒與日常實用件',
     strengthStrongLabel: '高強度',
     strengthStrongSublabel: '機構／承壓',
-    strengthStrongHint: '加厚外牆與高密度填充，抗折抗壓更耐用',
     strengthSpecWithLayer: '{layer}mm 層高 · {walls} 層外牆 · {infill} 填充 · 自動樹狀支撐',
     strengthSpecNoLayer: '{walls} 層外牆 · {infill} 填充 · 自動樹狀支撐',
   },
@@ -113,7 +110,6 @@ export const homeZh = {
   },
 
   printables: {
-    divider: '或貼上 Printables 網址',
     dividerPrefix: '或貼上 ',
     dividerSuffix: ' 網址',
     urlInputAria: 'Printables 模型網址',
@@ -286,13 +282,10 @@ export const homeEn = {
     strengthGroupAria: 'Select print strength',
     strengthStandardLabel: 'Everyday',
     strengthStandardSublabel: 'Light',
-    strengthStandardHint: 'Ideal for vases, figurines & decor — light and economical',
     strengthDurableLabel: 'Durable',
     strengthDurableSublabel: 'Stands / Hooks',
-    strengthDurableHint: 'Sturdier build for stands, organizers & daily essentials',
     strengthStrongLabel: 'Heavy-Duty',
     strengthStrongSublabel: 'Load-Bearing',
-    strengthStrongHint: 'Thick walls & dense infill for mechanical strength',
     strengthSpecWithLayer: '{layer}mm layer · {walls} walls · {infill} infill · Auto tree supports',
     strengthSpecNoLayer: '{walls} walls · {infill} infill · Auto tree supports',
   },
@@ -328,7 +321,6 @@ export const homeEn = {
   },
 
   printables: {
-    divider: 'Or paste a Printables URL',
     dividerPrefix: 'Or paste a ',
     dividerSuffix: ' URL',
     urlInputAria: 'Printables model URL',

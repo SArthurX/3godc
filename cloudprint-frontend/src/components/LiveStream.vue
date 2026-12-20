@@ -6,10 +6,6 @@ import { useI18n } from '../composables/useI18n.js'
 const { t, isEnglish } = useI18n()
 
 const props = defineProps({
-  streamUrl: {
-    type: String,
-    default: '',
-  },
   status: {
     type: String,
     default: 'printing',

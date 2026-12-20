@@ -382,7 +382,6 @@ const nozzleTemp = computed(() => telemetry.value.nozzle_temp || orderData.value
 const nozzleTarget = computed(() => telemetry.value.nozzle_target || orderData.value?.nozzle_target || orderData.value?.nozzleTarget || 205)
 const bedTemp = computed(() => telemetry.value.bed_temp || orderData.value?.bed_temp || orderData.value?.bedTemp || 0)
 const bedTarget = computed(() => telemetry.value.bed_target || orderData.value?.bed_target || orderData.value?.bedTarget || 60)
-const streamUrl = computed(() => telemetry.value.stream_url || '')
 
 // ── 訂單顯示欄位正規化（相容後端 snake_case 與結帳暫存 camelCase，不誤顯示範假資料） ──
 const displayFilename = computed(() => orderData.value?.item?.filename || orderData.value?.filename || '—')
@@ -1377,7 +1376,7 @@ onUnmounted(() => {
             <div class="flex items-center justify-between mb-3 px-1">
               <span class="text-xs tracking-[0.15em] uppercase text-warm-gray">{{ t('order.monitorLiveLabel') }}</span>
             </div>
-            <LiveStream :status="orderStatus" :stream-url="streamUrl" :token="orderToken" />
+            <LiveStream :status="orderStatus" :token="orderToken" />
           </div>
 
           <!-- Printer Status Component -->

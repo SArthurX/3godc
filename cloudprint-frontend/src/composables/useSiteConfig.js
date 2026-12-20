@@ -285,8 +285,6 @@ export function calculateOrderShipping(materialCost) {
   const freeShippingApplied = threshold > 0 && Number(materialCost || 0) >= threshold
   return {
     shippingFee: freeShippingApplied ? 0 : baseShip,
-    baseShippingFee: baseShip,
-    craftHandlingFee: 0,
     freeShippingApplied,
   }
 }

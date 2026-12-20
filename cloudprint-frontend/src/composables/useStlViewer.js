@@ -356,30 +356,6 @@ export function useStlViewer(buildVolumeRef = null) {
   }
 
   /**
-   * Loads and displays a single STL model from an ArrayBuffer.
-   * @param {ArrayBuffer} arrayBuffer - STL file binary content
-   */
-  const loadStl = (arrayBuffer) => {
-    loadStls([arrayBuffer])
-  }
-
-  /**
-   * 切換至底面仰視視角（從下往上看模型底部與內部挖洞）
-   */
-  const viewBottom = () => {
-    if (!camera || !controls) return
-    const targetY = (baseHeight * (scalePercent.value / 100)) / 2
-    const maxDim = Math.max(dimensions.value.x, dimensions.value.y, dimensions.value.z, 40)
-    const distance = Math.max(maxDim * 1.8, 100)
-
-    controls.autoRotate = false
-    controls.target.set(0, targetY, 0)
-    // 仰角視角：相機置於模型下方偏前方，自下往上仰視底面與孔洞
-    camera.position.set(0, targetY - distance * 0.95, distance * 0.3)
-    controls.update()
-  }
-
-  /**
    * 重置回預設等角斜視俯角
    */
   const resetCamera = () => {
@@ -542,7 +518,6 @@ export function useStlViewer(buildVolumeRef = null) {
 
   return {
     initViewer,
-    loadStl,
     loadStls,
     dimensions,
     baseDimensions,
@@ -550,7 +525,6 @@ export function useStlViewer(buildVolumeRef = null) {
     setScale,
     setSlicing,
     isOversize,
-    viewBottom,
     resetCamera,
     cleanup,
   }

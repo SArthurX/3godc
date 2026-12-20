@@ -373,7 +373,7 @@ function handleTestTelegram() {
             v-model="draft.commerce.logistics_provider"
             class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
           >
-            <option value="mock">mock · 手動輸入門市 / 賣貨便</option>
+            <option value="mock">mock · 內建模擬門市選擇器</option>
             <option value="ecpay">ecpay · 綠界 7-11 C2C 電子地圖</option>
           </select>
         </label>
