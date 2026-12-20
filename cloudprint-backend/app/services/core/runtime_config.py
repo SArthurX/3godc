@@ -263,9 +263,6 @@ class RuntimeConfigStore:
             "admin_order_email_enabled": effective["admin_order_email_enabled"],
         }
 
-    def get_max_upload_bytes(self) -> int:
-        return self.get_operations()["max_upload_size_mb"] * 1024 * 1024
-
     def get_printers(self) -> list[dict[str, Any]]:
         """取得完整列印機組態清單（含本機持久化憑證，僅供後端驅動層使用，不可直接回傳前端）。"""
         raw = self._read_raw()

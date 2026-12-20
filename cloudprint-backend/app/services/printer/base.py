@@ -325,21 +325,6 @@ class PrinterConfig:
             out["capabilities"] = capabilities.to_dict()
         return out
 
-    def to_public_dict(self, *, capabilities: PrinterCapabilities | None = None) -> dict[str, Any]:
-        """序列化供公開頁或訂單去識別化使用（絕不包含內網 IP、Webcam URL 或任何憑證）。"""
-        out: dict[str, Any] = {
-            "id": self.id,
-            "name": self.name,
-            "driver": self.driver,
-            "artifact_format": self.artifact_format,
-            "max_colors": self.max_colors,
-            "material_label": self.material_label,
-            "is_default": self.is_default,
-        }
-        if capabilities is not None:
-            out["capabilities"] = capabilities.to_dict()
-        return out
-
 
 class PrinterDriver(ABC):
     """列印機統一驅動抽象介面（Klipper/Moonraker、手動履約、未來 Bambu LAN 皆實作此介面）。"""

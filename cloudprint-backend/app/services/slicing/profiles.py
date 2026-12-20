@@ -764,10 +764,6 @@ class ProfileManager:
         self._cache[target_id] = (cache_key, prof)
         return prof
 
-    def get_profile_raw_bytes(self, profile_id: str) -> bytes:
-        prof = self.get_profile(profile_id)
-        return prof.path.read_bytes()
-
     def list_profiles(self) -> tuple[str | None, list[ThreeMFProfile]]:
         """列出後台上傳目錄 (data/profiles/) 中所有合法的 .3mf 設定檔。"""
         active_id = self.get_active_profile_id()

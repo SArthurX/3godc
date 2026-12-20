@@ -11,7 +11,6 @@ import logging
 import re
 import secrets
 import time
-import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, UploadFile, File, Request, status

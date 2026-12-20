@@ -178,23 +178,6 @@ async def resolve_camera_access(
     return allowed, resolved_pid
 
 
-async def verify_camera_access(
-    token: str | None,
-    authorization: str | None = None,
-    cf_access_jwt: str | None = None,
-    *,
-    requested_printer_id: str | None = None,
-) -> bool:
-    """相容舊介面之布林攝影機權限檢查。"""
-    allowed, _ = await resolve_camera_access(
-        token,
-        authorization,
-        cf_access_jwt,
-        requested_printer_id=requested_printer_id,
-    )
-    return allowed
-
-
 def issue_camera_ticket(
     printer_id: str | None = None,
     *,

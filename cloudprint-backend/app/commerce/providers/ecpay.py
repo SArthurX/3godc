@@ -65,8 +65,6 @@ _PROD_QUERY_TRADE_URL = "https://payment.ecpay.com.tw/Cashier/QueryTradeInfo/V5"
 
 # 綠界物流 C2C 測試特店
 _STAGE_LOGISTICS_MERCHANT_ID = "2000933"
-_STAGE_LOGISTICS_HASH_KEY = "XBERn1YOvpM9nfZc"
-_STAGE_LOGISTICS_HASH_IV = "h1ONHk4P4yqbl5LK"
 _STAGE_LOGISTICS_MAP_URL = "https://logistics-stage.ecpay.com.tw/Express/map"
 _PROD_LOGISTICS_MAP_URL = "https://logistics.ecpay.com.tw/Express/map"
 

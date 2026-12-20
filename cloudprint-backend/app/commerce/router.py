@@ -24,7 +24,7 @@ import time
 from typing import Any
 import urllib.parse
 
-from fastapi import APIRouter, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Header, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, PlainTextResponse
 import httpx
 from pydantic import BaseModel, Field
