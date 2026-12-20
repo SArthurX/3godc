@@ -36,3 +36,10 @@ cd cloudprint-frontend
 npm run dev
 ```
 
+---
+
+## 授權條款 (License)
+
+本專案採用 **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)** 授權。
+
+

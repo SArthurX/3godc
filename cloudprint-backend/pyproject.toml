@@ -3,6 +3,7 @@ name = "cloudprint-backend"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.162.0",
