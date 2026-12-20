@@ -13,6 +13,7 @@
  */
 
 const SITE_NAME = 'CloudPrint'
+const SITE_DISPLAY_NAME = 'CloudPrint 3D 雲端列印'
 const SITE_TAGLINE = '以工藝之心，印生活之美'
 const DEFAULT_SITE_CONFIG = {
   email: '',
@@ -235,7 +236,7 @@ export function resolveRouteSeo(pathname, origin, cfg) {
       key: 'home',
       indexable: true,
       canonical: `${origin}/`,
-      title: `${SITE_NAME} — 台灣 3D 列印代印｜STL/3MF 即時切片報價・7-11 取貨`,
+      title: `${SITE_NAME}｜台灣 3D 列印代印・STL/3MF 即時報價・7-11 取貨`,
       description: `CloudPrint 日常美學工藝品 3D 列印代印服務。免加 LINE 問價，上傳 STL/3MF 或匯入 Printables 網址即透過 OrcaSlicer 自動切片報價（NT$ ${summary.pricePerGram}/g、起印 NT$ ${summary.minPrintFee}），提供 3D 路徑預覽、即時影像監控與 7-11 店到店取貨${freeNote}。`,
       robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
       ogType: 'website',
@@ -318,8 +319,8 @@ function buildJsonLd(seo, origin) {
   const organization = {
     '@type': 'Organization',
     '@id': orgId,
-    name: SITE_NAME,
-    alternateName: 'CloudPrint 3D 雲端列印',
+    name: SITE_DISPLAY_NAME,
+    alternateName: SITE_NAME,
     url: `${origin}/`,
     logo: `${origin}/favicon.svg`,
     image: seo.ogImage,
@@ -347,7 +348,8 @@ function buildJsonLd(seo, origin) {
     '@type': 'WebSite',
     '@id': websiteId,
     url: `${origin}/`,
-    name: SITE_NAME,
+    name: SITE_DISPLAY_NAME,
+    alternateName: SITE_NAME,
     inLanguage: 'zh-TW',
     publisher: { '@id': orgId },
   }
@@ -822,7 +824,7 @@ export async function enhanceHtmlResponse(response, url, env) {
     `<link rel="canonical" href="${escapeHtml(seo.canonical)}" />`,
     `<meta name="robots" content="${escapeHtml(robotsContent)}" />`,
     `<meta property="og:type" content="${escapeHtml(seo.ogType)}" />`,
-    `<meta property="og:site_name" content="${SITE_NAME}" />`,
+    `<meta property="og:site_name" content="${SITE_DISPLAY_NAME}" />`,
     `<meta property="og:locale" content="zh_TW" />`,
     `<meta property="og:title" content="${escapeHtml(seo.title)}" />`,
     `<meta property="og:description" content="${escapeHtml(seo.description)}" />`,

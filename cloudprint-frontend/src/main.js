@@ -11,7 +11,7 @@ const routes = [
     name: 'home',
     component: () => import('./views/HomeView.vue'),
     meta: {
-      title: 'CloudPrint — 台灣 3D 列印代印｜STL/3MF 即時切片報價・7-11 取貨',
+      title: 'CloudPrint｜台灣 3D 列印代印・STL/3MF 即時報價・7-11 取貨',
       titleEn: 'CloudPrint — Taiwan 3D Printing Service | Instant STL/3MF Quote & 7-ELEVEN Pickup',
       description:
         'CloudPrint 日常美學工藝品 3D 列印代印服務。免加 LINE 問價，上傳 STL/3MF 或貼上 Printables 網址自動切片即時報價，支援 3D 路徑預覽、即時影像監控與 7-11 超商取貨。',
