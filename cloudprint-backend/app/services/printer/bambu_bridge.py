@@ -139,6 +139,7 @@ class BambuBridgePrinterDriver(PrinterDriver):
         self._client_signature: tuple[Any, ...] | None = None
         self._cancelled_by_user: bool = False
         self._saw_failed_after_cancel: bool = False
+        self._conn_log_state: str | None = None
 
     @property
     def base_url(self) -> str:
@@ -297,6 +298,18 @@ class BambuBridgePrinterDriver(PrinterDriver):
             total_layer_num=total_layer_num,
         )
 
+    def _record_conn_state(self, state_key: str, *, log_level: int = logging.INFO, message: str = "") -> None:
+        if self._conn_log_state == state_key:
+            return
+        prev = self._conn_log_state
+        self._conn_log_state = state_key
+        if state_key == "online":
+            if prev is not None:
+                logger.info(f"🟢 Bambu 機台 ({self.printer_id}) 已恢復連線")
+            return
+        if message:
+            logger.log(log_level, message)
+
     async def get_telemetry(self) -> PrinterTelemetry:
         try:
             client = await self._get_client()
@@ -304,25 +317,77 @@ class BambuBridgePrinterDriver(PrinterDriver):
             resp.raise_for_status()
             payload = resp.json()
             if not isinstance(payload, dict):
+                self._record_conn_state(
+                    "error:bad_payload",
+                    log_level=logging.WARNING,
+                    message=f"⚠️ Bambu Bridge ({self.printer_id}) 回傳格式異常",
+                )
                 return PrinterTelemetry(
                     state=PrinterState.UNKNOWN,
                     is_connected=False,
                     error_message="Bambu Bridge 回傳格式異常",
                 )
-            return self._map_telemetry_payload(payload)
+            t = self._map_telemetry_payload(payload)
+            if t.is_connected:
+                self._record_conn_state("online")
+            else:
+                self._record_conn_state(
+                    "offline:mqtt",
+                    log_level=logging.INFO,
+                    message=f"💤 Bambu 機台 ({self.printer_id}) 離線或已關機（等待 MQTT 上線）",
+                )
+            return t
         except httpx.TimeoutException:
+            self._record_conn_state(
+                "offline:timeout",
+                log_level=logging.INFO,
+                message=f"💤 Bambu Bridge ({self.printer_id}) 連線逾時（機台或橋接器可能離線）",
+            )
             return PrinterTelemetry(
                 state=PrinterState.UNKNOWN,
                 is_connected=False,
-                error_message="連線至 Bambu Bridge 逾時",
+                error_message="列印機未開機或橋接服務逾時",
             )
         except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code if exc.response is not None else 0
+            if code in (502, 503, 504):
+                self._record_conn_state(
+                    f"offline:http_{code}",
+                    log_level=logging.INFO,
+                    message=f"💤 Bambu Bridge ({self.printer_id}) 離線或已關機 (HTTP {code})",
+                )
+                return PrinterTelemetry(
+                    state=PrinterState.UNKNOWN,
+                    is_connected=False,
+                    error_message="列印機未開機或橋接服務離線",
+                )
+            self._record_conn_state(
+                f"error:http_{code}",
+                log_level=logging.WARNING,
+                message=f"⚠️ Bambu Bridge ({self.printer_id}) HTTP 異常 (HTTP {code})",
+            )
             return PrinterTelemetry(
                 state=PrinterState.UNKNOWN,
                 is_connected=False,
-                error_message=f"Bambu Bridge HTTP 錯誤 ({exc.response.status_code})",
+                error_message=f"Bambu Bridge HTTP 錯誤 ({code})",
+            )
+        except httpx.ConnectError:
+            self._record_conn_state(
+                "offline:connect",
+                log_level=logging.INFO,
+                message=f"💤 Bambu Bridge ({self.printer_id}) 無法連線（可能已關機）",
+            )
+            return PrinterTelemetry(
+                state=PrinterState.UNKNOWN,
+                is_connected=False,
+                error_message="列印機未開機或橋接服務離線",
             )
         except Exception as exc:
+            self._record_conn_state(
+                f"error:{type(exc).__name__}",
+                log_level=logging.WARNING,
+                message=f"⚠️ Bambu Bridge ({self.printer_id}) 遙測查詢異常: {exc}",
+            )
             return PrinterTelemetry(
                 state=PrinterState.UNKNOWN,
                 is_connected=False,

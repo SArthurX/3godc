@@ -101,6 +101,8 @@ class MoonrakerClient:
         # 共享 httpx 非同步客戶端（connection pooling）
         self._client: Optional[httpx.AsyncClient] = None
         self._client_signature: Optional[tuple] = None
+        # 記錄最近一次連線狀態鍵（online / offline:<reason>），避免關機時每 5 秒重覆洗版日誌
+        self._conn_log_state: Optional[str] = None
 
     @property
     def base_url(self) -> str:
@@ -198,6 +200,9 @@ class MoonrakerClient:
             telemetry.progress = round(display_status.get("progress", 0.0), 4)
 
             telemetry.is_connected = True
+            if self._conn_log_state is not None and self._conn_log_state != "online":
+                logger.info(f"🟢 Moonraker 機台已恢復連線 ({self._base_url}, 狀態={telemetry.state.value})")
+            self._conn_log_state = "online"
             logger.debug(
                 f"🌡️  遙測: 噴嘴={telemetry.nozzle_temp}°C, "
                 f"熱床={telemetry.bed_temp}°C, "
@@ -205,15 +210,48 @@ class MoonrakerClient:
                 f"進度={telemetry.progress:.1%}"
             )
 
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code if e.response is not None else 0
+            if code in (502, 503, 504):
+                telemetry.error_message = "列印機未開機或離線中。"
+                state_key = f"offline:http_{code}"
+                if self._conn_log_state != state_key:
+                    logger.info(f"💤 Moonraker 機台離線或已關機 (HTTP {code}): {self._base_url}")
+                    self._conn_log_state = state_key
+                else:
+                    logger.debug(f"Moonraker 機台持續離線 (HTTP {code}): {self._base_url}")
+            else:
+                telemetry.error_message = f"列印機閘道回傳 HTTP {code}。"
+                state_key = f"error:http_{code}"
+                if self._conn_log_state != state_key:
+                    logger.warning(f"⚠️  Moonraker HTTP 異常 (HTTP {code}): {self._base_url}")
+                    self._conn_log_state = state_key
+                else:
+                    logger.debug(f"Moonraker 持續 HTTP 異常 (HTTP {code}): {self._base_url}")
         except httpx.ConnectError:
-            telemetry.error_message = "無法連線到列印機，請確認列印機電源與網路連接。"
-            logger.warning(f"⚠️  Moonraker 連線失敗: {self._base_url}")
+            telemetry.error_message = "列印機未開機或無法連線。"
+            state_key = "offline:connect"
+            if self._conn_log_state != state_key:
+                logger.info(f"💤 Moonraker 機台離線或無法連線: {self._base_url}")
+                self._conn_log_state = state_key
+            else:
+                logger.debug(f"Moonraker 機台持續無法連線: {self._base_url}")
         except httpx.TimeoutException:
-            telemetry.error_message = "列印機回應逾時。"
-            logger.warning("⚠️  Moonraker 回應逾時")
+            telemetry.error_message = "列印機回應逾時（可能已關機或休眠）。"
+            state_key = "offline:timeout"
+            if self._conn_log_state != state_key:
+                logger.info(f"💤 Moonraker 機台回應逾時（可能已關機）: {self._base_url}")
+                self._conn_log_state = state_key
+            else:
+                logger.debug(f"Moonraker 機台持續回應逾時: {self._base_url}")
         except Exception as e:
             telemetry.error_message = "查詢列印機狀態時發生內部錯誤。"
-            logger.error(f"❌  Moonraker 查詢錯誤: {e}")
+            state_key = f"error:{type(e).__name__}"
+            if self._conn_log_state != state_key:
+                logger.error(f"❌  Moonraker 查詢錯誤: {e}")
+                self._conn_log_state = state_key
+            else:
+                logger.debug(f"Moonraker 持續查詢錯誤: {e}")
 
         return telemetry
 

@@ -1995,5 +1995,184 @@ class TestBambuHeatingAndTimelineStatus(unittest.TestCase):
         asyncio.run(_run_cancel_flow())
 
 
+class TestOfflinePrinterDecoupling(unittest.TestCase):
+    """驗證機台關機時不刷 ERROR 日誌、離線閒置自動降頻輪詢，且切片／下單完全不受影響。"""
+
+    def test_moonraker_502_logs_once_at_info_and_recovers_cleanly(self) -> None:
+        from app.services.printer.moonraker import MoonrakerClient
+
+        phase = {"online": False}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if not phase["online"]:
+                return httpx.Response(502, text="Bad Gateway", request=request)
+            return httpx.Response(
+                200,
+                json={
+                    "result": {
+                        "status": {
+                            "extruder": {"temperature": 28.5, "target": 0.0},
+                            "heater_bed": {"temperature": 25.0, "target": 0.0},
+                            "print_stats": {"state": "standby", "filename": ""},
+                            "display_status": {"progress": 0.0},
+                        }
+                    }
+                },
+                request=request,
+            )
+
+        async def _run() -> None:
+            client = MoonrakerClient(base_url="https://moonraker.example.com")
+            client._client = httpx.AsyncClient(
+                base_url=client.base_url,
+                headers=client.effective_headers,
+                transport=httpx.MockTransport(handler),
+            )
+            client._client_signature = (client.base_url, client._timeout, tuple(sorted(client.effective_headers.items())))
+            try:
+                with self.assertLogs("app.services.printer.moonraker", level="INFO") as cm:
+                    t1 = await client.get_telemetry()
+                    t2 = await client.get_telemetry()
+                    t3 = await client.get_telemetry()
+                    self.assertFalse(t1.is_connected)
+                    self.assertIn("未開機", t1.error_message)
+                    self.assertFalse(t2.is_connected)
+                    self.assertFalse(t3.is_connected)
+
+                    # 連續 3 次 502 只應記 1 筆 INFO，且絕不出現 ERROR
+                    self.assertEqual(len(cm.records), 1)
+                    self.assertEqual(cm.records[0].levelname, "INFO")
+
+                    # 開機恢復連線後記 1 筆恢復 INFO，之後再查不再重複記
+                    phase["online"] = True
+                    t4 = await client.get_telemetry()
+                    t5 = await client.get_telemetry()
+                    self.assertTrue(t4.is_connected)
+                    self.assertEqual(t4.state, PrinterState.STANDBY)
+                    self.assertTrue(t5.is_connected)
+                    self.assertEqual(len(cm.records), 2)
+                    self.assertEqual(cm.records[1].levelname, "INFO")
+                    self.assertIn("恢復連線", cm.records[1].getMessage())
+            finally:
+                await client.close()
+
+        asyncio.run(_run())
+
+    def test_bambu_bridge_502_logs_once_and_recovers(self) -> None:
+        phase = {"online": False}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if not phase["online"]:
+                return httpx.Response(502, text="Bad Gateway", request=request)
+            return httpx.Response(
+                200,
+                json={"is_connected": True, "state": "standby", "nozzle_temp": 29.0, "bed_temp": 25.0},
+                request=request,
+            )
+
+        async def _run() -> None:
+            cfg = PrinterConfig.from_dict({
+                "id": "bambu_a1m",
+                "name": "Bambu A1 Mini",
+                "driver": "bambu_bridge",
+                "host": "https://bambu.example.com",
+            })
+            drv = BambuBridgePrinterDriver(cfg)
+            drv._client = httpx.AsyncClient(
+                base_url=drv.base_url,
+                headers=drv.effective_headers,
+                transport=httpx.MockTransport(handler),
+            )
+            drv._client_signature = (drv.base_url, drv._timeout, tuple(sorted(drv.effective_headers.items())))
+            try:
+                with self.assertLogs("app.services.printer.bambu_bridge", level="INFO") as cm:
+                    t1 = await drv.get_telemetry()
+                    t2 = await drv.get_telemetry()
+                    self.assertFalse(t1.is_connected)
+                    self.assertIn("未開機", t1.error_message)
+                    self.assertFalse(t2.is_connected)
+                    self.assertEqual(len(cm.records), 1)
+                    self.assertEqual(cm.records[0].levelname, "INFO")
+
+                    phase["online"] = True
+                    t3 = await drv.get_telemetry()
+                    t4 = await drv.get_telemetry()
+                    self.assertTrue(t3.is_connected)
+                    self.assertTrue(t4.is_connected)
+                    self.assertEqual(len(cm.records), 2)
+                    self.assertIn("恢復連線", cm.records[1].getMessage())
+            finally:
+                await drv.close()
+
+        asyncio.run(_run())
+
+    def test_background_poll_backs_off_only_when_offline_and_idle(self) -> None:
+        from app.main import _should_poll_printer_now
+        from app.services.printer.moonraker import PrinterTelemetry
+
+        offline_t = PrinterTelemetry(is_connected=False)
+        online_t = PrinterTelemetry(is_connected=True, state=PrinterState.STANDBY)
+
+        # 尚未探測或在線：立刻輪詢
+        self.assertTrue(
+            _should_poll_printer_now(
+                latest_telemetry=None,
+                has_printing_order=False,
+                has_sse_subscribers=False,
+                now_mono=10.0,
+                next_poll_mono=100.0,
+            )
+        )
+        self.assertTrue(
+            _should_poll_printer_now(
+                latest_telemetry=online_t,
+                has_printing_order=False,
+                has_sse_subscribers=False,
+                now_mono=10.0,
+                next_poll_mono=100.0,
+            )
+        )
+
+        # 關機且閒置（無列印單、無 SSE 觀眾）：在退避時間內略過，到期後才探測
+        self.assertFalse(
+            _should_poll_printer_now(
+                latest_telemetry=offline_t,
+                has_printing_order=False,
+                has_sse_subscribers=False,
+                now_mono=50.0,
+                next_poll_mono=70.0,
+            )
+        )
+        self.assertTrue(
+            _should_poll_printer_now(
+                latest_telemetry=offline_t,
+                has_printing_order=False,
+                has_sse_subscribers=False,
+                now_mono=70.0,
+                next_poll_mono=70.0,
+            )
+        )
+
+        # 即使關機，只要有 SSE 觀眾（開後台看）或有列印中訂單，立即維持高頻偵測
+        self.assertTrue(
+            _should_poll_printer_now(
+                latest_telemetry=offline_t,
+                has_printing_order=False,
+                has_sse_subscribers=True,
+                now_mono=50.0,
+                next_poll_mono=70.0,
+            )
+        )
+        self.assertTrue(
+            _should_poll_printer_now(
+                latest_telemetry=offline_t,
+                has_printing_order=True,
+                has_sse_subscribers=False,
+                now_mono=50.0,
+                next_poll_mono=70.0,
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

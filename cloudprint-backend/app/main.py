@@ -127,8 +127,32 @@ def _decide_printing_order_action(
     return "keep"
 
 
+OFFLINE_IDLE_POLL_INTERVAL_SEC = 60.0
+
+
+def _should_poll_printer_now(
+    *,
+    latest_telemetry,
+    has_printing_order: bool,
+    has_sse_subscribers: bool,
+    now_mono: float,
+    next_poll_mono: float,
+) -> bool:
+    """
+    背景遙測輪詢節流判斷：
+    - 尚未探測、目前在線、有列印中訂單、或有前端 SSE 觀看者時，維持每 5 秒輪詢。
+    - 機台關機／離線且閒置（無列印中訂單、無 SSE 觀眾）時，降頻至每 60 秒輕量探測一次，
+      不影響前台切片、下單排隊與管理員隨時開機後恢復連線。
+    """
+    if latest_telemetry is None or latest_telemetry.is_connected:
+        return True
+    if has_printing_order or has_sse_subscribers:
+        return True
+    return now_mono >= next_poll_mono
+
+
 async def _order_status_sync():
-    """多機台背景排程：每 5 秒巡迴所有支援遙測之列印機，廣播 SSE 並精準同步該機台之 printing 訂單。"""
+    """多機台背景排程：依機台在線／忙碌狀態巡迴支援遙測之列印機，廣播 SSE 並同步 printing 訂單。"""
     from app.commerce.router import schedule_partner_status_callback
     from app.services.notifications.mailer import schedule_order_completed_email
     from app.services.notifications.telegram import schedule_telegram_order_alert
@@ -137,6 +161,7 @@ async def _order_status_sync():
 
     startup_grace_sec = 30.0
     never_started_timeout_sec = 120.0
+    next_offline_poll_at: dict[str, float] = {}
 
     while True:
         try:
@@ -147,14 +172,42 @@ async def _order_status_sync():
             ]
             if drivers:
                 all_orders = order_store.list_all(limit=None)
+                printing_printer_ids: set[str] = set()
+                for o in all_orders:
+                    if o.get("status") != "printing":
+                        continue
+                    assigned = printer_registry.resolve_for_order(o)
+                    if assigned:
+                        printing_printer_ids.add(assigned.printer_id)
+
+                active_ids = {drv.printer_id for drv in drivers}
+                for stale_pid in list(next_offline_poll_at.keys()):
+                    if stale_pid not in active_ids:
+                        next_offline_poll_at.pop(stale_pid, None)
+
                 now_dt = datetime.now(timezone.utc)
                 now_iso = now_dt.isoformat()
+                now_mono = time.monotonic()
                 for drv in drivers:
+                    broadcaster = printer_registry.get_broadcaster(drv.printer_id)
+                    if not _should_poll_printer_now(
+                        latest_telemetry=broadcaster.latest_telemetry,
+                        has_printing_order=drv.printer_id in printing_printer_ids,
+                        has_sse_subscribers=bool(broadcaster.subscribers),
+                        now_mono=now_mono,
+                        next_poll_mono=next_offline_poll_at.get(drv.printer_id, 0.0),
+                    ):
+                        continue
                     try:
                         t = await drv.get_telemetry()
-                        printer_registry.get_broadcaster(drv.printer_id).publish(t)
+                        broadcaster.publish(t)
+                        if t.is_connected:
+                            next_offline_poll_at.pop(drv.printer_id, None)
+                        else:
+                            next_offline_poll_at[drv.printer_id] = now_mono + OFFLINE_IDLE_POLL_INTERVAL_SEC
                     except Exception as e:
                         logger.warning(f"背景查詢機台遙測失敗 ({drv.printer_id}): {e}")
+                        next_offline_poll_at[drv.printer_id] = now_mono + OFFLINE_IDLE_POLL_INTERVAL_SEC
                         continue
 
                     current = Path(t.filename or "").name
