@@ -14,40 +14,33 @@
 ```
 cloudprint-backend/
 ├── app/
-│   ├── main.py              ✅ FastAPI 入口、CORS 白名單、安全標頭中間件、多機台 5 秒遙測同步與 24h 清理排程
-│   ├── config.py            ✅ Pydantic Settings（含 ORCA_*、CF_ACCESS_*、MAILER_*、PARTNER_*、選填 MOONRAKER_*）
+│   ├── main.py              ✅ FastAPI 入口、CORS 白名單、安全標頭中間件、多機台遙測同步（在線 5s / 離線閒置 60s）與 24h 清理排程
+│   ├── config.py            ✅ Pydantic Settings（含 ORCA_*、CF_ACCESS_*、MAILER_*、TELEGRAM_*、R2_*、PARTNER_*）
 │   ├── api/v1/
-│   │   ├── router.py        ✅ API 路由聚合器（含 /admin、/commerce、/internal/partner）
-│   │   ├── admin.py         ✅ 後台訂單管理/改派/.3mf 下載、多印表機群組 CRUD、分級控制與設定 (/api/v1/admin/*)
+│   │   ├── router.py        ✅ API 路由聚合器（含 /site-config、/admin、/commerce、/contact、/internal/partner）
+│   │   ├── admin.py         ✅ 後台訂單管理/重印/出貨/原始模型下載、多機台群組 CRUD、顧客鏡頭暫停、切片統計、Telegram 與跨服務日誌
+│   │   ├── contact.py       ✅ 聯絡我們表單（Honeypot 蜜罐、單 IP 限流、寄信與 Telegram 推播）
 │   │   ├── partner.py       ✅ 外部品牌 Partner 內網整合閘道 (/api/v1/internal/partner/*)
-│   │   ├── slice.py         ✅ 切片試算 + .3mf 設定檔唯讀清單 API + G-code 下載
-│   │   ├── printer.py       ✅ 多機台遙測、SSE、攝影機票券/快照、調度開印、急停（皆支援 printer_id）
+│   │   ├── slice.py         ✅ 單/多檔切片試算（材質優先自動選機）、原始模型保存、邊緣切片統計上報與 G-code 下載
+│   │   ├── printer.py       ✅ 多機台遙測、SSE、攝影機票券/快照（完工 1 分鐘窗）、調度開印、急停
 │   │   ├── printables.py    ✅ Printables 匯入
-│   │   └── orders.py        ✅ 訂單查詢（access_token / ≥8 碼電話、依對應機台遙測同步）與即時 SSE (/stream)
+│   │   └── orders.py        ✅ 訂單查詢、即時 SSE (/stream)、完工成品回饋 (/feedback) 與出貨前更正門市 (/shipping)
 │   ├── commerce/
 │   │   ├── base.py          ✅ 金流／物流供應商抽象介面 (PaymentGateway / LogisticsGateway)
-│   │   ├── router.py        ✅ 統一結帳 (/checkout)、Webhook 驗章、7-11 ExtraData 跨網域選店與 Partner HMAC 回呼
+│   │   ├── router.py        ✅ 統一結帳 (/checkout)、合併未出貨訂單免運 (/combine/validate)、Webhook、ATM/超商取號 (/payment-info) 與 7-11 電子地圖
 │   │   └── providers/
-│   │       └── ecpay.py     ✅ 綠界 AioCheckOut V5 (CheckMacValue SHA256) 與 7-11 C2C 電子地圖實作
+│   │       └── ecpay.py     ✅ 綠界 AioCheckOut V5 (刷卡／ATM／超商代碼 + SHA256 CheckMacValue) 與 7-11 C2C 電子地圖
 │   ├── services/
-│   │   ├── core/            ✅ admin_auth.py（雙軌認證）、runtime_config.py（動態設定＋多機台群組）、r2_storage.py（純 stdlib AWS SigV4 R2 上傳）
+│   │   ├── core/            ✅ admin_auth.py（雙軌認證）、runtime_config.py（動態設定＋多機台群組）、log_stream.py、r2_storage.py（AWS SigV4 R2 上傳）
 │   │   ├── orders/          ✅ store.py（LocalOrderStore + data/fulfillment/ + 外部單號查找）、coupons.py
-│   │   ├── slicing/         ✅ slicer.py、profiles.py、gcode_metadata.py（32KB 多槽克重）、gcode_utils.py（黑名單＋溫限）
-│   │   ├── printer/         ✅ base.py、drivers.py、registry.py、moonraker.py、camera.py、camera_auth.py、dispatcher.py
-│   │   └── notifications/
-│   │       └── mailer.py    ✅ 冪等多品牌確認信、能力導向縮時上傳 R2 並寄送高畫質連結
+│   │   ├── slicing/         ✅ slicer.py、profiles.py（多槽 .3mf 解析）、stats.py（切片統計）、gcode_metadata.py、gcode_utils.py
+│   │   ├── printer/         ✅ base.py、drivers.py、bambu_bridge.py（Bambu LAN + AMS）、selector.py（自動選機）、registry.py、moonraker.py、camera.py、camera_auth.py、dispatcher.py
+│   │   └── notifications/   ✅ mailer.py（冪等多品牌交易信＋R2 縮時）、telegram.py（獨立 Telegram Bot 即時營運推播）
 │   └── schemas/
 │       └── slice.py         ✅ Pydantic models
-├── orca/
-│   ├── main.py              ✅ 雲端無頭切片微服務（支援 preserve_3mf 多色 .3mf 保留切片、ZIP 安全檢核與多槽克重）
-│   ├── Dockerfile           ✅ 自動偵測 x86_64 / ARM64 (aarch64) 封裝 OrcaSlicer AppImage + profiles/
-│   └── profiles/
-│       ├── active.json      ✅ 明確指定預設啟用之 .3mf 設定檔 ID
-│       └── ke.3mf           ✅ OrcaSlicer 完整專案設定檔（Metadata/project_settings.config）
-└── mailer/
-    ├── main.py              ✅ 獨立輕量郵件通知微服務（純 JSON：Resend / Oracle OCI SMTP / Mock，免附檔壓縮）
-    ├── Dockerfile           ✅ python:3.12-slim（移除 ffmpeg，非 root uid 10001）
-    └── .env.mailer.example  ✅ 郵件驅動金鑰設定範本
+├── orca/                    ✅ 模組化無頭切片微服務（8 模組，支援多色 preserve_3mf、抗旋轉原始方向、/logs 即時串流）
+└── mailer/                  ✅ 獨立純 JSON 郵件通知微服務（Resend / OCI SMTP / Mock，免 ffmpeg，支援 9 種交易信與 /logs）
+bambu-bridge/                ✅ 居家 RPi Zero 2 W 獨立 Bambu Lab 橋接服務（uv 管理，MQTTS 8883 / Implicit FTPS 990 / Cam 6000 / .gcode.3mf 串流打包）
 ```
 
 **已驗證功能**：
@@ -72,23 +65,28 @@ cloudprint-frontend/src/
 │   ├── useGcodeViewer.js       ✅ G-code 路徑渲染（逐層、支撐、播放）
 │   ├── useSliceEstimate.js     ✅ 切片 API + 前端快取
 │   ├── usePrinterTelemetry.js  ✅ SSE 遙測（指數退避重連）
+│   ├── useI18n.js              ✅ 繁體中文 (zh-TW) / 英文 (en) 雙語切換與錯誤訊息本地化
 │   └── useOnceHint.js          ✅ 持久化一次性引導提示狀態（localStorage）
 │
+├── locales/                    ✅ 繁中／英文語系字典 (common, home, checkout, order, pages)
 ├── components/
 │   ├── StlDropzone.vue         ✅ 拖曳上傳
-│   ├── PrintablesImport.vue    ✅ Printables 匯入
-│   ├── StlPreview.vue          ✅ 3D 預覽
+│   ├── PrintablesImport.vue    ✅ Printables 匯入（標題官網連結＋空網址顯示「前往網站」）
+│   ├── MaterialSelector.vue    ✅ 材質優先選色票與即時機台空閒／排隊摘要
+│   ├── StlPreview.vue          ✅ 3D 預覽（依所選線材呈現成品質感色澤）
 │   ├── GcodePreview.vue        ✅ 切片預覽（job_id 載入；拖入僅限 DEV）
-│   ├── PriceCard.vue           ✅ 報價明細
-│   ├── CheckoutForm.vue        ✅ 收件表單（單一 7-11 店到店、動態按鈕與條款須知彈窗）
-│   ├── StoreSelector.vue       ✅ 7-11 門市選擇（支援綠界 C2C 電子地圖彈窗與 Mock 降級）
-│   ├── OrderTimeline.vue       ✅ 訂單進度時間軸
+│   ├── PriceCard.vue           ✅ 報價明細（永遠固定右側第一順位）
+│   ├── CheckoutForm.vue        ✅ 收件表單（7-11 店到店、驗證式合併訂單免運與條款須知彈窗）
+│   ├── StoreSelector.vue       ✅ 7-11 門市選擇（支援電腦／行動版綠界 C2C 電子地圖與 Mock 降級）
+│   ├── OrderTimeline.vue       ✅ 訂單進度時間軸（精準區分機台加熱與正式開印）
 │   ├── PrinterStatus.vue       ✅ 溫度儀表
-│   ├── LiveStream.vue          ✅ WebSocket 攝影機串流（綁定 printer_id 之 60s Ticket 驗證）
+│   ├── LiveStream.vue          ✅ WebSocket 攝影機串流（60s Ticket、顧客畫面暫停提示與完工 1 分鐘關閉）
 │   └── admin/
-│       ├── AdminPrintersTab.vue ✅ 多印表機群組 CRUD、連線測試、唯寫憑證與 .3mf Profile 綁定
-│       ├── AdminProfilesTab.vue ✅ .3mf 切片設定檔上傳、規格預覽與熱切換
-│       ├── AdminSettingsTab.vue ✅ 動態計價、金流／物流開關、優惠碼與站點設定
+│       ├── AdminPrintersTab.vue ✅ 多印表機群組 CRUD（Moonraker/BambuBridge/Manual）、開關啟用、顧客鏡頭暫停與 AMS 槽位設定
+│       ├── AdminProfilesTab.vue ✅ .3mf 切片設定檔上傳、多槽規格預覽與綁定機台
+│       ├── AdminStatsTab.vue    ✅ 全站切片使用統計、快取命中率與成單轉換率看板
+│       ├── AdminSettingsTab.vue ✅ 動態計價、金流／物流開關、Telegram Bot 推播與站點設定
+│       ├── AdminLogsTab.vue     ✅ 跨服務 (Backend + Orca + Mailer) 即時 SSE 脫敏日誌串流
 │       └── AdminCameraModal.vue ✅ 多機台全時段懸浮攝影機與能力導向控制窗
 │
 ├── utils/
@@ -109,10 +107,11 @@ cloudprint-frontend/src/
 - [x] 綠界 C2C 7-11 電子地圖門市選取整合（尚待擴充完工自動開立託運單）
 - [x] 後台管理 Admin Panel（`/admin` + `/api/v1/admin/*` + 雙軌認證）
 - [x] Resend / SMTP / Mock 獨立郵件與縮時壓縮通知微服務 (`cloudprint-mailer`)
-- [x] 多印表機驅動抽象層 (`PrinterDriver` / `PrinterRegistry`)、後台動態機台群組管理 (`runtime_config.json`) 與外部品牌 Partner 整合閘道
+- [x] 多印表機驅動抽象層 (`PrinterDriver` / `PrinterRegistry`)、居家 Bambu Bridge (`bambu-bridge/` + `BambuBridgePrinterDriver`) 與材質優先自動選機派工 (`selector.py`)
+- [x] 獨立 Telegram Bot 營運推播、管理員新單信、全站切片使用統計、驗證式合併訂單免運、ATM／超商代碼取號與繁中／英文雙語介面
 - [ ] 正式資料庫（PostgreSQL + Alembic）
 - [ ] 綠界 C2C 自動開立物流託運單／寄件代碼
-- [ ] 智慧自動派單排程演算法與 `BambuLanPrinterDriver` (FTPS + MQTT)
+- [ ] 線材料捲餘量追蹤與跨機台大型拆單排程
 
 ---
 
@@ -475,5 +474,23 @@ cloudprint-frontend/src/
 
 ---
 
-*最後更新：2026-11-20*
+## 十五、Bambu Lab 橋接、材質優先自動派工、雙語 RWD、營運通知與離線機台解耦（2026-12）
+
+### 1. Bambu Lab A1 Mini LAN Bridge (`bambu-bridge/` + `BambuBridgePrinterDriver`)
+- 新增居家 RPi Zero 2 W 獨立橋接服務 [`bambu-bridge/`](../bambu-bridge/)（以 `uv` 管理，支援 MQTTS 8883、Implicit FTPS 990 跳過 `conn.unwrap()` 避免 30s 逾時、Port 6000 鏡頭、`.gcode` 串流打包 `.gcode.3mf` 與 AMS 多槽選色），後端新增 [`bambu_bridge.py`](../cloudprint-backend/app/services/printer/bambu_bridge.py) 並於 `/admin` 支援多台 Bambu 動態參數唯寫遮罩設定。
+- 強化 Bambu 實機穩定度：預設關閉熱床調平與流量校準、精準區分開印前預熱 (`is_preparing` / `stg_cur` / `layer_num`) 與第 1 層正式列印、同檔名重印防殘留 `FINISH` 誤判完工 (`seen_on_printer` + `start_print()` 清除快取)，以及將溫和終止產生的韌體 `FAILED` 映射為 `cancelled`（不卡死後續調度並保留真硬體故障的 `error` 保護）。
+
+### 2. 材質優先自動選機、切片與機台電源解耦
+- 新增 [`selector.py`](../cloudprint-backend/app/services/printer/selector.py) 與 [`MaterialSelector.vue`](../cloudprint-frontend/src/components/MaterialSelector.vue)：前台隱藏機台型號改為材質／顏色優先選取與即時空閒摘要，後端依「成型尺寸相容 → 閒置優先 → 排隊最少 → 已放行優先 → 體積貼合」自動選機；支援單機一次性「下一單自動開印放行 (`auto-dispatch-next`)」與原始方向抗旋轉 (`--align-to-y-axis=0 --allow-rotations=0`)。
+- **離線機台靜默與解耦 (`45270a1`)**：Moonraker 與 Bambu Bridge 遇到關機 `502/503/504`／連線失敗時僅於狀態切換記 1 筆 `INFO`（不刷 `ERROR`），背景同步於離線閒置時自動降頻至每 60 秒探測，切片與接單完全不受機台電源影響。
+
+### 3. 顧客體驗、金流擴展、雙語介面與工坊營運工具
+- **金流與物流**：支援綠界 ATM 虛擬帳號與超商代碼取號回呼 (`/payment-info/{provider}` + 繳費通知信)、驗證式合併未出貨訂單免運 (`/combine/validate`)、出貨前更正取件門市 (`PUT /orders/{id}/shipping`) 與管理員標記出貨／重印 (`/ship`, `/reprint`)。
+- **互動與客服**：保留原始上傳模型 (`data/source_models/` + `GET /admin/orders/{id}/source-model`)、新增完工成品回饋 (`/orders/{id}/feedback`，無星等)、聯絡我們表單 (`/api/v1/contact` + Honeypot + LINE 官方帳號連結)、Printables 標題官網連結與空網址「前往網站」按鈕。
+- **攝影機隱私與控制**：顧客完工觀看窗收斂至 **1 分鐘**（同機開印新單即斷舊連線），並新增單機「暫停／恢復顧客端即時鏡頭串流 (`camera-pause`)」開關（管理員仍可即時監看）。
+- **通知、統計與國際化**：新增獨立 Telegram Bot 即時營運推播 ([`telegram.py`](../cloudprint-backend/app/services/notifications/telegram.py))、管理員新單通知信、全站切片使用統計 ([`stats.py`](../cloudprint-backend/app/services/slicing/stats.py) + `AdminStatsTab.vue` + Worker 邊緣上報)，以及完整 `zh-TW`/`en` 雙語介面、RWD 行動版修正與 Worker 無快取 HTML 防呆（全套後端單元測試 **77/77 通過**）。
+
+---
+
+*最後更新：2026-12-20*
 *CloudPrint Project — Development Changelog & Security Audit Tracker*

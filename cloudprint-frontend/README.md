@@ -1,6 +1,6 @@
 # CloudPrint Frontend & Cloudflare Worker
 
-Vue 3 + Vite + Tailwind CSS v4 + Three.js 前端 SPA，搭配 Cloudflare Workers（Assets + R2 + D1）提供邊緣切片快取、資產直出與 SEO / AEO / GEO 強化。
+Vue 3 + Vite + Tailwind CSS v4 + Three.js 前端 SPA（支援 `zh-TW` / `en` 雙語切換與完整行動版 RWD），搭配 Cloudflare Workers（Assets + R2 + D1）提供邊緣切片快取、切片使用統計上報、資產直出與 SEO / AEO / GEO 強化。
 
 ---
 
@@ -10,13 +10,14 @@ Vue 3 + Vite + Tailwind CSS v4 + Three.js 前端 SPA，搭配 Cloudflare Workers
 cloudprint-frontend/
 ├── src/
 │   ├── views/          # HomeView (3D 估價), CheckoutView, OrderView, GuideView, ContactView, AdminView
-│   ├── components/     # StlPreview, GcodePreview, PriceCard, GuideModal, LiveStream, admin/* (五大後台分頁)
-│   ├── composables/    # useStlViewer, useGcodeViewer, useSliceEstimate, useSiteConfig, useOnboardingGuide
+│   ├── components/     # StlPreview, GcodePreview, PriceCard, MaterialSelector, PrintablesImport, CheckoutForm, LiveStream, admin/* (六大後台分頁)
+│   ├── composables/    # useStlViewer, useGcodeViewer, useSliceEstimate, useSiteConfig, useI18n, useOnboardingGuide
+│   ├── locales/        # 繁體中文 (zh-TW) 與英文 (en) 介面語系檔
 │   └── workers/        # gcodeParser.worker.js (背景解析 3D G-code 擠出路徑)
-├── worker.js           # Cloudflare Worker 邊緣入口（路由分流、25MB/200MB 上限與內網 404 封鎖）
+├── worker.js           # Cloudflare Worker 邊緣入口（路由分流、25MB/200MB 上限、無快取 HTML 防呆與內網 404 封鎖）
 ├── worker/
 │   ├── seo.js          # 動態 /robots.txt, /sitemap.xml, /llms.txt, /llms-full.txt 與 HTMLRewriter JSON-LD
-│   ├── slice.js        # D1 切片快取、IP 配額限流與 R2 同步寫入 G-code
+│   ├── slice.js        # D1 切片快取、IP 配額限流、背景上報切片統計與 R2 同步寫入 G-code
 │   ├── r2Assets.js     # R2 邊緣直出 G-code / 模型 / 支援 HTTP Range 的縮時影片串流
 │   ├── orders.js       # 主後端查詢與 D1 離線高可用降級查單
 │   └── proxy.js        # /api/* 反向代理與訂單狀態同步至 D1

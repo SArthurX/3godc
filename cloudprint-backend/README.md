@@ -12,13 +12,13 @@
 1. **Slicer（切片微服務 `orca/`）**：由 `REMOTE_SLICER_URL` 控制（留空則呼叫本機 CLI，設定則轉發給遠端容器）。
 2. **Backend（主後端與訂單佇列 `app/`）**：由 Cloudflare Worker 的 `TUNNEL_BACKEND_URL` 控制路由目標。
 3. **Mailer（郵件通知微服務 `mailer/`）**：由 `MAILER_URL` 與 `MAILER_API_KEY` 控制（未設定時靜默略過）。
-4. **Touch（印表機群組 Moonraker + Webcam）**：統一於 `/admin`「印表機群組管理」寫入 `data/runtime_config.json` 並熱重載，不需於 `.env` 硬填機台 IP。
+4. **Touch（印表機群組：Moonraker + Bambu Bridge + Webcam）**：統一於 `/admin`「印表機群組管理」寫入 `data/runtime_config.json` 並熱重載，支援 `moonraker`、`bambu_bridge`（搭配居家 RPi 上的 [`bambu-bridge/`](../bambu-bridge/README.md)）與 `manual` 三種驅動，不需於 `.env` 硬填機台 IP；且**切片／結帳與機台電源完全解耦**（關機時靜默降頻至 60 秒探測，照常接單排隊）。
 
 | 模式 | 切片 (Orca) | 主後端 (FastAPI) | 印表機連線 (Touch) | 啟動與設定方式 |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. 本機全包開發**<br>*(Local All-in-One)* | Mac / PC 本機 | Mac / PC 本機 | 區網直連 (`192.168.x.x`) | `REMOTE_SLICER_URL=` (留空)<br>`uv run uvicorn app.main:app --reload` |
 | **2. OCI 切片 + RPi 後端**<br>*(混合分工模式)* | **Oracle Cloud A1** | 樹莓派 Zero 2W | 樹莓派區網直連 | OCI 執行：`docker compose up -d` (僅啟動 `orca`)<br>RPi 執行主後端並將 `REMOTE_SLICER_URL` 指向 OCI |
-| **3. OCI 全包 + RPi 純 Touch**<br>*(雲端中樞模式，現行線上架構)* | **Oracle Cloud A1** | **Oracle Cloud A1** | RPi 僅跑 Tunnel 轉發區網印表機 (`:7125`) | OCI 執行：`docker compose --profile full up -d`<br>內部以 `http://orca:8000/slice` 零延遲直連切片 |
+| **3. OCI 全包 + RPi 純 Touch**<br>*(雲端中樞模式，現行線上架構)* | **Oracle Cloud A1** | **Oracle Cloud A1** | RPi 跑 Cloudflare Tunnel（轉發 Moonraker `:7125` / Webcam）＋ `bambu-bridge` (`:8090`) | OCI 執行：`docker compose --profile full up -d`<br>內部以 `http://orca:8000/slice` 零延遲直連切片 |
 
 ---
 
@@ -87,10 +87,11 @@ docker compose --profile full up -d --build
 | POST | `/api/v1/slice-estimate` | STL/3MF 切片試算（使用預設啟用之 `.3mf` 檢查尺寸並回傳克重、時間、報價）|
 | GET | `/api/v1/slicer/profiles` | 唯讀列出所有可用 `.3mf` 切片設定檔與目前啟用之 `active_profile_id`（需管理員認證） |
 | GET | `/api/v1/gcode/{job_id}` | 下載切片 G-code |
-| GET/POST | `/api/v1/printer/*` | Moonraker 機台遙測、SSE 串流、攝影機票券/快照 (`X-Order-Token`)、排隊調度開印、緊急停止 |
-| GET/POST | `/api/v1/orders/*` | 訂單查詢（`POST /lookup` 或 `X-Order-Token` 標頭驗證）與訂單狀態即時 SSE (`GET /{id}/stream`) |
-| GET/POST | `/api/v1/commerce/*` | 統一結帳（`none` 直入佇列或 `ecpay` AioCheckOut 跳轉）、金流 Webhook (`CheckMacValue` 驗證) 與 7-11 電子地圖選店 |
-| GET/POST/DELETE | `/api/v1/admin/*` | 管理後台 API（訂單調度、多印表機 CRUD、`.3mf` 上傳切換、計價設定與跨服務即時日誌串流；`ADMIN_TOKEN` / Zero Trust JWT 雙軌驗證） |
+| GET/POST | `/api/v1/printer/*` | 多機台（Moonraker / Bambu Bridge）遙測、SSE 串流、攝影機票券/快照 (`X-Order-Token`)、排隊調度開印、緊急停止 |
+| GET/POST/PUT | `/api/v1/orders/*` | 訂單查詢（`POST /lookup` 或 `X-Order-Token` 標頭）、即時 SSE (`GET /{id}/stream`)、成品回饋 (`/{id}/feedback`) 與更正收件門市 (`/{id}/shipping`) |
+| POST | `/api/v1/contact` | 聯絡我們表單（內建 Honeypot 蜜罐、單 IP 限流、寄信至客服信箱並推播 Telegram Bot） |
+| GET/POST | `/api/v1/commerce/*` | 統一結帳（`none` 或 `ecpay` 刷卡／ATM／超商代碼）、合併未出貨訂單免運 (`/combine/validate`)、金流 Webhook／取號回呼 (`/payment-info/{provider}`) 與 7-11 電子地圖 |
+| GET/POST/PUT/DELETE | `/api/v1/admin/*` | 管理後台 API（訂單調度／重印／出貨／原始模型下載、多印表機 CRUD 與顧客鏡頭暫停、`.3mf` 綁定、切片使用統計、Telegram Bot 推播設定與跨服務即時日誌；`ADMIN_TOKEN` / Zero Trust JWT 雙軌驗證） |
 
 ## 3MF 切片設定檔管理 (`data/profiles/`)
 

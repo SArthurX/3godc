@@ -3,9 +3,10 @@
 與 [`../orca`](../orca) 採用相同微服務架構，專門負責寄送數 KB 的純 HTML／純文字交易信件：
 1. **訂單確認信 (`POST /send/order-confirmed`)**：當訂單付款成功（或免付款下單／管理員放行）進入 `queued` 狀態時，自動寄送含專屬追蹤頁連結 (`#token=...`) 的訂單確認信。
 2. **列印完工通知與 R2 高畫質縮時連結 (`POST /send/order-completed`)**：
-   - 當支援縮時的印表機完工時，主後端從 `moonraker-timelapse` 下載 `.mp4` 並直接上傳至 Cloudflare R2 `timelapses/{order_id}_{96bit_token}.mp4`（免 `ffmpeg` 壓縮、保留原畫質，並可搭配 R2 Lifecycle Rule 30 天自動清理）。
+   - 當支援縮時的印表機（Moonraker `moonraker-timelapse` 或 Bambu Lab LAN 縮時）完工時，主後端下載 `.mp4` 並直接上傳至 Cloudflare R2 `timelapses/{order_id}_{96bit_token}.mp4`（免 `ffmpeg` 壓縮、保留原畫質，並可搭配 R2 Lifecycle Rule 30 天自動清理）。
    - 完工信以純 JSON 寄送並附上高畫質觀看／下載按鈕，顧客訂單追蹤頁 (`/order/{id}`) 亦自動顯示原生 `<video>` 播放器。
-3. **三種可插拔發信驅動 (`MAILER_PROVIDER`)**（均不暴露個人信箱，且因不夾帶大附件完全相容 2 MB 限制）：
+3. **完整營運通知類型**：同步涵蓋 ATM／超商取號通知 (`/send/payment-info`)、管理員新單入帳通知 (`/send/admin-new-order`)、開印通知 (`/send/order-printing`)、出貨通知 (`/send/order-shipped`)、聯絡我們來信轉寄 (`/send/contact-inquiry`) 與顧客成品回饋通知 (`/send/order-feedback`)。
+4. **三種可插拔發信驅動 (`MAILER_PROVIDER`)**（均不暴露個人信箱，且因不夾帶大附件完全相容 2 MB 限制）：
    - `resend`：Resend HTTPS API（免費 3,000 封／月，免擔憂主機封鎖 SMTP Port）。
    - `smtp`：通用標準 SMTP（STARTTLS `587` / SSL `465`），完美相容 **Oracle OCI Email Delivery**（免費 3,000 封／月，信件僅數 KB 無須申請調高 2 MB 上限）、企業信箱與自架郵件伺服器。
    - `mock`：開發測試模式，僅印出遮罩後的寄信摘要 log，不實際發信。
@@ -72,6 +73,14 @@ docker exec cloudprint-mailer curl -sS -X POST http://localhost:8000/send/test \
 | Method | Path | Body 格式 | 說明 |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | — | 健康檢查（回傳 `provider`、`provider_configured`、`api_key_configured`） |
-| `POST` | `/send/order-confirmed` | JSON (`OrderEmailPayload`) | 寄送訂單確認信 |
+| `POST` | `/send/payment-info` | JSON (`PaymentInfoEmailPayload`) | 寄送 ATM 虛擬帳號／超商代碼繳費資訊信 |
+| `POST` | `/send/order-confirmed` | JSON (`OrderEmailPayload`) | 寄送顧客訂單確認信（附追蹤連結與門市資訊） |
+| `POST` | `/send/admin-new-order` | JSON (`AdminNewOrderEmailPayload`) | 寄送工作室管理員新訂單成立提醒信 |
+| `POST` | `/send/order-printing` | JSON (`OrderEmailPayload`) | 寄送開印通知信（提示可開啟即時監控畫面） |
 | `POST` | `/send/order-completed` | JSON (`OrderEmailPayload`) | 寄送完工通知信（若含 `timelapse_url` 自動渲染高畫質影片按鈕） |
+| `POST` | `/send/order-shipped` | JSON (`OrderEmailPayload`) | 寄送已出貨通知信（附物流單號與取件門市） |
+| `POST` | `/send/contact-inquiry` | JSON (`ContactInquiryPayload`) | 轉寄「聯絡我們」訪客訊息至工作室客服信箱 |
+| `POST` | `/send/order-feedback` | JSON (`OrderFeedbackEmailPayload`) | 轉寄顧客完工回饋／更正資訊至工作室信箱 |
 | `POST` | `/send/test` | JSON (`TestEmailRequest`) | 寄送測試信驗證驅動設定 |
+| `GET` | `/logs` · `/logs/stream` | Query | 供主後端聚合跨服務系統日誌與 SSE 即時串流 |
+| `POST` | `/logs/clear` | — | 清空 `mailer` 記憶體日誌緩衝區 |
