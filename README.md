@@ -1,45 +1,57 @@
 # CloudPrint (3godc)
 
-3D 列印自動化租借與日常美學雲端列印平台。
+**English | [繁體中文](./README.zh-TW.md)**
 
-以日系溫潤選物工藝風（Japanese Atelier & Ceramic Craft）為美學核心（支援繁體中文／English 雙語切換），結合現代雲原生邊緣運算（Cloudflare Workers + R2 + D1）、Oracle Cloud A1 (ARM64) 全棧雲端主後端與無頭 OrcaSlicer 切片微服務，以及 Klipper/Moonraker 與 Bambu Lab LAN Bridge (`bambu-bridge`) 跨網多機台自動化控制。
+An automated 3D printing cloud platform designed around a warm Japanese atelier & ceramic craft aesthetic (with built-in English / Traditional Chinese i18n).
 
----
-
-## 專案文檔導覽
-
-所有專案文檔已整合收錄至 [`docs/`](./docs/) 目錄：
-
-- 📘 **[願景與架構設計 (VISION.md)](./docs/VISION.md)**：產品願景、美學風格、系統架構、金流/物流/後台規格與路線圖。
-- ⚙️ **[系統工作流程 (WORKFLOW.md)](./docs/WORKFLOW.md)**：端到端切片流程、雙層快取、結帳金流回呼、待機確認頁、派工排程與安全防護架構。
-- 🔐 **[API 權限與金鑰手冊 (API_AUTH.md)](./docs/API_AUTH.md)**：全系統 API 認證邊界、`ADMIN_TOKEN`、Cloudflare Zero Trust JWT 與訂單 `access_token` 管理。
-- 🔌 **[外掛品牌整合手冊 (PARTNER_INTEGRATION.md)](./docs/PARTNER_INTEGRATION.md)**：外部品牌站內網整合架構、API 與 HMAC 回呼規格。
-- 📜 **[開發紀錄與修復追蹤 (CHANGELOG.md)](./docs/CHANGELOG.md)**：現行功能矩陣、資安審計報告 (SEC-01~12)、回歸修復歷程與近期更新紀錄。
-- 🗺️ **[文件索引 (README.md)](./docs/README.md)**：文檔庫總覽與模組導讀。
-- 🖨️ **[Bambu Lab 居家橋接閘道 (bambu-bridge/README.md)](./bambu-bridge/README.md)**：樹莓派 `uv` 啟動 Bambu A1 Mini LAN (MQTTS / FTPS / 鏡頭) 橋接設定。
+Built with a decoupled, cloud-native architecture:
+- **Edge & Frontend**: Vue 3 + Vite + Tailwind CSS v4 + Three.js (in-browser STL & G-code toolpath preview) hosted on **Cloudflare Workers + R2 + D1**
+- **Backend & Slicing**: FastAPI (`cloudprint-backend`) + headless **OrcaSlicer** microservice (`orca/`) + lightweight JSON email microservice (`mailer/`) + standalone **Telegram Bot** alerts, running on Oracle Cloud Ampere A1 (ARM64) or local/self-hosted Docker
+- **Multi-Printer Hardware Control**: Unified `PrinterDriver` abstraction supporting **Klipper / Moonraker**, **Bambu Lab LAN Mode + AMS** (via the lightweight [`bambu-bridge`](./bambu-bridge/README.md) gateway), and manual fulfillment printers — with slicing and order intake fully decoupled from physical printer power state
 
 ---
 
-## 快速啟動
+## Key Features
 
-### 後端 (FastAPI)
+- **Instant Slicing & Quoting**: Multi-file `.stl` / `.3mf` upload, OrcaSlicer auto-arrange, print strength presets, material-first auto-dispatch across idle printers, and two-tier edge + backend caching
+- **Commerce & Logistics**: Pluggable payment & logistics layer (ECPay Credit / ATM / CVS + 7-ELEVEN C2C store map, verified combine-order free shipping, coupons, or payment-free queue mode)
+- **Live Monitoring & Timelapse**: Real-time SSE telemetry, per-printer WebSocket camera streaming (with 60s one-time tickets, 1-minute post-print window, and admin customer-stream pause), and automatic HD timelapse upload to R2
+- **Admin Console (`/admin`)**: Dual-track auth (Cloudflare Zero Trust Access JWT / `ADMIN_TOKEN`), 6-tab dashboard covering order queue & reprint, multi-printer CRUD, `.3mf` profile management, slicing analytics, dynamic pricing/Telegram settings, and cross-service live log streaming
+
+---
+
+## Documentation
+
+Full technical documentation is maintained in [`docs/`](./docs/) (currently written in Traditional Chinese):
+
+- 📘 **[Vision & Architecture (`docs/VISION.md`)](./docs/VISION.md)** — Product vision, system topology, storage design, API reference, and roadmap
+- ⚙️ **[System Workflow (`docs/WORKFLOW.md`)](./docs/WORKFLOW.md)** — End-to-end slicing, caching, checkout/webhook flows, dispatch, security, and CI/CD
+- 🔐 **[API Auth & Keys (`docs/API_AUTH.md`)](./docs/API_AUTH.md)** — Authentication boundaries, Cloudflare Zero Trust JWT, `ADMIN_TOKEN`, and order `access_token`
+- 🔌 **[Partner Integration (`docs/PARTNER_INTEGRATION.md`)](./docs/PARTNER_INTEGRATION.md)** — Internal partner gateway, cross-domain store map, and HMAC callbacks
+- 📜 **[Changelog & Security Audit (`docs/CHANGELOG.md`)](./docs/CHANGELOG.md)** — Feature matrix, security audit tracker (SEC-01~12), and release history
+- 🗺️ **[Docs Index (`docs/README.md`)](./docs/README.md)** — Documentation map
+- 🖨️ **[Bambu Lab Home Bridge (`bambu-bridge/README.md`)](./bambu-bridge/README.md)** — Running the `uv`-managed Bambu LAN gateway (MQTTS / FTPS / Camera) on Raspberry Pi
+
+---
+
+## Quick Start
+
+### Backend (FastAPI)
 ```bash
 cd cloudprint-backend
+cp .env.example .env
 uv run uvicorn app.main:app --reload --port 8000
-# 或啟用既有虛擬環境後執行：
-# source .venv/bin/activate && uvicorn app.main:app --reload --port 8000
 ```
 
-### 前端 (Vue 3)
+### Frontend (Vue 3)
 ```bash
 cd cloudprint-frontend
+npm ci
 npm run dev
 ```
 
 ---
 
-## 授權條款 (License)
+## License
 
-本專案採用 **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)** 授權。
-
-
+This project is licensed under the **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)**.
