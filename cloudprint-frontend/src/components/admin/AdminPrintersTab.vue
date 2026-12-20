@@ -292,7 +292,7 @@ function validateBeforeAction(requireId = true) {
     return false
   }
   if (form.driver === 'bambu_bridge' && !form.host.trim()) {
-    formError.value = 'Bambu LAN 橋接機台必須填寫 Bambu Bridge 網址（例如 https://bambu.quantumiceball.com）'
+    formError.value = 'Bambu LAN 橋接機台必須填寫 Bambu Bridge 網址（例如 https://bambu.example.com）'
     return false
   }
   return true
@@ -604,7 +604,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
             <span class="text-warm-gray">
               {{
                 form.driver === 'bambu_bridge'
-                  ? 'Bambu Bridge 網址 (例：https://bambu.quantumiceball.com) *必填'
+                  ? 'Bambu Bridge 網址 (例：https://bambu.example.com) *必填'
                   : `主機網址 (Host URL)${form.driver === 'moonraker' ? ' *必填' : '（手動機台可留空）'}`
               }}
             </span>
@@ -613,7 +613,7 @@ const hasSavedMoonraker = computed(() => props.printers.some((p) => p.driver ===
               type="url"
               :placeholder="
                 form.driver === 'bambu_bridge'
-                  ? 'https://bambu.quantumiceball.com'
+                  ? 'https://bambu.example.com'
                   : 'http://192.168.0.156:7125 或 https://printer.example.com'
               "
               class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal font-mono"

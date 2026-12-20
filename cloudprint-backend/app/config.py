@@ -80,7 +80,7 @@ class Settings(BaseSettings):
     cf_access_client_secret: str = ""
 
     # ── Cloudflare Zero Trust Access 管理後台 JWT 驗證（選填：設定後管理後台可免貼 ADMIN_TOKEN）──
-    cf_access_team_domain: str = ""      # 例: "quantumiceball.cloudflareaccess.com"
+    cf_access_team_domain: str = ""      # 例: "your-team.cloudflareaccess.com"
     cf_access_aud: str = ""              # Zero Trust Application Audience (AUD) Tag
     cf_access_allowed_emails: str = ""   # 選填：允許的管理員 Email 白名單（逗號分隔）
 

@@ -141,14 +141,14 @@ class NotificationsAndStatsTests(unittest.TestCase):
             material_label="PETG Matte",
             store_name="松江門市",
             store_id="123456",
-            admin_url="https://cloudprint.quantumiceball.com/admin",
+            admin_url="https://cloudprint.example.com/admin",
         )
         subject, html_body, text_body = render_admin_new_order_email(payload, cfg)
         self.assertIn("CP20261219-abcdef", subject)
         self.assertIn("240", subject)
         self.assertIn("王小明", html_body)
         self.assertIn("PETG Matte", html_body)
-        self.assertIn("https://cloudprint.quantumiceball.com/admin", text_body)
+        self.assertIn("https://cloudprint.example.com/admin", text_body)
 
     def test_slice_stats_store_aggregation_and_privacy(self):
         with tempfile.TemporaryDirectory() as tmpdir:

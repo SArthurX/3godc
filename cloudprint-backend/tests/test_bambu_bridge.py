@@ -251,7 +251,7 @@ class TestBambuBridgePrinterDriver(unittest.TestCase):
             "id": "bambu_a1m",
             "name": "Bambu Lab A1 Mini",
             "driver": "bambu_bridge",
-            "host": "https://bambu.quantumiceball.com",
+            "host": "https://bambu.example.com",
             "use_global_auth": False,
             "api_key": "bridge-secret-123",
             "timelapse_enabled": True,
@@ -289,7 +289,7 @@ class TestBambuBridgePrinterDriver(unittest.TestCase):
         cam_cfg = drv_dyn.get_camera_stream_config()
         self.assertIsNotNone(cam_cfg)
         assert cam_cfg is not None
-        self.assertEqual(cam_cfg[0], "https://bambu.quantumiceball.com/camera/stream")
+        self.assertEqual(cam_cfg[0], "https://bambu.example.com/camera/stream")
         self.assertEqual(cam_cfg[1].get("X-Api-Key"), "bridge-secret-123")
         self.assertEqual(cam_cfg[1].get("X-Bambu-Ip"), "192.168.0.180")
         self.assertEqual(cam_cfg[1].get("X-Bambu-Serial"), "0309DA4B1234567")
@@ -444,7 +444,7 @@ class TestBambuBridgePrinterDriver(unittest.TestCase):
             cfg = self._make_config(
                 driver_options={
                     "bambu_ip": "192.168.0.100",
-                    "bambu_serial": "0300CA5B2000084",
+                    "bambu_serial": "0309DA4B1234567",
                     "access_code": "12345678",
                     "use_ams": "true",
                     "ams_slot": "2",
@@ -514,7 +514,7 @@ class TestBambuBridgePrinterDriver(unittest.TestCase):
             cfg = self._make_config(
                 driver_options={
                     "bambu_ip": "192.168.0.100",
-                    "bambu_serial": "0300CA5B2000084",
+                    "bambu_serial": "0309DA4B1234567",
                     "access_code": "12345678",
                     "bed_leveling": "true",
                     "flow_cali": "true",
@@ -623,7 +623,7 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
                     "id": "bambu_a1m",
                     "name": "Bambu Lab A1 Mini",
                     "driver": "bambu_bridge",
-                    "host": "https://bambu.quantumiceball.com",
+                    "host": "https://bambu.example.com",
                     "use_global_auth": False,
                     "api_key": "secret-bambu-key",
                     "cf_access_client_id": "cf-id",
@@ -865,13 +865,13 @@ class TestSiteConfigAndMultiPrinterSlicingAPI(unittest.TestCase):
                     "id": "bambu_a1m",
                     "name": "Bambu A1 Mini",
                     "driver": "bambu_bridge",
-                    "host": "https://bambu.quantumiceball.com",
+                    "host": "https://bambu.example.com",
                     "enabled": True,
                     "is_default": True,
                     "profile_ids": ["a1m_4slot"],
                     "driver_options": {
                         "bambu_ip": "192.168.0.100",
-                        "bambu_serial": "0300CA5B2000084",
+                        "bambu_serial": "0309DA4B1234567",
                         "use_ams": "true",
                         "ams_slot": "0",
                         "slot_label_1": "薄荷綠 PLA",
@@ -1603,7 +1603,7 @@ class TestBambuHeatingAndTimelineStatus(unittest.TestCase):
         self.assertEqual(mqtt_mod.map_gcode_state("PREPARE", mc_percent=0, stg_cur=13), "printing")
         self.assertEqual(mqtt_mod.map_gcode_state("PREPARE", mc_percent=0, stg_cur=2), "printing")
 
-        client = mqtt_mod.BambuMQTTClient(host="192.168.0.100", serial="0300CA5B2000084", access_code="12345678")
+        client = mqtt_mod.BambuMQTTClient(host="192.168.0.100", serial="0309DA4B1234567", access_code="12345678")
         client._connected = True
 
         # 模擬上一筆任務剛完工（殘留 layer_num=120 / mc_percent=100）
@@ -1834,7 +1834,7 @@ class TestBambuHeatingAndTimelineStatus(unittest.TestCase):
 
         # 5. BambuMQTTClient.start_print() 發送成功後立即清除殘留 FINISH 狀態
         mqtt_mod = self._load_bambu_mqtt_module()
-        client = mqtt_mod.BambuMQTTClient(host="192.168.0.100", serial="0300CA5B2000084", access_code="12345678")
+        client = mqtt_mod.BambuMQTTClient(host="192.168.0.100", serial="0309DA4B1234567", access_code="12345678")
         client._connected = True
         client._publish = mock.MagicMock(return_value=True)
         client.apply_report_payload({
@@ -1872,7 +1872,7 @@ class TestBambuHeatingAndTimelineStatus(unittest.TestCase):
         )
 
         # 2. BambuMQTTClient 完整溫和終止流程（含 stop 後路上的 RUNNING 封包與隨後啟動新任務）
-        client = mqtt_mod.BambuMQTTClient(host="192.168.0.100", serial="0300CA5B2000084", access_code="12345678")
+        client = mqtt_mod.BambuMQTTClient(host="192.168.0.100", serial="0309DA4B1234567", access_code="12345678")
         client._connected = True
         client._publish = mock.MagicMock(return_value=True)
         client.apply_report_payload({

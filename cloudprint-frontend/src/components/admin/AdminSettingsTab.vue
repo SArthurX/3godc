@@ -574,7 +574,7 @@ function handleTestTelegram() {
           <input
             v-model="draft.site.contact_email"
             type="email"
-            placeholder="atelier@quantumiceball.com"
+            placeholder="atelier@example.com"
             class="w-full border border-clay rounded px-3 py-2 bg-cream text-charcoal"
           />
         </label>
